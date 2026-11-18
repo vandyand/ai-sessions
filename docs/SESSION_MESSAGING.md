@@ -211,6 +211,91 @@ CLI exit codes: 0 for accepted/submitted/acknowledged; 2 for unavailable/rejecte
 or invalid input; 3 for uncertain submission. Agent failures after acceptance
 remain visible in the receiving session, not as send-command failures.
 
+## Shared session threads
+
+Create a named shared conversation, then post once to notify every other current
+member. Use current session slugs, native IDs, or qualified addresses from
+`sessions messaging status` / `sessions --list`:
+
+```powershell
+sessions thread create migration-review --members planner implementer reviewer
+sessions thread post migration-review --from implementer --message "Ready for review"
+sessions thread post migration-review --from reviewer --message-file C:\path\review.txt --json
+sessions thread list
+sessions thread read migration-review
+sessions thread read migration-review --after 42 --limit 100 --json
+sessions thread members add migration-review another-reviewer
+sessions thread members leave migration-review --from reviewer
+```
+
+Include the posting session among the initial members; creation does not infer or
+add the caller. `post` and `members leave` require an explicit live `--from`
+reference. `create` and `members add` also accept indexed offline sessions. Unknown
+or ambiguous references and retired slugs fail without modifying membership.
+Adding someone does not replay earlier messages; they can explicitly read them.
+Adding an existing member is harmless. Leaving removes only future notifications;
+existing posts and recipient snapshots remain intact, and a member may be added
+again. An empty thread retains its name/history and can accept members later.
+
+Thread names contain 1–100 ASCII letters/digits separated by single hyphens and
+are unique ignoring case. Each thread also has a permanent UUID; either name or
+UUID addresses it. UUID-looking names are rejected. There are no rename, edit or
+delete commands. Every command accepts `--json`; the default output is formatted
+JSON. `list` shows member/post counts. `read` includes current members, ordered
+posts, sender, timestamp, per-recipient outcomes and `next_after`. Use that sequence
+as the next `--after` value to page through history (default 100, maximum 1,000).
+Read/list operate locally without contacting sessions, resuming them or waking them.
+
+Membership pins **harness + native session ID + canonical home**, deliberately
+excluding runtime generation. Restarting the same native session in the same home
+retains its membership and can send/receive new posts. A linked/forked native copy,
+a different harness, or the same native ID in another home does not inherit it.
+At each notification, the current receiver generation is passed to the existing
+transport checks; a replacement runtime appearing after discovery is not silently
+retargeted. This differs intentionally from direct `reply`, which still pins the
+original generation. Thread sender labels, like direct-message labels, are not
+cryptographic authentication. Anyone with access to this local configuration can
+read threads or manage their membership; this is not an access-control boundary.
+
+A post is durably committed once with its recipient snapshot **before** any
+notification. Offline or ambiguous members get `unavailable`; their missed messages
+stay in history for explicit `read`. No automatic offline wakeup, backlog delivery,
+or resend is performed. Each other member is notified independently through the
+existing Claude/Codex adapters with up to eight concurrent deliveries. Envelopes
+identify the thread, post and sender and instruct agents to reply using
+`sessions thread post`, so replies reach all current members. They preserve the
+peer-input/not-consent warning. Direct `send`/`reply` is unchanged.
+
+The post result includes `stored: true`, `post_id`, `reused` and one outcome per
+recipient, including notification ID and attempted runtime generation when present.
+`accepted` / `submitted` means runtime acceptance / pipe submission, never proof
+of reading or task completion. Shared posts do not create direct-message receipts
+or automatic acknowledgments; inspect outcomes with `thread read`. Exit codes:
+0 if all notifications were accepted/submitted (also for no other members), 3 if
+any is uncertain, otherwise 2 if any is unavailable/rejected or input is invalid.
+A post can already be stored when the command exits 2 or 3; inspect its result.
+
+For callers that may repeat a command, supply a UUID `--post-id` chosen before the
+first attempt. Repeating that ID with the same thread, sender identity and text
+returns the stored post/outcomes **without notifying again**, even after a sender
+restart. Conflicting reuse is rejected. Without the flag, every invocation creates
+a new post. A concurrent duplicate may see uncertain outcomes while the original
+command is still sending; explicitly read later for updated results.
+
+History and delivery outcomes live in `messaging/threads.sqlite3`, honoring
+`AI_SESSIONS_MESSAGING_DIR`. SQLite transactions serialize concurrent writers;
+posts and join/leave events are append-only, separate from mutable delivery
+outcomes and current membership. Bodies are retained without automatic pruning,
+independently of the short-lived direct receipts. They are local plaintext, not
+credentials or an encrypted archive. Uninstalling messaging retains this history.
+No new service or background recovery job is needed.
+
+SQLite cannot commit atomically with an external transport. An interrupted process
+or failed outcome write can leave `uncertain` even if notification arrived (or was
+never attempted). Unconfirmed outcomes are intentionally conservative and are never
+retried automatically, including when reusing `--post-id`. Check the receiver or
+read history explicitly. Storage failure before commit prevents any notification.
+
 ## Storage and removal
 
 Nonsecret receiver metadata and receipts live in the `messaging` directory

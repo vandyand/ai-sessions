@@ -160,6 +160,13 @@ class SlugStore:
                 raise
             return {key: assigned[key] for key in entries}
 
+    def entries(self) -> dict[NativeKey, str]:
+        """Current indexed identities, including offline sessions; never discover runtimes."""
+        if not self.path.exists():
+            return {}
+        with self._connection() as connection:
+            return self._assignments(connection)
+
     def lookup(self, slug: str) -> NativeKey | None:
         if not self.path.exists():
             return None

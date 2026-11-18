@@ -6758,6 +6758,8 @@ def build_parser() -> argparse.ArgumentParser:
             Messaging:
               sessions messaging install
               sessions messaging status
+              sessions thread create review --members planner worker reviewer
+              sessions thread read review
               sessions send codex:<session-id> --message "Migration finished"
               sessions reply <message-id> --message "Received"
               sesres  (shorthand for sessions --restart)
@@ -7019,7 +7021,7 @@ def _main(argv: list[str] | None = None) -> int:
         from .workspaces.cli import main as workspace_main
 
         return workspace_main(raw[1:])
-    if raw and raw[0] in ("send", "reply", "messaging"):
+    if raw and raw[0] in ("send", "reply", "messaging", "thread"):
         from .messaging.cli import main as messaging_main
 
         return messaging_main(raw)
