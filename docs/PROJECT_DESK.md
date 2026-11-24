@@ -193,7 +193,7 @@ background only. Explicit coordinator requests are stored independently; observe
 refreshes do not resolve them. Their revisioned history is retained in the Desk
 database. The underlying native conversations remain untouched.
 
-Pending state is limited to 80 requests and 24,000 serialized characters so it stays within the next synthesis budget. An oversized model result is refused before publication, preserving the last usable briefing and source cursor. The failure is visible; it never silently drops an unresolved request.
+Pending state is limited to 80 requests and 64,000 serialized characters so it stays within the next synthesis budget. An oversized model result is refused before publication, preserving the last usable briefing and source cursor. The failure is visible; it never silently drops an unresolved request.
 
 Errors preserve the last good synthesis and display its age/error. Observation time and synthesis time are separate. Source material is untrusted data, and a generated recommendation is never user consent. The observer model cannot send messages. The host sends explicit-request notices to bound Desk conversations and queued human responses to the designated coordinator.
 
