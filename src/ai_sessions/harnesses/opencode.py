@@ -63,6 +63,7 @@ from .opencode_write import (
     parse_model_ids,
     parse_verbose_models,
 )
+from .rule_arguments import opencode_environment
 
 OPENCODE_CONTEXT_FLOOR_TOKENS = 128_000
 DB_PATH_TIMEOUT_SECONDS = 3.0
@@ -2289,6 +2290,7 @@ def resolve_delete(session_id: str):
 
 
 ADAPTER = HarnessAdapter(
+    rule_environment=opencode_environment,
     plan_delete=plan_delete,
     resolve_delete=resolve_delete,
     name="opencode",

@@ -118,6 +118,22 @@ class SupervisorPermissionsTests(unittest.TestCase):
             [m for m, _ in fake.calls], ["thread/resume", "thread/settings/update", "thread/resume"]
         )
 
+    def test_rules_are_sent_on_the_initial_daemon_resume(self):
+        class RuleRPC(ThreadRPC):
+            def call(self, method, params):
+                params = dict(params)
+                if not self.calls:
+                    assert method == "thread/resume"
+                    self.rules = params.pop("developerInstructions", None)
+                return super().call(method, params)
+
+        fake = RuleRPC(self.cwd, self.policy)
+        self.connect(fake)
+        command = [*self.command, "-c", 'developer_instructions="Rule one\\nRule two"']
+        self.assertEqual(self.prepare(command), command)
+        self.assertEqual(fake.rules, "Rule one\nRule two")
+        self.assertEqual(fake.calls[-1][0], "thread/resume")
+
     def test_reopen_does_not_repeat_permission_mutation(self):
         fake = ThreadRPC(self.cwd, self.policy)
         self.connect(fake)
