@@ -1,5 +1,149 @@
+diff --git a/codex-rs/tui/src/chatwidget/hook_lifecycle.rs b/codex-rs/tui/src/chatwidget/hook_lifecycle.rs
+index b2bb0d9..94c5561 100644
+--- a/codex-rs/tui/src/chatwidget/hook_lifecycle.rs
++++ b/codex-rs/tui/src/chatwidget/hook_lifecycle.rs
+@@ -81,8 +81,10 @@ impl ChatWidget {
+         }
+         self.flush_completed_tool_activity();
+         self.bump_active_cell_revision();
+-        self.app_event_tx
+-            .send(AppEvent::InsertHistoryCell(Box::new(completed_cell)));
++        for cell in completed_cell.into_history_cells() {
++            self.app_event_tx
++                .send(AppEvent::InsertHistoryCell(Box::new(cell)));
++        }
+         self.request_pending_usage_output_insertion();
+     }
+ 
+diff --git a/codex-rs/tui/src/history_cell/hook_cell.rs b/codex-rs/tui/src/history_cell/hook_cell.rs
+index 0b9003f..0967123 100644
+--- a/codex-rs/tui/src/history_cell/hook_cell.rs
++++ b/codex-rs/tui/src/history_cell/hook_cell.rs
+@@ -10,8 +10,10 @@
+ //! 3. Quiet completions leave the summary immediately but retain their existing cleanup timer
+ //!    for exec-flush and usage-output ordering.
+ //! 4. Completed runs only persist when they have user-facing output or a non-success status.
++use super::ActivityDisclosure;
+ use super::HistoryCell;
+ use super::plain_lines;
++use crate::terminal_hyperlinks::HyperlinkLine;
+ use codex_ansi_escape::ansi_escape;
+ use codex_app_server_protocol::HookOutputEntry;
+ use codex_app_server_protocol::HookOutputEntryKind;
+@@ -268,6 +270,23 @@ impl HookCell {
+         }
+     }
+ 
++    pub(crate) fn into_history_cells(self) -> impl Iterator<Item = Self> {
++        self.runs.into_iter().map(|run| Self { runs: vec![run] })
++    }
++
++    fn blocker(&self) -> Option<(&HookRunCell, HookRunStatus, &[HookOutputEntry])> {
++        let [run] = self.runs.as_slice() else {
++            return None;
++        };
++        match &run.state {
++            HookRunState::Completed {
++                status: status @ (HookRunStatus::Blocked | HookRunStatus::Stopped),
++                entries,
++            } => Some((run, *status, entries)),
++            _ => None,
++        }
++    }
++
+     /// Builds only durable completion output; active hooks use the activity summary.
+     fn output_lines(&self) -> Vec<Line<'static>> {
+         let mut lines = Vec::new();
+@@ -350,6 +369,50 @@ impl HistoryCell for HookCell {
+     fn raw_lines(&self) -> Vec<Line<'static>> {
+         plain_lines(self.output_lines())
+     }
++
++    fn compact_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
++        let Some((_, status, entries)) = self.blocker() else {
++            return self.display_hyperlink_lines(width);
++        };
++        let label = match status {
++            HookRunStatus::Blocked => " Blocked by hook",
++            _ => " Hook stopped",
++        };
++        let mut spans = vec![hook_completed_bullet(status), label.into()];
++        if let Some(reason) = entries.iter().find(|entry| {
++            entry.kind != HookOutputEntryKind::Context && !entry.text.trim().is_empty()
++        }) {
++            let plain = ansi_escape(&reason.text)
++                .lines
++                .iter()
++                .map(ToString::to_string)
++                .collect::<Vec<_>>()
++                .join(" ");
++            let preview = plain.split_whitespace().collect::<Vec<_>>().join(" ");
++            if !preview.is_empty() {
++                spans.push(format!(": {preview}").into());
++            }
++        }
++        vec![super::activity_preview::clipped_line(
++            Line::from(spans),
++            width,
++        )]
++    }
++
++    fn activity_ids(&self) -> Vec<String> {
++        self.blocker()
++            .map(|(run, _, _)| vec![format!("hook:{}", run.id)])
++            .unwrap_or_default()
++    }
++
++    fn inline_activity_disclosure(&self) -> bool {
++        self.blocker().is_some()
++    }
++
++    fn activity_disclosure(&self, _width: u16) -> Option<ActivityDisclosure> {
++        self.inline_activity_disclosure()
++            .then_some(ActivityDisclosure::Generic)
++    }
+ }
+ 
+ impl HookRunCell {
+@@ -531,6 +594,11 @@ fn hook_completed_bullet(status: HookRunStatus) -> Span<'static> {
+     }
+ }
+ 
++#[cfg(test)]
++pub(crate) fn compact_hook_blockers_fixture() -> HookCell {
++    tests::blocker_fixture()
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -736,6 +804,24 @@ mod tests {
+         );
+     }
+ 
++    pub(super) fn blocker_fixture() -> HookCell {
++        completed_hook_cell(
++            HookEventName::Stop,
++            HookRunStatus::Blocked,
++            vec![
++                HookOutputEntry {
++                    kind: HookOutputEntryKind::Warning,
++                    text: "Continue the authorized work.\nEnd of the full hook explanation."
++                        .to_string(),
++                },
++                HookOutputEntry {
++                    kind: HookOutputEntryKind::Context,
++                    text: "Hidden model context".to_string(),
++                },
++            ],
++        )
++    }
++
+     fn completed_hook_cell(
+         event_name: HookEventName,
+         status: HookRunStatus,
 diff --git a/codex-rs/tui/src/history_cell/messages.rs b/codex-rs/tui/src/history_cell/messages.rs
-index 84f5a86..90ca3e6 100644
+index 84f5a86..488d4d7 100644
 --- a/codex-rs/tui/src/history_cell/messages.rs
 +++ b/codex-rs/tui/src/history_cell/messages.rs
 @@ -180,7 +180,61 @@ fn user_message_element_style(style: Style, accent: Color) -> Style {
@@ -83,7 +227,7 @@ index 84f5a86..90ca3e6 100644
          let sanitized_message = sanitize_user_text((&self.message).into());
          // Speech transcripts can begin with whitespace; the marker already supplies its separator.
          let message = if self.is_spoken() {
-@@ -334,9 +400,26 @@ impl HistoryCell for UserHistoryCell {
+@@ -334,9 +400,30 @@ impl HistoryCell for UserHistoryCell {
      }
  
      fn compact_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
@@ -103,6 +247,10 @@ index 84f5a86..90ca3e6 100644
 +            .unwrap_or_default()
 +    }
 +
++    fn inline_activity_disclosure(&self) -> bool {
++        peer_message(&self.message).is_some()
++    }
++
 +    fn activity_disclosure(&self, _width: u16) -> Option<ActivityDisclosure> {
 +        peer_message(&self.message).map(|_| ActivityDisclosure::Generic)
 +    }
@@ -110,7 +258,7 @@ index 84f5a86..90ca3e6 100644
      fn raw_lines(&self) -> Vec<Line<'static>> {
          let message = sanitize_user_text((&self.message).into());
          let mut lines = raw_lines_from_source(message.as_ref().trim_end_matches(['\r', '\n']));
-@@ -934,3 +1017,58 @@ pub(crate) fn split_reasoning_summary_parts(reasoning_parts: &[String]) -> (Stri
+@@ -934,3 +1021,58 @@ pub(crate) fn split_reasoning_summary_parts(reasoning_parts: &[String]) -> (Stri
  
      (leading_empty_part_header.unwrap_or_default(), content)
  }
@@ -170,7 +318,7 @@ index 84f5a86..90ca3e6 100644
 +    }
 +}
 diff --git a/codex-rs/tui/src/history_cell/mod.rs b/codex-rs/tui/src/history_cell/mod.rs
-index 566afd9..118d4b7 100644
+index 566afd9..6e7c61f 100644
 --- a/codex-rs/tui/src/history_cell/mod.rs
 +++ b/codex-rs/tui/src/history_cell/mod.rs
 @@ -113,7 +113,7 @@ mod exec;
@@ -182,41 +330,62 @@ index 566afd9..118d4b7 100644
  mod notices;
  mod patches;
  mod plans;
+@@ -134,6 +134,8 @@ pub(crate) use dynamic::DynamicToolCallCell;
+ pub(crate) use exec::*;
+ pub(crate) use hook_cell::HookCell;
+ pub(crate) use hook_cell::new_active_hook_cell;
++#[cfg(test)]
++pub(crate) use hook_cell::compact_hook_blockers_fixture;
+ pub(crate) use hook_cell::new_completed_hook_cell;
+ pub(crate) use mcp::*;
+ pub(crate) use messages::*;
+@@ -274,6 +276,11 @@ pub(crate) trait HistoryCell: std::fmt::Debug + Send + Sync + Any {
+         self.transcript_hyperlink_lines(width)
+     }
+ 
++    /// Place the disclosure on the compact row instead of adding a separate row.
++    fn inline_activity_disclosure(&self) -> bool {
++        false
++    }
++
+     /// Details an activity offers beyond its compact presentation, if any.
+     /// Prefer source metadata so collapsed rendering does not materialize hidden content.
+     fn activity_disclosure(&self, _width: u16) -> Option<ActivityDisclosure> {
 diff --git a/codex-rs/tui/src/transcript_view/layout.rs b/codex-rs/tui/src/transcript_view/layout.rs
-index 1edbd6e..bb3d0c8 100644
+index 1edbd6e..b9834da 100644
 --- a/codex-rs/tui/src/transcript_view/layout.rs
 +++ b/codex-rs/tui/src/transcript_view/layout.rs
-@@ -65,7 +65,11 @@ fn cell_content_layout(
+@@ -65,7 +65,10 @@ fn cell_content_layout(
      presentation: CellPresentation,
      shortcut: Option<ShortcutHint>,
  ) -> TextLayout {
 -    let mut layout = if presentation.disclosure {
-+    let inline_peer = !presentation.expanded && cell.activity_ids().iter()
-+        .any(|id| id.starts_with("ai-sessions:peer:"));
-+    let mut layout = if presentation.disclosure && inline_peer {
++    let inline_disclosure = !presentation.expanded && cell.inline_activity_disclosure();
++    let mut layout = if presentation.disclosure && inline_disclosure {
 +        TextLayout::new(cell.compact_hyperlink_lines(width), width).with_inline_disclosure()
 +    } else if presentation.disclosure {
          activity_layout(
              ActivityTranscriptLines {
                  activity: if presentation.expanded {
-@@ -295,8 +299,10 @@ impl TranscriptView {
+@@ -295,8 +298,11 @@ impl TranscriptView {
                          })
                  })
                  .is_some_and(|previous| is_rich_user_prompt(cells[previous].as_ref(), mode));
 -        presentation.separated =
 -            index > 0 && !cell.is_stream_continuation() && !shares_prompt_background;
-+        let compact_peer = presentation.disclosure && !presentation.expanded
-+            && cell.activity_ids().iter().any(|id| id.starts_with("ai-sessions:peer:"));
-+        presentation.separated = index > 0 && !compact_peer
++        let compact_inline = presentation.disclosure
++            && !presentation.expanded
++            && cell.inline_activity_disclosure();
++        presentation.separated = index > 0 && !compact_inline
 +            && !cell.is_stream_continuation() && !shares_prompt_background;
          presentation.shares_prompt_background = shares_prompt_background;
          presentation.turn_tip_space = self.turn_tip_key == Some(EntryKey::cell(cell));
          Some(self.cache.get(cell, width, presentation, || {
 diff --git a/codex-rs/tui/src/transcript_view/layout_tests.rs b/codex-rs/tui/src/transcript_view/layout_tests.rs
-index 6900994..91cba29 100644
+index 6900994..8198554 100644
 --- a/codex-rs/tui/src/transcript_view/layout_tests.rs
 +++ b/codex-rs/tui/src/transcript_view/layout_tests.rs
-@@ -280,3 +280,75 @@ fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
+@@ -280,3 +280,95 @@ fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
      assert_eq!(buf, text_only);
      assert!(view.image_placements().is_empty());
  }
@@ -291,6 +460,26 @@ index 6900994..91cba29 100644
 +    view.render(area, &mut buf, &cells);
 +    view.disclosure.expanded.clear();
 +    assert_eq!(view.entry_layout(&cells, 0, false).unwrap().row_count(), 1);
++}
++
++
++#[test]
++fn compact_hook_blockers_use_one_toggleable_retained_row() {
++    let cell = Arc::new(crate::history_cell::compact_hook_blockers_fixture());
++    let cells: Vec<Arc<dyn HistoryCell>> = vec![cell.clone()];
++    let mut view = TranscriptView::default();
++    view.area = ratatui::layout::Rect::new(0, 0, 48, 20);
++    let compact = view.entry_layout(&cells, 0, false).unwrap();
++    assert_eq!(compact.row_count(), 1);
++    assert_eq!(compact.disclosure_row(), Some(0));
++    assert!(compact.text().contains("Blocked by hook: Continue"));
++    assert!(!compact.text().contains("End of the full hook explanation."));
++    view.disclosure.expanded.extend(cell.activity_ids());
++    let expanded = view.entry_layout(&cells, 0, false).unwrap();
++    assert!(expanded.text().contains("End of the full hook explanation."));
++    assert!(!expanded.text().contains("Hidden model context"));
++    view.disclosure.expanded.clear();
++    assert_eq!(view.entry_layout(&cells, 0, false).unwrap().text(), compact.text());
 +}
 diff --git a/codex-rs/tui/src/transcript_view/prompt_header.rs b/codex-rs/tui/src/transcript_view/prompt_header.rs
 index 628d357..a2e46b3 100644

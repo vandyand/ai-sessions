@@ -124,6 +124,8 @@ jobs:
         run: |
           cargo test --locked --release -p codex-tui --lib compact_peer -- --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --release -p codex-tui --lib compact_hook_blockers -- --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Capture proposed lockfile change after test failure
         if: failure() && (steps.cli_build.outcome == 'failure' || steps.compact_tests.outcome == 'failure')
         continue-on-error: true
