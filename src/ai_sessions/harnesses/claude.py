@@ -1027,10 +1027,9 @@ def current_session(pid: int, started: float) -> NativeRef | None:
                 expected = str(record.get("procStart", ""))
                 if not expected:
                     continue
-                # FILETIME carries 100 ns ticks that psutil's epoch float cannot
-                # always represent. Compare births at that float precision, not
-                # the one-second tolerance used by general liveness discovery.
-                claim_started = (int(expected) - WINDOWS_EPOCH_FILETIME) / 10_000_000
+                # Match psutil's Windows conversion: cast the epoch tick delta
+                # to double before dividing. Python int/int can round differently.
+                claim_started = (int(expected) - WINDOWS_EPOCH_FILETIME) / 10_000_000.0
                 if claim_started != started:
                     continue
                 if not _process_start_matches(context, info, expected):
