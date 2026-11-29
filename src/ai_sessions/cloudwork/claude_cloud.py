@@ -13,8 +13,9 @@ import time
 from pathlib import Path
 
 ANSI = re.compile(r"\x1b\[[0-9;?<>=]*[A-Za-z~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>78]")
-SESSION = re.compile(r"(session_[A-Za-z0-9]{16,})")
-URL = re.compile(r"(https://claude\.ai/code/session_[A-Za-z0-9]+)")
+# Interactive --cloud launches print session_...; routine runs return cse_... ids. Both steer and log the same way.
+SESSION = re.compile(r"((?:session|cse)_[A-Za-z0-9]{16,})")
+URL = re.compile(r"(https://claude\.ai/code/(?:session|cse)_[A-Za-z0-9]+)")
 
 LOG_PROMPT = (
     "Call the RemoteTrigger tool with action get_run_log and session_id {sid}. "

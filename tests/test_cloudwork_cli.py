@@ -16,11 +16,25 @@ class CliTests(unittest.TestCase):
         self.start = patch.object(cli.claude_cloud, "start",
                                   lambda brief, cwd: ("session_01AAAAAAAAAAAAAAAAAAAAAA", "https://x"))
         self.start.start()
+        # Never reach the live routines API from tests (this worktree has a GitHub origin).
+        self.rstart = patch.object(cli.routines, "start",
+                                   lambda brief, remote, cwd: ("cse_01AAAAAAAAAAAAAAAAAAAAAA", "https://x"))
+        self.rstart.start()
 
     def tearDown(self):
+        self.rstart.stop()
         self.start.stop()
         self.env.stop()
         self.tmp.cleanup()
+
+    def test_start_adopts_routine_session_and_steers_brief(self):
+        sent = []
+        with patch.object(cli.claude_cloud, "steer", lambda sid, msg, cwd: sent.append((sid, msg))):
+            code, _ = self.run_cli("start", "--harness", "claude", "--name", "w9", "--cwd", self.tmp.name,
+                                   "--session", "cse_01BBBBBBBBBBBBBBBBBBBBBB", "do the thing")
+        self.assertEqual(code, 0)
+        self.assertEqual(store.load()["w9"].remote_id, "cse_01BBBBBBBBBBBBBBBBBBBBBB")
+        self.assertIn("do the thing", sent[0][1])
 
     def run_cli(self, *argv):
         out = io.StringIO()

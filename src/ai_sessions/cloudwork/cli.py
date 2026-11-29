@@ -12,7 +12,7 @@ import sys
 import time
 from dataclasses import asdict
 
-from . import claude_cloud, codex_cloud, store
+from . import claude_cloud, codex_cloud, routines, store
 from .brief import wrap_task
 from .logstate import classify, parse_log
 
@@ -49,10 +49,23 @@ def cmd_start(args) -> int:
     task = _text_arg(args.task, args.task_file)
     branch = f"cloudwork/{args.name}"
     cwd = os.path.abspath(args.cwd)
-    brief = wrap_task(task, args.name, branch, remote=github_remote(cwd))
+    remote = github_remote(cwd)
+    brief = wrap_task(task, args.name, branch, remote=remote)
     url = ""
     if args.harness == "claude":
-        remote_id, url = claude_cloud.start(brief, cwd)
+        if args.session:
+            # Adopt a run the supervisor started itself with RemoteTrigger run (the official routines API;
+            # creating/running routines needs an interactive session's approval, so a headless relay can't).
+            if not claude_cloud.SESSION.fullmatch(args.session):
+                raise SystemExit(f"not a cloud session id: {args.session!r}")
+            claude_cloud.steer(args.session, brief, cwd)
+            remote_id, url = args.session, f"https://claude.ai/code/{args.session}"
+        elif args.via == "routine":
+            if not remote:
+                raise SystemExit("--via routine needs a GitHub origin remote")
+            remote_id, url = routines.start(brief, remote, cwd)
+        else:
+            remote_id, url = claude_cloud.start(brief, cwd)
     else:
         if not args.env:
             raise SystemExit("--env is required for codex (see chatgpt.com/codex environments)")
@@ -188,6 +201,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--harness", choices=("claude", "codex"), required=True)
     p.add_argument("--name", required=True)
     p.add_argument("--cwd", default=".")
+    p.add_argument("--session", help="Claude: adopt a cse_/session_ id from RemoteTrigger run and send it the brief")
+    p.add_argument("--via", choices=("pty", "routine"), default="pty",
+                   help="Claude launch when no --session: pseudo-console (default) or headless routine relay "
+                        "(works only where routine runs are pre-approved)")
     p.add_argument("--env", help="Codex cloud environment id")
     p.add_argument("--attempts", type=int, default=1, help="Codex best-of-N")
     p.add_argument("--base-branch", help="Codex: branch to start from")
