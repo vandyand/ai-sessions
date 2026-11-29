@@ -1,0 +1,99 @@
+"""Claude Code cloud driver: start (via a pseudo-console), steer, fetch the session log."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+ANSI = re.compile(r"\x1b\[[0-9;?<>=]*[A-Za-z~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>78]")
+SESSION = re.compile(r"(session_[A-Za-z0-9]{16,})")
+URL = re.compile(r"(https://claude\.ai/code/session_[A-Za-z0-9]+)")
+
+LOG_PROMPT = (
+    "Call the RemoteTrigger tool with action get_run_log and session_id {sid}. "
+    "Output the tool result verbatim and nothing else."
+)
+
+
+def claude_exe() -> str:
+    """The native claude.exe behind npm's claude.cmd shim, so arguments never pass through cmd.exe."""
+    shim = shutil.which("claude.cmd")
+    if shim:
+        native = Path(shim).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+        if native.exists():
+            return str(native)
+    exe = shutil.which("claude.exe") or shutil.which("claude")
+    if not exe or exe.lower().endswith((".cmd", ".bat")):
+        raise RuntimeError("native claude executable not found")
+    return exe
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI.sub("", text)
+
+
+def parse_session(text: str) -> tuple[str, str] | None:
+    clean = strip_ansi(text)
+    if "Created cloud session" not in clean and "Resume with" not in clean:
+        return None
+    match = SESSION.search(clean)
+    if not match:
+        return None
+    url = URL.search(clean)
+    return match.group(1), url.group(1) if url else f"https://claude.ai/code/{match.group(1)}"
+
+
+def _default_spawn(argv: list[str], cwd: str):
+    from winpty import PtyProcess  # Windows only; imported lazily
+
+    return PtyProcess.spawn(argv, cwd=cwd, dimensions=(50, 220))
+
+
+def start(brief: str, cwd: str, timeout: float = 120, spawn=None) -> tuple[str, str]:
+    """Create a cloud session and return (session_id, url). The local process is stopped afterwards."""
+    spawn = spawn or _default_spawn
+    argv = [claude_exe(), "--cloud", brief]
+    proc = spawn(argv, cwd)
+    buffer = ""
+    deadline = time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline:
+            try:
+                buffer += proc.read(4096)
+            except EOFError:
+                break
+            found = parse_session(buffer)
+            if found:
+                return found
+        tail = strip_ansi(buffer)[-600:]
+        raise RuntimeError(f"no cloud session id within {timeout:.0f}s; output tail:\n{tail}")
+    finally:
+        # Only the process this call spawned, by its own handle.
+        if proc.isalive():
+            proc.terminate(force=True)
+
+
+def steer(session_id: str, message: str, cwd: str, run=subprocess.run) -> None:
+    result = run([claude_exe(), "-p", message, "--cloud", session_id, "--output-format", "json"],
+                 cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=120)
+    try:
+        payload = json.loads((result.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        payload = {}
+    if not payload.get("ok"):
+        raise RuntimeError(f"steer failed: {(result.stdout or '')[-300:]} {(result.stderr or '')[-300:]}")
+
+
+def fetch_log(session_id: str, cwd: str, run=subprocess.run) -> str:
+    if not SESSION.fullmatch(session_id):
+        raise ValueError(f"not a cloud session id: {session_id!r}")
+    result = run([claude_exe(), "-p", LOG_PROMPT.format(sid=session_id), "--model", "haiku",
+                  "--allowedTools", "RemoteTrigger", "--output-format", "text"],
+                 cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=300)
+    if result.returncode != 0 or "HTTP 200" not in (result.stdout or ""):
+        raise RuntimeError(f"log fetch failed: {(result.stdout or '')[-300:]} {(result.stderr or '')[-300:]}")
+    return result.stdout
