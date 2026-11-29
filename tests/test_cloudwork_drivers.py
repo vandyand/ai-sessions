@@ -49,6 +49,27 @@ class ClaudeTests(unittest.TestCase):
             claude_cloud.start("brief", "C:/r", timeout=1, spawn=lambda argv, cwd: proc)
         self.assertTrue(proc.terminated)
 
+    def test_start_times_out_when_read_blocks(self):
+        import threading
+
+        class Silent(FakeProc):
+            def read(self, n):
+                threading.Event().wait(30)
+                return ""
+
+        proc = Silent([])
+        with self.assertRaises(RuntimeError):
+            claude_cloud.start("brief", "C:/r", timeout=1, spawn=lambda argv, cwd: proc)
+        self.assertTrue(proc.terminated)
+
+    def test_start_survives_already_exited_process(self):
+        class Exited(FakeProc):
+            def terminate(self, force=False):
+                raise PermissionError(5, "Access is denied")
+
+        sid, _ = claude_cloud.start("b", "C:/r", spawn=lambda argv, cwd: Exited([REAL]))
+        self.assertEqual(sid, "session_01QUQt5XmQVru37LZCxa1w7x")
+
     def test_steer_rejects_not_ok(self):
         with self.assertRaises(RuntimeError):
             claude_cloud.steer("session_01QUQt5XmQVru37LZCxa1w7x", "hi", "C:/r",

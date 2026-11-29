@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import queue
 import re
+import threading
 import shutil
 import subprocess
 import time
@@ -58,14 +60,28 @@ def start(brief: str, cwd: str, timeout: float = 120, spawn=None) -> tuple[str, 
     spawn = spawn or _default_spawn
     argv = [claude_exe(), "--cloud", brief]
     proc = spawn(argv, cwd)
+    chunks: queue.Queue[str | None] = queue.Queue()
+
+    def pump() -> None:
+        # pywinpty's read() blocks, so it runs on a daemon thread and the timeout stays honest.
+        try:
+            while True:
+                chunks.put(proc.read(4096))
+        except Exception:
+            chunks.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
     buffer = ""
     deadline = time.monotonic() + timeout
     try:
-        while time.monotonic() < deadline:
+        while (left := deadline - time.monotonic()) > 0:
             try:
-                buffer += proc.read(4096)
-            except EOFError:
+                chunk = chunks.get(timeout=min(left, 1.0))
+            except queue.Empty:
+                continue
+            if chunk is None:
                 break
+            buffer += chunk
             found = parse_session(buffer)
             if found:
                 return found
@@ -73,8 +89,11 @@ def start(brief: str, cwd: str, timeout: float = 120, spawn=None) -> tuple[str, 
         raise RuntimeError(f"no cloud session id within {timeout:.0f}s; output tail:\n{tail}")
     finally:
         # Only the process this call spawned, by its own handle.
-        if proc.isalive():
-            proc.terminate(force=True)
+        try:
+            if proc.isalive():
+                proc.terminate(force=True)
+        except OSError:
+            pass  # already exited between the check and the kill
 
 
 def steer(session_id: str, message: str, cwd: str, run=subprocess.run) -> None:
