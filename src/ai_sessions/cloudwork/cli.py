@@ -29,6 +29,18 @@ def _text_arg(value: str | None, path: str | None) -> str:
     return value
 
 
+def github_remote(cwd: str, run=subprocess.run) -> str:
+    """The checkout's origin as an https GitHub URL, or "" when it is not on GitHub."""
+    try:
+        result = run(["git", "remote", "get-url", "origin"], cwd=cwd, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    url = (result.stdout or "").strip()
+    match = re.match(r"^(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([\w.\-]+/[\w.\-]+?)(?:\.git)?/?$",
+                     url)
+    return f"https://github.com/{match.group(1)}.git" if match else ""
+
+
 def cmd_start(args) -> int:
     if not NAME.match(args.name):
         raise SystemExit("name must be lowercase letters, digits and dashes (max 41)")
@@ -36,8 +48,8 @@ def cmd_start(args) -> int:
         raise SystemExit(f"worker {args.name!r} exists; pass --replace")
     task = _text_arg(args.task, args.task_file)
     branch = f"cloudwork/{args.name}"
-    brief = wrap_task(task, args.name, branch)
     cwd = os.path.abspath(args.cwd)
+    brief = wrap_task(task, args.name, branch, remote=github_remote(cwd))
     url = ""
     if args.harness == "claude":
         remote_id, url = claude_cloud.start(brief, cwd)

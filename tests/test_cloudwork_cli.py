@@ -35,6 +35,14 @@ class CliTests(unittest.TestCase):
                                                             "cloudwork/w1", "claude:sup"))
         self.assertIn("w1", self.run_cli("list")[1])
 
+    def test_github_remote_normalised(self):
+        from types import SimpleNamespace
+        for raw in ("git@github.com:vandyand/brickgen.git", "https://github.com/vandyand/brickgen",
+                    "https://github.com/vandyand/brickgen.git"):
+            self.assertEqual(cli.github_remote("C:/r", run=lambda *a, **k: SimpleNamespace(stdout=raw)),
+                             "https://github.com/vandyand/brickgen.git")
+        self.assertEqual(cli.github_remote("C:/r", run=lambda *a, **k: SimpleNamespace(stdout="C:/local/x")), "")
+
     def test_duplicate_refused(self):
         self.run_cli("start", "--harness", "claude", "--name", "w1", "x")
         with self.assertRaises(SystemExit):

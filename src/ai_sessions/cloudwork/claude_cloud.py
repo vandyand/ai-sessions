@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import queue
 import re
-import threading
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 

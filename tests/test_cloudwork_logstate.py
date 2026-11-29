@@ -45,6 +45,19 @@ class ClassifyTests(unittest.TestCase):
                     "[2026-11-29T03:25:33Z] result: success is_error=false\n")
             self.assertEqual(state(body), (expected, "the detail"))
 
+    def test_marker_mid_line_in_flattened_log(self):
+        body = ("[2026-11-29T03:35:07Z] assistant: Tests pass. **Bug fixed:** x. CLOUDWORK: BLOCKED push failed "
+                "because this checkout has no origin remote. The local branch has the commit.\n"
+                "[2026-11-29T03:35:10Z] result: success is_error=false turns=9 — Tests pass … [+715 chars]\n")
+        state_, detail = state(body)
+        self.assertEqual(state_, "blocked")
+        self.assertTrue(detail.startswith("push failed because this checkout has no origin remote"))
+
+    def test_marker_in_result_when_assistant_truncated(self):
+        body = ("[2026-11-29T03:35:07Z] assistant: long text … [+900 chars]\n"
+                "[2026-11-29T03:35:10Z] result: success is_error=false — CLOUDWORK: DONE all green\n")
+        self.assertEqual(state(body), ("done", "all green"))
+
     def test_no_user_is_starting(self):
         self.assertEqual(classify(parse_log("HTTP 200\n[2026-11-29T03:25:29Z] env[info]: Allocating\n"))[0],
                          "starting")

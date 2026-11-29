@@ -10,7 +10,10 @@ import re
 from dataclasses import dataclass
 
 LINE = re.compile(r"^\[(?P<ts>[0-9T:\-\.]+Z?)\]\s+(?P<kind>[a-z_]+)(?:\[[^\]]*\])?:\s?(?P<text>.*)$")
-MARKER = re.compile(r"^\s*CLOUDWORK:\s*(DONE|QUESTION|BLOCKED)\b\s*(.*)$", re.MULTILINE)
+# The condensed log flattens newlines and truncates long lines ("… [+N chars]"), so the
+# marker is matched anywhere and its detail stops at the next marker or truncation note.
+MARKER = re.compile(r"CLOUDWORK:\s*(DONE|QUESTION|BLOCKED)\b\s*(.*?)(?=CLOUDWORK:|…\s*\[\+\d+ chars\]|$)",
+                    re.DOTALL)
 KINDS = {"user", "assistant", "result", "env", "init"}
 
 
@@ -52,8 +55,9 @@ def classify(events: list[Event]) -> tuple[str, str]:
         return "error", events[last_result].text[:300]
     replies = [e.text for e in events[last_user + 1 :] if e.kind == "assistant"]
     reply = replies[-1] if replies else ""
-    found = MARKER.findall(reply)
-    if found:
-        word, detail = found[-1]
-        return word.lower(), detail.strip()[:300]
+    for text in (reply, events[last_result].text):
+        found = MARKER.findall(text)
+        if found:
+            word, detail = found[-1]
+            return word.lower(), " ".join(detail.split())[:300]
     return "idle", reply.strip()[:300]
