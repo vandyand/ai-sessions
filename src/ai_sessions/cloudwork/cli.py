@@ -17,7 +17,7 @@ from .brief import wrap_task
 from .logstate import classify, parse_log
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9\-]{0,40}$")
-NOTIFY_STATES = {"done", "question", "blocked", "error", "idle"}
+NOTIFY_STATES = {"done", "question", "blocked", "error", "idle", "permission"}
 
 
 def _text_arg(value: str | None, path: str | None) -> str:

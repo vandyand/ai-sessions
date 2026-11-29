@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import re
 import shutil
@@ -49,10 +50,23 @@ def parse_session(text: str) -> tuple[str, str] | None:
     return match.group(1), url.group(1) if url else f"https://claude.ai/code/{match.group(1)}"
 
 
+def clean_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment minus the calling Claude session's identity and messaging token.
+
+    When cloudwork runs inside a Claude Code session, the child would otherwise inherit
+    CLAUDECODE / CLAUDE_CODE_SESSION_ID / CLAUDE_CODE_MESSAGING_TOKEN and act as a nested child.
+    """
+    env = dict(os.environ if base is None else base)
+    for key in list(env):
+        if key == "CLAUDECODE" or key == "CLAUDE_PID" or key.startswith("CLAUDE_CODE_"):
+            env.pop(key)
+    return env
+
+
 def _default_spawn(argv: list[str], cwd: str):
     from winpty import PtyProcess  # Windows only; imported lazily
 
-    return PtyProcess.spawn(argv, cwd=cwd, dimensions=(50, 220))
+    return PtyProcess.spawn(argv, cwd=cwd, env=clean_env(), dimensions=(50, 220))
 
 
 def start(brief: str, cwd: str, timeout: float = 120, spawn=None) -> tuple[str, str]:
@@ -98,7 +112,7 @@ def start(brief: str, cwd: str, timeout: float = 120, spawn=None) -> tuple[str, 
 
 def steer(session_id: str, message: str, cwd: str, run=subprocess.run) -> None:
     result = run([claude_exe(), "-p", message, "--cloud", session_id, "--output-format", "json"],
-                 cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=120)
+                 cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=120, env=clean_env())
     try:
         payload = json.loads((result.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -112,7 +126,7 @@ def fetch_log(session_id: str, cwd: str, run=subprocess.run) -> str:
         raise ValueError(f"not a cloud session id: {session_id!r}")
     result = run([claude_exe(), "-p", LOG_PROMPT.format(sid=session_id), "--model", "haiku",
                   "--allowedTools", "RemoteTrigger", "--output-format", "text"],
-                 cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=300)
+                 cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=300, env=clean_env())
     if result.returncode != 0 or "HTTP 200" not in (result.stdout or ""):
         raise RuntimeError(f"log fetch failed: {(result.stdout or '')[-300:]} {(result.stderr or '')[-300:]}")
     return result.stdout

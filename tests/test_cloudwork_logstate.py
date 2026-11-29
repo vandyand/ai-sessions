@@ -58,6 +58,28 @@ class ClassifyTests(unittest.TestCase):
                 "[2026-11-29T03:35:10Z] result: success is_error=false — CLOUDWORK: DONE all green\n")
         self.assertEqual(state(body), ("done", "all green"))
 
+    def test_pending_permission_prompt(self):
+        body = ("[2026-11-29T03:39:45Z] user: Supervisor here. Add the remote and push.\n"
+                "[2026-11-29T03:39:47Z] tool_use Bash: {\"command\":\"git push\"}\n"
+                "[2026-11-29T03:39:47Z] tool_result: remote: access denied by the git proxy\n"
+                "[2026-11-29T03:39:49Z] assistant: I'll try attaching the repo.\n"
+                "[2026-11-29T03:39:49Z] tool_use mcp__claude-code-remote__add_repo: {\"access\":\"push\"}\n"
+                "[2026-11-29T03:39:49Z] permission prompt mcp__claude-code-remote__add_repo: "
+                "{\"access\":\"push\",\"owner\":\"vandyand\",\"repo\":\"meme-generator\"}\n")
+        state_, detail = state(body)
+        self.assertEqual(state_, "permission")
+        self.assertIn("meme-generator", detail)
+
+    def test_answered_permission_prompt_is_running(self):
+        body = ("[2026-11-29T03:39:45Z] user: go\n"
+                "[2026-11-29T03:39:49Z] permission prompt mcp__x__add_repo: {}\n"
+                "[2026-11-29T03:40:10Z] tool_result: ok\n")
+        self.assertEqual(state(body)[0], "running")
+
+    def test_tool_result_error_lines_parse(self):
+        events = parse_log("[2026-11-29T03:34:26Z] tool_result ERROR: Exit code 2 ## master\n")
+        self.assertEqual(events[0].kind, "tool_result")
+
     def test_no_user_is_starting(self):
         self.assertEqual(classify(parse_log("HTTP 200\n[2026-11-29T03:25:29Z] env[info]: Allocating\n"))[0],
                          "starting")
