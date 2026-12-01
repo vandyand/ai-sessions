@@ -2171,6 +2171,10 @@ def reconcile_evidence(sessions: list[Session], context: HarnessContext) -> None
                 and not any(item.source is SourceKind.NON_INTERACTIVE for item in discovered)
             ):
                 continue
+            if not discovered and (
+                publisher is None or publisher.source is not SourceKind.NON_INTERACTIVE
+            ):
+                continue
             resolved: list[tuple[str, str, Session | None]] = [
                 (item.tool, item.session_id, item) for item in discovered
             ]

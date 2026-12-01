@@ -441,7 +441,18 @@ class GenericDiscoveryTests(unittest.TestCase):
             id_patterns=(re.compile(rb"native-[0-9]+"),),
             resolve=lambda token: calls.append(token) or None,
         )
-        publisher = Session("claude", "publisher", "", "", 0, 0, "", False, "source")
+        publisher = Session(
+            "claude",
+            "publisher",
+            "",
+            "",
+            0,
+            0,
+            "",
+            False,
+            "source",
+            source=SourceKind.NON_INTERACTIVE,
+        )
         context = HarnessContext.create()
         context.evidence[("claude", "publisher")] = (
             [f"native-{index}" for index in range(100)],
@@ -497,8 +508,12 @@ class GenericDiscoveryTests(unittest.TestCase):
             id_patterns=(re.compile(rb"native-[0-9]+"),),
             resolve=lambda token: calls.append(token) or None,
         )
-        older = Session("claude", "aaa", "", "", 1, 0, "", False, "older")
-        newer = Session("claude", "zzz", "", "", 2, 0, "", False, "newer")
+        older = Session(
+            "claude", "aaa", "", "", 1, 0, "", False, "older", source=SourceKind.NON_INTERACTIVE
+        )
+        newer = Session(
+            "claude", "zzz", "", "", 2, 0, "", False, "newer", source=SourceKind.NON_INTERACTIVE
+        )
         context = HarnessContext.create()
         context.evidence[("claude", "aaa")] = (
             [f"native-{index}" for index in range(MAX_EXISTENCE_PROBES_PER_PASS)],
@@ -508,6 +523,22 @@ class GenericDiscoveryTests(unittest.TestCase):
         with REGISTRY.temporary(fake):
             reconcile_evidence([older, newer], context)
         self.assertEqual(calls[0], "native-999")
+
+    def test_interactive_publisher_does_not_probe_undiscovered_counterparts(self) -> None:
+        calls = []
+        fake = replace(
+            REGISTRY.get("codex"),
+            name="native",
+            id_patterns=(re.compile(rb"native-[0-9]+"),),
+            resolve=lambda token: calls.append(token) or NativeRef(token, "native-store"),
+        )
+        publisher = Session("claude", "publisher", "", "", 0, 0, "", False, "source")
+        context = HarnessContext.create()
+        context.evidence[("claude", "publisher")] = (["native-1"], False)
+        with REGISTRY.temporary(fake):
+            reconcile_evidence([publisher], context)
+        self.assertEqual(calls, [])
+        self.assertNotIn("native", publisher.launch_targets)
 
     def test_overlapping_publisher_pattern_does_not_suppress_native_probe(self) -> None:
         token = "019f59af-e300-7bd1-be75-e47599b5b593"
