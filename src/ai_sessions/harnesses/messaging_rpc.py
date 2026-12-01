@@ -7,7 +7,9 @@ WebSocket frames. This module owns only the proxy child it creates.
 import json
 import math
 import os
+import platform
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +24,34 @@ def codex_home(home: Path | None = None) -> Path:
     from .codex import messaging_home
 
     return messaging_home(home)
+
+
+def _managed_executable() -> str | None:
+    """Find an installed managed daemon binary if the interactive CLI is off PATH."""
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}.get(
+        machine
+    )
+    target = {"win32": "windows", "linux": "linux", "darwin": "darwin"}.get(sys.platform)
+    if not arch or not target:
+        return None
+    releases = codex_home() / "packages" / "app-server-daemon" / "releases"
+    candidates = []
+    try:
+        for directory in releases.iterdir():
+            match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-(.+)", directory.name)
+            if (
+                not match
+                or not match.group(4).startswith(arch + "-")
+                or target not in match.group(4)
+            ):
+                continue
+            binary = directory / "bin" / ("codex.exe" if target == "windows" else "codex")
+            if binary.is_file() and (target == "windows" or os.access(binary, os.X_OK)):
+                candidates.append((tuple(int(x) for x in match.group(1, 2, 3)), binary))
+    except OSError:
+        return None
+    return str(max(candidates, key=lambda item: item[0])[1]) if candidates else None
 
 
 def native_executable() -> str:
@@ -61,6 +91,9 @@ def native_executable() -> str:
         candidate = Path.home() / ".local" / "bin" / "codex"
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
+    managed = _managed_executable()
+    if managed:
+        return managed
     raise OSError("Native Codex executable unavailable")
 
 
