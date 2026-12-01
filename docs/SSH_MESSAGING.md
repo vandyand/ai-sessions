@@ -34,10 +34,13 @@ discovery is assumed for the helper.
 
 For the Codex RPC executable, a host may add its own
 `"codex_rpc_executable": "C:/absolute/path/to/codex.exe"` to its local
-configuration. The helper sets `AI_SESSIONS_CODEX_RPC_EXECUTABLE` for its own
-process only. This depends on the separate Codex RPC override change; do not
-assume this branch alone provides that override. No executable path is supplied
-by a remote request.
+configuration. Cross-host commands set `AI_SESSIONS_CODEX_RPC_EXECUTABLE` for
+their own process only. No executable path is supplied by a remote request.
+
+If the system SSH client cannot handle redirected input, set the local
+`"ssh_executable"` to an absolute path to another OpenSSH client. For example,
+Prodesk uses `C:/Program Files/Git/usr/bin/ssh.exe`. The configured client still
+uses the machine's existing SSH aliases, keys, and host-key verification.
 
 ```text
 sessions messaging status --host pro --json

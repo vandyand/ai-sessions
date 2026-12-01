@@ -31,6 +31,24 @@ def test_local_config_applies_codex_executable_for_sender_discovery(tmp_path, mo
     assert os.environ["AI_SESSIONS_CODEX_RPC_EXECUTABLE"] == "/opt/codex"
 
 
+def test_local_config_selects_ssh_client(tmp_path, monkeypatch):
+    import json
+
+    from ai_sessions.messaging import ssh_transport as ssh
+
+    monkeypatch.setattr(store, "ROOT", tmp_path)
+    monkeypatch.delenv("AI_SESSIONS_SSH_EXECUTABLE", raising=False)
+    (tmp_path / "ssh.json").write_text(
+        json.dumps(
+            {"machine": "alpha", "hosts": {}, "ssh_executable": "C:/Program Files/Git/ssh.exe"}
+        )
+    )
+    ssh.config()
+    with patch.object(ssh.subprocess, "run", side_effect=_successful_ssh) as run:
+        ssh.request({"alias": "host", "helper": "/usr/bin/sessions"}, {"action": "discover"})
+    assert run.call_args.args[0][0] == "C:/Program Files/Git/ssh.exe"
+
+
 @pytest.mark.parametrize(
     "helper", ["C:/Program Files/ai-sessions/sessions.exe", "/home/my user/bin/sessions"]
 )

@@ -37,9 +37,10 @@ def validate_config(config):
             raise ValueError("invalid SSH alias")
         if host.get("shell", "auto") not in ("auto", "cmd", "posix", "powershell"):
             raise ValueError("invalid remote shell")
-    executable = config.get("codex_rpc_executable")
-    if executable and (not isinstance(executable, str) or not _PATH.fullmatch(executable)):
-        raise ValueError("Codex executable must be a safe absolute path")
+    for key in ("codex_rpc_executable", "ssh_executable"):
+        executable = config.get(key)
+        if executable and (not isinstance(executable, str) or not _PATH.fullmatch(executable)):
+            raise ValueError(f"{key} must be a safe absolute path")
     return config
 
 
@@ -48,6 +49,8 @@ def config():
     cfg = validate_config(json.loads(path.read_text(encoding="utf-8")))
     if cfg.get("codex_rpc_executable"):
         os.environ["AI_SESSIONS_CODEX_RPC_EXECUTABLE"] = cfg["codex_rpc_executable"]
+    if cfg.get("ssh_executable"):
+        os.environ["AI_SESSIONS_SSH_EXECUTABLE"] = cfg["ssh_executable"]
     return cfg
 
 
@@ -67,7 +70,7 @@ def request(host, payload):
     command = helper + " messaging ssh-helper"
     try:
         args = [
-            "ssh",
+            os.environ.get("AI_SESSIONS_SSH_EXECUTABLE", "ssh"),
             "-oBatchMode=yes",
             "-oStrictHostKeyChecking=yes",
             "--",
