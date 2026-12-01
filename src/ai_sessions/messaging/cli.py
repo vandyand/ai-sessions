@@ -138,6 +138,17 @@ def send_message(
     expected_recipient: dict | None = None,
     expected_sender: dict | None = None,
 ) -> tuple[int, dict]:
+    if "::" in target:
+        from .ssh_transport import send_remote
+
+        return send_remote(
+            target,
+            text,
+            source,
+            reply_to=reply_to,
+            expected_recipient=expected_recipient,
+            expected_sender=expected_sender,
+        )
     if not text.strip() or len(text.encode("utf-8")) > 65536:
         raise ValueError("message must contain text and be at most 65536 UTF-8 bytes")
     # Names are display-only. Loading the session catalog here is what made an
@@ -231,8 +242,13 @@ def reply_message(message_id: str, text: str, source: str | None) -> tuple[int, 
         raise ValueError(
             "no live reply address for this message; reply in the current conversation"
         )
+    target = (
+        (sender["machine"] + "::" + store.identity(sender))
+        if sender.get("machine")
+        else store.identity(sender)
+    )
     return send_message(
-        store.identity(sender),
+        target,
         text,
         source,
         reply_to=message_id,
@@ -254,11 +270,13 @@ def main(argv: list[str]) -> int:
         sub.add_argument("--json", action="store_true")
     messaging = commands.add_parser("messaging")
     messaging.add_argument(
-        "action", choices=("status", "install", "uninstall", "receipt", "handles", "register")
+        "action",
+        choices=("status", "install", "uninstall", "receipt", "handles", "register", "ssh-helper"),
     )
     messaging.add_argument("message_id", nargs="?")
     messaging.add_argument("--codex-home", type=Path)
     messaging.add_argument("--json", action="store_true")
+    messaging.add_argument("--host", help="configured remote machine for discovery")
     args = parser.parse_args(argv)
     try:
         if args.command in ("send", "reply"):
@@ -267,6 +285,10 @@ def main(argv: list[str]) -> int:
             )
             fn = send_message if args.command == "send" else reply_message
             code, result = fn(args.target, text, args.source)
+        elif args.action == "ssh-helper":
+            from .ssh_transport import helper
+
+            return helper()
         elif args.action in ("install", "uninstall"):
             result = install.setup(args.action == "install", args.codex_home)
             code = 0
@@ -288,6 +310,16 @@ def main(argv: list[str]) -> int:
             result = store.receipt(args.message_id or "")
             code = 0 if result else 2
         else:
+            if args.host:
+                from .ssh_transport import discover
+
+                result = discover(args.host)
+                code = 0 if result.get("status") == "ok" else 2
+                if args.json:
+                    print(json.dumps(result, ensure_ascii=False))
+                else:
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                return code
             rows = reachable()
             result = {"enabled": bool(install.settings().get("enabled")), "receivers": rows}
             code = 0

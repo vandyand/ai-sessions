@@ -113,3 +113,24 @@ class MessagingStoreTests(unittest.TestCase):
                 self.assertFalse(writer.is_alive() or cleaner.is_alive())
                 self.assertEqual(deleted, [])
                 self.assertEqual(store.receivers()[0]["generation"], "new")
+
+
+def test_acknowledged_receipt_reason_survives_late_submission_result(tmp_path, monkeypatch):
+    from ai_sessions.messaging import store
+
+    monkeypatch.setattr(store, "ROOT", tmp_path)
+    recipient = {"tool": "codex", "session_id": "test", "generation": "one"}
+    store.save_receipt({"message_id": "id", "status": "submitting", "recipient": recipient})
+    store.acknowledge("id", recipient, "reply")
+    store.save_receipt(
+        {
+            "message_id": "id",
+            "status": "accepted",
+            "recipient": recipient,
+            "reason": "Accepted by runtime; agent acknowledgment pending",
+        }
+    )
+    receipt = store.receipt("id")
+    assert receipt["status"] == "acknowledged"
+    assert receipt["acknowledged_by"] == "reply"
+    assert receipt["reason"] == "Correlated reply submitted"

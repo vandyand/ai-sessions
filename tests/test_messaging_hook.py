@@ -69,6 +69,18 @@ def test_late_hook_registers_without_guidance_or_cleanup(registration, monkeypat
     assert not capsys.readouterr().out
 
 
+def test_start_guidance_lists_configured_remote_machines(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(store, "ROOT", tmp_path)
+    monkeypatch.setattr(install, "settings", lambda: {"enabled": True})
+    (tmp_path / "ssh.json").write_text(json.dumps({"hosts": {"elite": {}, "pro": {}}}))
+    monkeypatch.setattr(hook.sys, "argv", ["hook", "start", "codex"])
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO('{"session_id":"own"}'))
+    assert hook.main() == 0
+    output = capsys.readouterr().out
+    assert "elite, pro" in output
+    assert "status --host MACHINE" in output
+
+
 def test_explicit_self_registration_needs_no_stdin_and_uses_verified_own_identity(
     registration, monkeypatch
 ):

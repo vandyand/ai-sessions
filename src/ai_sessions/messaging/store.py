@@ -192,7 +192,11 @@ def save_receipt(row: dict) -> None:
         target = _path("receipts", str(data["message_id"]))
         previous = _read(target)
         if previous.get("status") == "acknowledged":
-            data.update(status="acknowledged", acknowledged_by=previous.get("acknowledged_by"))
+            data.update(
+                status="acknowledged",
+                acknowledged_by=previous.get("acknowledged_by"),
+                reason=previous.get("reason", "Correlated reply submitted"),
+            )
         fastjson.write_atomic(target, data)
         paths = sorted(
             (ROOT / "receipts").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True
@@ -212,7 +216,9 @@ def acknowledge(message_id: str, sender: dict, reply_id: str) -> None:
         path = _path("receipts", message_id)
         row = _read(path)
         if row and row.get("recipient") == sender:
-            row.update(status="acknowledged", acknowledged_by=reply_id)
+            row.update(
+                status="acknowledged", acknowledged_by=reply_id, reason="Correlated reply submitted"
+            )
             fastjson.write_atomic(path, row)
 
 

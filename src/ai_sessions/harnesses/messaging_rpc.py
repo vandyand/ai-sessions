@@ -26,6 +26,16 @@ def codex_home(home: Path | None = None) -> Path:
 
 def native_executable() -> str:
     """Resolve the native binary without ever executing a Windows cmd shim."""
+    configured = os.environ.get("AI_SESSIONS_CODEX_RPC_EXECUTABLE")
+    if configured:
+        path = Path(configured).expanduser()
+        if not path.is_absolute() or not path.is_file():
+            raise OSError("Configured native Codex executable unavailable")
+        if sys.platform == "win32" and path.suffix.lower() != ".exe":
+            raise OSError(
+                "Configured native Codex executable must be an executable, not a shell shim"
+            )
+        return str(path)
     if sys.platform == "win32":
         relative = Path(
             "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/"
@@ -48,6 +58,9 @@ def native_executable() -> str:
         candidate = shutil.which("codex")
         if candidate:
             return candidate
+        candidate = Path.home() / ".local" / "bin" / "codex"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
     raise OSError("Native Codex executable unavailable")
 
 
