@@ -492,7 +492,7 @@ class DiscoveryCache:
         self.stats: dict[str, os.stat_result] = {}
         if context.use_cache:
             try:
-                payload = fastjson.read(DISCOVERY_CACHE_FILE)
+                payload = fastjson.read_discovery_cache(DISCOVERY_CACHE_FILE)
                 if payload.get("version") == DISCOVERY_CACHE_VERSION and isinstance(
                     payload.get("entries"), dict
                 ):

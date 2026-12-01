@@ -221,6 +221,12 @@ sessions --resume SESSION_ID --dry-run
 sessions --launch-log
 ```
 
+For startup or listing delays, set `AI_SESSIONS_TRACE=1` for the command. It writes
+flushed stage timings to stderr, including process token flags and fingerprints of path
+overrides; session contents and override values are not printed.
+If the trace stops at `liveness.process_snapshot`, also set
+`AI_SESSIONS_TRACE_PROCESSES=1` to trace individual process queries.
+
 Each resume records the exact id and command handed to the harness. If a harness ever opens a
 different conversation than the row you picked, `sessions --launch-log` shows what was actually
 requested, which separates a wrong id from a harness resolving the right id to the wrong session.

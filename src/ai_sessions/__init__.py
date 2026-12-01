@@ -1,5 +1,10 @@
 """Browse, bridge, and resume Codex CLI, Claude Code, OpenCode, and Grok sessions."""
 
-__version__ = "3.22.6"
+__version__ = "3.22.7"
+
+from .diagnostics import trace_context, trace_event
+
+trace_context(__file__)
+trace_event("start package.import")
 
 # The built-in harnesses install themselves when the registry is first used.

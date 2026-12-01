@@ -866,8 +866,8 @@ def _load_tail_progress() -> dict[str, dict[str, Any]]:
     global _tail_progress
     if _tail_progress is None:
         try:
-            document = json.loads(TAIL_PROGRESS_FILE.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+            document = fastjson.read_discovery_cache(TAIL_PROGRESS_FILE)
+        except (OSError, UnicodeError, ValueError):
             document = {}
         _tail_progress = document if isinstance(document, dict) else {}
     return _tail_progress

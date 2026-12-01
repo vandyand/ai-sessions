@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.22.7 — 2026-12-01
+
+- Reuse existing discovery and checkpoint caches in Windows app-container shells to speed up session listings.
+- Add opt-in startup tracing for diagnosing session discovery delays.
+
 ## 3.22.6 — 2026-12-01
 
 - Detect open Codex sessions using verified terminal bindings and native resumes on the same app server.

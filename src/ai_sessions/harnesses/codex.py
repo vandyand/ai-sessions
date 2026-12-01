@@ -53,7 +53,7 @@ from ..conversion import (
     complete_jsonl_cursor,
     scrub,
 )
-from ..diagnostics import record_warning
+from ..diagnostics import record_warning, trace_event, trace_stage
 from ..discovery import (
     PROMPT_SCAN_CHARS,
     HarnessContext,
@@ -668,13 +668,15 @@ def _classify_codex_tail(ref: NativeRef, checkpoint: int | str, end: int) -> str
             classifier = _is_codex_semantic_work
         else:
             tolerate = _codex_context_rewrite
-        relocated = locate_checkpoint(ref, checkpoint, identity, tolerate)
+        with trace_stage("codex.bookmark_locate"):
+            relocated = locate_checkpoint(ref, checkpoint, identity, tolerate)
         if relocated is None:
             return "unstable"
         checkpoint = relocated
     if not isinstance(checkpoint, int) or isinstance(checkpoint, bool):
         return "unstable"
-    return classify_appended(ref, checkpoint, end, classifier)
+    with trace_stage("codex.classify_tail"):
+        return classify_appended(ref, checkpoint, end, classifier)
 
 
 def _codex_change_status(ref: NativeRef, checkpoint: int | str) -> str:
@@ -711,13 +713,25 @@ class DiscoveryCache:
 
     def __init__(self, context: HarnessContext) -> None:
         self.context = context
+        self.trace_enabled = os.environ.get("AI_SESSIONS_TRACE") == "1"
+        self.trace_counts = {
+            "exact": 0,
+            "read": 0,
+            "continued": 0,
+            "stat_failed": 0,
+            "read_failed": 0,
+            "no_entry": 0,
+            "signature_changed": 0,
+            "prefix_changed": 0,
+            "other_mismatch": 0,
+        }
         self.entries: dict[str, dict[str, Any]] = {}
         self.dirty = False
         # Stats taken together just before the scans; each is used once.
         self.stats: dict[str, os.stat_result] = {}
         if context.use_cache:
             try:
-                payload = fastjson.read(DISCOVERY_CACHE_FILE)
+                payload = fastjson.read_discovery_cache(DISCOVERY_CACHE_FILE)
                 if payload.get("version") == DISCOVERY_CACHE_VERSION and isinstance(
                     payload.get("entries"), dict
                 ):
@@ -725,8 +739,14 @@ class DiscoveryCache:
                     self.dirty = trim_labels(
                         self.entries, ("latest_user_message", "last_activity_text")
                     )
-            except (OSError, ValueError, AttributeError):
-                pass
+            except (OSError, ValueError, AttributeError) as error:
+                if self.trace_enabled:
+                    errno = getattr(error, "errno", None)
+                    winerror = getattr(error, "winerror", None)
+                    trace_event(
+                        f"codex.cache_load_error type={type(error).__name__} "
+                        f"errno={errno} winerror={winerror}"
+                    )
 
     def _carried_over(self, path: Path, stat: os.stat_result) -> dict[str, Any] | None:
         """The plain file's entry, when compression has kept its modification time."""
@@ -746,6 +766,8 @@ class DiscoveryCache:
         try:
             stat = self.stats.pop(stat_key(path), None) or path.stat()
         except OSError:
+            if self.trace_enabled:
+                self.trace_counts["stat_failed"] += 1
             return 0, 0, 0, "", self.context.accumulator()
         cached = self.entries.get(key)
         compressed = is_compressed_path(path)
@@ -778,6 +800,8 @@ class DiscoveryCache:
             and "evidence_truncated" in cached
         )
         if exact:
+            if self.trace_enabled:
+                self.trace_counts["exact"] += 1
             assert cached is not None
             if key not in self.entries:
                 self.entries[key] = cached
@@ -797,11 +821,24 @@ class DiscoveryCache:
                 clean_prompt(cached.get("latest_user_message")),
                 evidence,
             )
+        if self.trace_enabled:
+            reason = (
+                "no_entry"
+                if cached is None
+                else "signature_changed"
+                if not signature_matches
+                else "prefix_changed"
+                if not prefix_matches
+                else "other_mismatch"
+            )
+            self.trace_counts[reason] += 1
         if not stat.st_ino:
             # A listing's stat answered "unchanged?"; reading needs the file's own.
             try:
                 stat = path.stat()
             except OSError:
+                if self.trace_enabled:
+                    self.trace_counts["stat_failed"] += 1
                 return 0, 0, 0, "", self.context.accumulator()
         can_continue = bool(
             cached
@@ -818,6 +855,9 @@ class DiscoveryCache:
             and "candidate_ids" in cached
             and "evidence_truncated" in cached
         )
+        if self.trace_enabled:
+            self.trace_counts["read"] += 1
+            self.trace_counts["continued"] += int(can_continue)
         turn_count = int(cached.get("turn_count", 0)) if can_continue and cached else 0
         compaction_count = int(cached.get("compaction_count", 0)) if can_continue and cached else 0
         prompt_count = (
@@ -920,6 +960,8 @@ class DiscoveryCache:
         except (OSError, zstandard.ZstdError):
             # Unreadable or corrupt: report what was read, but cache nothing, so a
             # repaired file is scanned again.
+            if self.trace_enabled:
+                self.trace_counts["read_failed"] += 1
             return turn_count, compaction_count, prompt_count, latest, evidence
         try:
             final_stat = path.stat()
@@ -1122,32 +1164,67 @@ def _session_from_thread(
 def discover(context: HarnessContext, *, use_cache: bool = True) -> list[NativeSession]:
     del use_cache
     home = REGISTRY.get("codex").home
-    database = _codex_database(home)
+    with trace_stage("codex.database_lookup"):
+        database = _codex_database(home)
     if database is None:
         if home.is_dir():
             record_warning(f"no Codex state database found in {home}")
         return []
-    listing = RolloutListing(home / "sessions")
-    indexed_names = _indexed_names(home)
+    with trace_stage("codex.rollout_walk"):
+        listing = RolloutListing(home / "sessions")
+    with trace_stage("codex.indexed_names"):
+        indexed_names = _indexed_names(home)
     result: list[NativeSession] = []
-    history = load_history()
-    cache = DiscoveryCache(context)
+    with trace_stage("codex.history"):
+        history = load_history()
+    with trace_stage("codex.discovery_cache"):
+        cache = DiscoveryCache(context)
     cache.stats = listing.stats
+    if cache.trace_enabled:
+        trace_event(
+            f"codex.inputs rollouts={len(listing.paths)} cached={len(cache.entries)} "
+            f"cache_enabled={context.use_cache} pattern={context.pattern_signature[:12]}"
+        )
     connection: sqlite3.Connection | None = None
     try:
-        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=2)
-        columns, query = _threads_query(connection)
-        for values in connection.execute(query):
-            session = _session_from_thread(
-                dict(zip(columns, values)),
-                listing.resolve,
-                cache,
-                history,
-                indexed_names,
-                context,
-            )
-            if session is not None:
-                result.append(session)
+        with trace_stage("codex.sqlite_connect"):
+            connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=2)
+        with trace_stage("codex.sqlite_schema"):
+            columns, query = _threads_query(connection)
+        with trace_stage("codex.sqlite_rows"):
+            cursor = iter(connection.execute(query))
+            row_index = 0
+            fetch_time = build_time = 0.0
+            while True:
+                started = time.monotonic() if cache.trace_enabled else 0.0
+                try:
+                    values = next(cursor)
+                except StopIteration:
+                    break
+                if cache.trace_enabled:
+                    fetch_time += time.monotonic() - started
+                    started = time.monotonic()
+                row_index += 1
+                session = _session_from_thread(
+                    dict(zip(columns, values)),
+                    listing.resolve,
+                    cache,
+                    history,
+                    indexed_names,
+                    context,
+                )
+                if session is not None:
+                    result.append(session)
+                if cache.trace_enabled:
+                    build_time += time.monotonic() - started
+                    if row_index % 250 == 0:
+                        trace_event(
+                            f"progress codex.sqlite_rows count={row_index} "
+                            f"fetch_s={fetch_time:.3f} build_s={build_time:.3f} "
+                            + " ".join(
+                                f"{key}={value}" for key, value in cache.trace_counts.items()
+                            )
+                        )
     except (sqlite3.Error, OSError) as error:
         record_warning(f"could not read Codex sessions from {database}: {error}")
         return []
@@ -1155,10 +1232,13 @@ def discover(context: HarnessContext, *, use_cache: bool = True) -> list[NativeS
         if connection is not None:
             connection.close()
     known = {item.session_id for item in result}
-    result.extend(_unregistered_sessions(listing, known, cache, context))
-    if listing.complete and prune_entries(cache.entries, listing.root, listing.paths):
-        cache.dirty = True
-    cache.save()
+    with trace_stage("codex.unregistered_rollouts"):
+        result.extend(_unregistered_sessions(listing, known, cache, context))
+    with trace_stage("codex.cache_prune"):
+        if listing.complete and prune_entries(cache.entries, listing.root, listing.paths):
+            cache.dirty = True
+    with trace_stage("codex.cache_save"):
+        cache.save()
     return result
 
 
