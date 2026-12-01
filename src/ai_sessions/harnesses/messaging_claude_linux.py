@@ -53,10 +53,12 @@ def _read(lib, name):
 
 def execute(request):
     writing = False
+    phase = "validation"
     try:
         name = request.get("vault_name")
         if not isinstance(name, str) or not _NAME.fullmatch(name):
             raise ValueError("invalid key name")
+        phase = "keyring setup"
         lib = _library()
         operation = request.get("operation")
         if operation == "store":
@@ -78,6 +80,7 @@ def execute(request):
             return {"status": "ok"}
         if operation != "send":
             raise ValueError("invalid operation")
+        phase = "receiver verification"
         address = request["address"]
         if not isinstance(address, str) or not address.startswith("/") or "\x00" in address:
             raise ValueError("invalid socket")
@@ -88,9 +91,11 @@ def execute(request):
             or abs(process.create_time() - float(request["started"])) >= 0.01
         ):
             raise ValueError("stale receiver")
+        phase = "socket connection"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(3)
             sock.connect(address)
+            phase = "socket peer verification"
             peer_pid, peer_uid, _ = struct.unpack(
                 "3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
             )
@@ -98,6 +103,7 @@ def execute(request):
                 raise ValueError("socket owner mismatch")
             if abs(psutil.Process(pid).create_time() - float(request["started"])) >= 0.01:
                 raise ValueError("stale receiver")
+            phase = "keyring lookup"
             token = _read(lib, name).decode("utf-8")
             sender = request.get("sender") or {}
             label = sender.get("name") or sender.get("session_id") or ""
@@ -114,11 +120,20 @@ def execute(request):
                 json.dumps(frame, ensure_ascii=False, separators=(",", ":")) + "\n"
                 for frame in frames
             ).encode("utf-8")
+            phase = "message submission"
             writing = True
             sock.sendall(data)
         return {"status": "submitted"}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, psutil.Error, UnicodeError):
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        psutil.Error,
+        UnicodeError,
+    ) as exc:
         return {
             "status": "uncertain" if writing else "unavailable",
-            "reason": "Linux Claude transport unavailable; no automatic retry.",
+            "reason": f"Linux Claude {phase} failed ({type(exc).__name__}); no automatic retry.",
         }

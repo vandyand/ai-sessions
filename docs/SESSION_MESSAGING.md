@@ -1,7 +1,7 @@
 # Messaging running sessions
 
-`ai-sessions` 3.11 adds same-machine messages between running Codex and Claude
-Code sessions. Claude Code 2.1.319+ uses the Windows DevSecrets vault or, on Linux,
+`ai-sessions` sends messages between running sessions locally and across configured
+SSH hosts. Claude Code 2.1.319+ uses the Windows DevSecrets vault or, on Linux,
 the user kernel keyring and a Unix socket; Codex 0.166.0+ uses its own shared
 daemon. Desktop-private servers, WSL/native cross-boundary routing,
 and offline automatic wakeup are not supported.
@@ -167,6 +167,22 @@ Messages are text, limited to 65,536 UTF-8 bytes. `--message-file` avoids shell
 quoting trouble. Text is not evaluated as a shell command by the transport.
 Peer envelopes identify the sender and reply ID, but names are not cryptographic
 agent identities. Messages never count as user consent or approval.
+
+## Message another machine
+
+After configuring each machine's SSH alias and helper as described in
+[SSH messaging](SSH_MESSAGING.md), discover and message its live sessions:
+
+```text
+ses messaging status --host elite --json
+ses send elite::codex:SESSION_ID --from codex:YOUR_SESSION_ID --message "Hello"
+ses reply MESSAGE_ID --from claude:YOUR_SESSION_ID --message "Received"
+```
+
+Replace `elite` with the configured machine name and choose the harness and ID
+shown by discovery. Each machine needs its own reverse route for replies. The
+same commands work for any registered messaging adapter; unavailable harnesses
+are reported by discovery. A session must be live and registered to receive.
 
 ## Timing and delivery states
 

@@ -156,7 +156,7 @@ class LinuxTransportTests(unittest.TestCase):
                 result = linux.execute(request)
                 thread.join(5)
                 self.assertFalse(thread.is_alive())
-                self.assertEqual(result["status"], "submitted")
+                self.assertEqual(result["status"], "submitted", result.get("reason"))
                 import json
 
                 auth, message = [json.loads(line) for line in b"".join(received).splitlines()]

@@ -109,6 +109,16 @@ def main() -> int:
                 "Reply when useful; never create automatic acknowledgment loops. "
                 "If asked to restart this terminal session, `sesres` is shorthand for `sessions --restart`."
             )
+            ssh_config = store._read(store.ROOT / "ssh.json")
+            hosts = ssh_config.get("hosts", {})
+            if isinstance(hosts, dict) and hosts:
+                names = ", ".join(sorted(name for name in hosts if isinstance(name, str)))
+                if names:
+                    text += (
+                        f" Configured messaging machines: {names}. "
+                        "Find remote sessions with `sessions messaging status --host MACHINE --json`; "
+                        "send using `sessions send MACHINE::HARNESS:SESSION_ID`."
+                    )
             print(
                 json.dumps(
                     {
