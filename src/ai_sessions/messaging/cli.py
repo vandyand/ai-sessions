@@ -368,14 +368,15 @@ def main(argv: list[str]) -> int:
         if args.json:
             print(json.dumps(result, ensure_ascii=False))
         elif args.command == "messaging" and args.action == "status":
-            print("Messaging " + ("enabled" if result["enabled"] else "not installed"))
+            label = "Messaging " + ("enabled" if result["enabled"] else "not installed")
+            print("This machine — " + label.lower() if result.get("hosts") else label)
             for row in result["receivers"]:
                 print(
                     f"{store.endpoint_id(row)}  {row.get('handle', '')}  {row.get('slug', '')}  "
                     f"{row.get('name', '')}  {row.get('cwd', '')}"
                 )
             if not result["receivers"]:
-                print("No reachable sessions. Reopen sessions after messaging setup.")
+                print("No reachable sessions on this machine.")
             if result.get("hosts_error"):
                 print(result["hosts_error"])
             for host, status in result.get("hosts", {}).items():
