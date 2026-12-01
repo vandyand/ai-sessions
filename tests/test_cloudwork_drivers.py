@@ -1,3 +1,4 @@
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -84,23 +85,46 @@ class ClaudeTests(unittest.TestCase):
                                                          run=lambda *a, **k: done("HTTP 200\n...")))
 
 
-@patch.object(codex_cloud, "codex_exe", lambda: "codex")
+def ok(result):
+    return done(json.dumps({"ok": True, "result": result}))
+
+
+@patch.object(codex_cloud, "tool_exe", lambda: "codex-cloud")
 class CodexTests(unittest.TestCase):
-    def test_start_builds_command(self):
+    def test_start_sends_brief_through_a_temp_file(self):
         seen = {}
 
         def run(argv, **kw):
             seen["argv"] = argv
-            return done("Submitted https://chatgpt.com/codex/tasks/task_e_0123abcd4567")
+            seen["text"] = open(argv[argv.index("--text-file") + 1], encoding="utf-8").read()
+            return ok({"thread_id": "thr_abc12345", "admission": {"outcome": "started"}})
 
-        task = codex_cloud.start("brief", "C:/r", "env1", attempts=3, branch="cloudwork/w", run=run)
-        self.assertEqual(task, "task_e_0123abcd4567")
-        self.assertEqual(seen["argv"][:9],
-                         ["codex", "cloud", "exec", "--env", "env1", "--attempts", "3", "--branch", "cloudwork/w"])
+        self.assertEqual(codex_cloud.start("THE BRIEF", "asenvcfg_1", "mid-1", run=run), "thr_abc12345")
+        self.assertEqual(seen["argv"][:6], ["codex-cloud", "start", "--env", "asenvcfg_1", "--message-id", "mid-1"])
+        self.assertEqual(seen["text"], "THE BRIEF")
 
-    def test_failure_raises(self):
-        with self.assertRaises(RuntimeError):
-            codex_cloud.start("b", "C:/r", "e", run=lambda *a, **k: done("", 1, "no cloud environments"))
+    def test_tool_error_raises(self):
+        bad = done(json.dumps({"ok": False, "error": "prewarm: unauthenticated"}), 1)
+        with self.assertRaisesRegex(RuntimeError, "unauthenticated"):
+            codex_cloud.start("b", "e", run=lambda *a, **k: bad)
+
+    def test_classify(self):
+        turn = {"id": "t1", "status": "Completed"}
+        def agent(text, q=None):
+            return {"turn_id": "t1", "item": {"kind": "agent", "text": text, "questions": q}}
+        self.assertEqual(codex_cloud.classify([], [])[0], "starting")
+        self.assertEqual(codex_cloud.classify([{"id": "t1", "status": "InProgress"}], [])[0], "running")
+        self.assertEqual(codex_cloud.classify([{"id": "t1", "status": "Failed", "error": "boom"}], []),
+                         ("error", "boom"))
+        self.assertEqual(codex_cloud.classify([turn], [agent("work\nCLOUDWORK: DONE tests 3/3")]),
+                         ("done", "tests 3/3"))
+        self.assertEqual(codex_cloud.classify([turn], [agent("CLOUDWORK: QUESTION which db?")])[0], "question")
+        self.assertEqual(codex_cloud.classify([turn], [agent("pick one", [{"title": "a"}])])[0], "question")
+        self.assertEqual(codex_cloud.classify([turn], [agent("just text")])[0], "idle")
+
+    def test_send_rejects_bad_thread_id(self):
+        with self.assertRaises(ValueError):
+            codex_cloud.send("x; rm", "hi", run=lambda *a, **k: ok({}))
 
 
 if __name__ == "__main__":

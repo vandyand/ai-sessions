@@ -70,6 +70,15 @@ class CliTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_cli("start", "--harness", "codex", "--name", "c1", "x")
 
+    def test_codex_best_of_n_starts_separate_workers_and_branches(self):
+        briefs = []
+        with patch.object(cli.codex_cloud, "start", lambda brief, env: briefs.append(brief) or f"thr_{len(briefs):08d}"):
+            self.run_cli("start", "--harness", "codex", "--env", "asenvcfg_1", "--name", "m", "--attempts", "3", "x")
+        workers = store.load()
+        self.assertEqual(sorted(workers), ["m-1", "m-2", "m-3"])
+        self.assertEqual(workers["m-2"].branch, "cloudwork/m-2")
+        self.assertIn("cloudwork/m-3", briefs[2])
+
     def test_watch_notifies_once_per_state(self):
         self.run_cli("start", "--harness", "claude", "--name", "w1", "--owner", "claude:sup", "x")
         sent = []

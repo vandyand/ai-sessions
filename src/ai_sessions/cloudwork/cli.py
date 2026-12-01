@@ -68,9 +68,24 @@ def cmd_start(args) -> int:
             remote_id, url = claude_cloud.start(brief, cwd)
     else:
         if not args.env:
-            raise SystemExit("--env is required for codex (see chatgpt.com/codex environments)")
-        remote_id = codex_cloud.start(brief, cwd, args.env, attempts=args.attempts, branch=args.base_branch)
-        url = f"https://chatgpt.com/codex/tasks/{remote_id}"
+            raise SystemExit("--env is required for codex (`cloudwork envs` lists them)")
+        # Best-of-N = N independent threads, each its own worker and branch (name-1, name-2, ...).
+        names = [args.name] if args.attempts <= 1 else [f"{args.name}-{i}" for i in range(1, args.attempts + 1)]
+        for name in names:
+            if name in store.load() and not args.replace:
+                raise SystemExit(f"worker {name!r} exists; pass --replace")
+        started = []
+        for name in names:
+            branch = f"cloudwork/{name}"
+            thread_id = codex_cloud.start(wrap_task(task, name, branch, remote=remote), args.env)
+            worker = store.Worker(name=name, harness="codex", remote_id=thread_id, cwd=cwd, branch=branch,
+                                  task=task, owner=args.owner, created=time.time(), env=args.env,
+                                  url=f"https://chatgpt.com/codex/cloud/{thread_id}")
+            store.save(worker, replace=args.replace)
+            started.append(worker)
+        for worker in started:
+            print(json.dumps(asdict(worker)) if args.json else f"started {worker.name}: {worker.remote_id}")
+        return 0
     worker = store.Worker(name=args.name, harness=args.harness, remote_id=remote_id, cwd=cwd, branch=branch,
                           task=task, owner=args.owner, created=time.time(), env=args.env, url=url)
     store.save(worker, replace=args.replace)
@@ -82,7 +97,7 @@ def refresh(worker: store.Worker) -> store.Worker:
     if worker.harness == "claude":
         state, detail = classify(parse_log(claude_cloud.fetch_log(worker.remote_id, worker.cwd)))
     else:
-        state, detail = codex_cloud.classify_status(codex_cloud.status(worker.remote_id))
+        state, detail = codex_cloud.status(worker.remote_id)
     return store.update(worker.name, state=state, summary=detail)
 
 
@@ -126,29 +141,24 @@ def cmd_log(args) -> int:
     if worker.harness == "claude":
         print(claude_cloud.fetch_log(worker.remote_id, worker.cwd))
     else:
-        print(codex_cloud.status(worker.remote_id))
+        print(codex_cloud.log(worker.remote_id))
     return 0
 
 
 def cmd_steer(args) -> int:
     worker = _pick(args)[0]
     message = _text_arg(args.message, args.message_file)
-    if worker.harness != "claude":
-        print("Codex cloud tasks take no follow-ups. Start a new task on the same branch:\n"
-              f"  cloudwork start --harness codex --env {worker.env} --name {worker.name}-2 "
-              f"--base-branch {worker.branch} \"...\"")
-        return 2
-    claude_cloud.steer(worker.remote_id, message, worker.cwd)
+    if worker.harness == "codex":
+        codex_cloud.send(worker.remote_id, message)
+    else:
+        claude_cloud.steer(worker.remote_id, message, worker.cwd)
     store.update(worker.name, state="running", notified_state="")
     print(f"sent to {worker.name}")
     return 0
 
 
 def cmd_pull(args) -> int:
-    worker = _pick(args)[0]
-    if worker.harness == "codex":
-        print(codex_cloud.apply(worker.remote_id, worker.cwd))
-        return 0
+    worker = _pick(args)[0]  # both harnesses push cloudwork/<name>; fetch it
     git = shutil.which("git") or "git"
     result = subprocess.run([git, "fetch", "origin", f"{worker.branch}:{worker.branch}"], cwd=worker.cwd,
                             capture_output=True, text=True)
@@ -206,14 +216,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Claude launch when no --session: pseudo-console (default) or headless routine relay "
                         "(works only where routine runs are pre-approved)")
     p.add_argument("--env", help="Codex cloud environment id")
-    p.add_argument("--attempts", type=int, default=1, help="Codex best-of-N")
-    p.add_argument("--base-branch", help="Codex: branch to start from")
+    p.add_argument("--attempts", type=int, default=1, help="Codex best-of-N (N workers named NAME-1..N)")
     p.add_argument("--owner", help="supervisor address (harness:session-id) to notify")
     p.add_argument("--replace", action="store_true")
     p.add_argument("--json", action="store_true")
     p.add_argument("task", nargs="?")
     p.add_argument("--task-file")
     p.set_defaults(func=cmd_start)
+
+    p = sub.add_parser("envs", help="list Codex cloud environments")
+    p.set_defaults(func=lambda args: print(json.dumps(codex_cloud.environments(), indent=2)) or 0)
 
     for name, func, helptext in (("list", cmd_list, "list workers from the store"),
                                  ("status", cmd_status, "fetch and classify state")):
