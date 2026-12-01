@@ -52,7 +52,7 @@ from .conversion import (
     resolve_budget,
 )
 from .conversion import append_jsonl as append_jsonl
-from .diagnostics import clear_warnings, record_warning
+from .diagnostics import clear_warnings, record_warning, trace_event, trace_stage
 from .diagnostics import warnings as load_warnings
 from .discovery import MAX_EXISTENCE_PROBES_PER_PASS, PROMPT_LABEL_CHARS, HarnessContext
 from .discovery import clean_prompt as clean_prompt
@@ -72,6 +72,8 @@ from .paths import (
 )
 from .registry import REGISTRY
 from .retention import acquire_lock, note_opened, release_lock, run_sweep, start_background_sweep
+
+trace_event("end package.import ok")
 
 ORIGIN_ORDER = ("human", "cross", "agent", "supervisor", "all")
 ORIGIN_LABELS = {
@@ -629,12 +631,20 @@ class UserState:
     def _conversation_status(self, conversation_id: str) -> dict[str, Any]:
         conversation = self.conversations[conversation_id]
         all_members = list(conversation["members"].items())
-        availability = {key: self._member_availability(member) for key, member in all_members}
+        availability = {}
+        for key, member in all_members:
+            tool = member.get("tool")
+            label = tool if tool in ("codex", "claude", "grok", "opencode") else "other"
+            with trace_stage(f"state.member_availability.{label}"):
+                availability[key] = self._member_availability(member)
         members = [pair for pair in all_members if availability[pair[0]] == "available"]
         maximum = max((int(member.get("generation", 0)) for _, member in all_members), default=0)
-        changes = {
-            key: self._member_change_status(member, availability[key]) for key, member in members
-        }
+        changes = {}
+        for key, member in members:
+            tool = member.get("tool")
+            label = tool if tool in ("codex", "claude", "grok", "opencode") else "other"
+            with trace_stage(f"state.member_change.{label}"):
+                changes[key] = self._member_change_status(member, availability[key])
         known_members = [
             pair for pair in members if changes[pair[0]] not in ("unknown", "unsupported")
         ]
@@ -1012,24 +1022,32 @@ class UserState:
         """
         items = list(sessions)
         self._sessions_by_key = {item.key: item for item in items}
-        self._migrate_legacy_bridges(items)
-        self.apply_choices(items)
-        if check_copies:
-            self._apply_conversation_status(items)
-        else:
-            self._apply_saved_conversation_status(items)
-        self._apply_supervisors(items)
+        with trace_stage("state.migrate_bridges"):
+            self._migrate_legacy_bridges(items)
+        with trace_stage("state.apply_choices"):
+            self.apply_choices(items)
+        with trace_stage("state.conversation_status"):
+            if check_copies:
+                self._apply_conversation_status(items)
+            else:
+                self._apply_saved_conversation_status(items)
+        with trace_stage("state.supervisors"):
+            self._apply_supervisors(items)
         from .references import assign_sessions
 
-        assign_sessions(items, self.slugs)
-        self.handles.ensure(items)
-        self._inherit_supervisor_projects(items)
+        with trace_stage("state.assign_slugs"):
+            assign_sessions(items, self.slugs)
+        with trace_stage("state.assign_handles"):
+            self.handles.ensure(items)
+        with trace_stage("state.supervisor_projects"):
+            self._inherit_supervisor_projects(items)
         # Capture each conversation's history while older copy names still record it.
         missing = [cid for cid, value in self.conversations.items() if "history" not in value]
-        for conversation_id in missing:
-            self.history(conversation_id)
-        if missing:
-            self.save()
+        with trace_stage("state.history"):
+            for conversation_id in missing:
+                self.history(conversation_id)
+            if missing:
+                self.save()
 
     def _inherit_supervisor_projects(self, items: list[Session]) -> None:
         """Supervisor ledgers are working folders, never project identities."""
@@ -2282,19 +2300,22 @@ def load_sessions(
     config: LaunchConfig | None = None,
 ) -> list[Session]:
     clear_warnings()
-    commands = (
-        {name: tuple(config.provider_command(name)) for name in REGISTRY.names()}
-        if config is not None
-        else None
-    )
-    context = HarnessContext.create(use_cache=use_cache, provider_commands=commands)
+    with trace_stage("discovery.provider_commands"):
+        commands = (
+            {name: tuple(config.provider_command(name)) for name in REGISTRY.names()}
+            if config is not None
+            else None
+        )
+    with trace_stage("discovery.context"):
+        context = HarnessContext.create(use_cache=use_cache, provider_commands=commands)
     sessions: list[Session] = []
     for adapter in REGISTRY.adapters():
         discover = adapter.discover
         if isinstance(discover, Unsupported):
             continue
         try:
-            native_rows = list(discover(context, use_cache=use_cache))
+            with trace_stage(f"discovery.provider.{adapter.name}"):
+                native_rows = list(discover(context, use_cache=use_cache))
         except OSError as error:
             record_warning(f"could not discover {adapter.label} sessions: {error}")
             continue
@@ -2311,12 +2332,17 @@ def load_sessions(
                 )
                 continue
             sessions.append(session_from_native(native))
-    result = dedupe_sessions(sessions)
-    collect_scratch_origin_hints(result, context)
-    reconcile_evidence(result, context)
+    with trace_stage("discovery.deduplicate"):
+        result = dedupe_sessions(sessions)
+    with trace_stage("discovery.origin_hints"):
+        collect_scratch_origin_hints(result, context)
+    with trace_stage("discovery.reconcile"):
+        reconcile_evidence(result, context)
     if state is not None:
-        state.apply(result)
-    detect_open_sessions(result, context=context)
+        with trace_stage("discovery.apply_state"):
+            state.apply(result)
+    with trace_stage("discovery.liveness"):
+        detect_open_sessions(result, context=context)
     return result
 
 
@@ -2729,7 +2755,8 @@ def detect_open_sessions(
     if not pending:
         return True
     shared = context or HarnessContext.create()
-    populate_liveness_context(shared)
+    with trace_stage("liveness.process_snapshot"):
+        populate_liveness_context(shared)
     snapshot = immutable_liveness_context(shared)
     live_pids = {process.pid for process in snapshot.process_snapshot}
     complete = bool(live_pids)
@@ -2738,7 +2765,8 @@ def detect_open_sessions(
         assert not isinstance(hook, Unsupported)
         views = tuple(LivenessSession(item.session_id, item.source, item.storage) for item in own)
         try:
-            detected = hook(snapshot, adapter.home, views)
+            with trace_stage(f"liveness.provider.{adapter.name}"):
+                detected = hook(snapshot, adapter.home, views)
             if not isinstance(detected, Mapping):
                 raise TypeError("liveness hook did not return a mapping")
             pairs = tuple(detected.items())
@@ -6999,7 +7027,8 @@ def _main(argv: list[str] | None = None) -> int:
         for notice in action(*supervisor_hook_files()):
             print(f"sessions: {notice}")
         return 0
-    state = UserState()
+    with trace_stage("startup.user_state"):
+        state = UserState()
     if args.target_log:
         from .supervisor.create import SupervisorError, target_log
 
@@ -7010,7 +7039,8 @@ def _main(argv: list[str] | None = None) -> int:
             return 2
         print(output)
         return 0
-    launch_config = LaunchConfig.load()
+    with trace_stage("startup.config"):
+        launch_config = LaunchConfig.load()
     if args.set_launch_mode:
         launch_config.set_mode(args.set_launch_mode)
         print(f"Launch mode saved: {launch_config.mode}")
@@ -7058,14 +7088,16 @@ def _main(argv: list[str] | None = None) -> int:
     elif reopened is not None:
         sessions = reopened[1]
     else:
-        sessions = load_sessions(
-            use_cache=not args.no_cache,
-            state=state,
-            config=launch_config,
-        )
+        with trace_stage("discovery.total"):
+            sessions = load_sessions(
+                use_cache=not args.no_cache,
+                state=state,
+                config=launch_config,
+            )
         if not args.compress_idle:
             # Idle compression changes sessions, and saves the catalog once it has.
-            save_session_catalog(sessions)
+            with trace_stage("catalog.save"):
+                save_session_catalog(sessions)
         for note in load_warnings():
             print(f"sessions: {note}", file=sys.stderr)
 
@@ -7229,18 +7261,20 @@ def _main(argv: list[str] | None = None) -> int:
         )
 
     if args.list or args.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
-        items = filtered_sessions(
-            sessions,
-            tool=args.tool,
-            directory=directory,
-            query=args.query,
-            origin=selected_origin,
-            visibility=args.visibility,
-            sort_mode=args.sort,
-            compression=args.compression,
-        )
+        with trace_stage("list.filter_sort"):
+            items = filtered_sessions(
+                sessions,
+                tool=args.tool,
+                directory=directory,
+                query=args.query,
+                origin=selected_origin,
+                visibility=args.visibility,
+                sort_mode=args.sort,
+                compression=args.compression,
+            )
         try:
-            list_output(items, as_json=args.json)
+            with trace_stage("list.render"):
+                list_output(items, as_json=args.json)
         except BrokenPipeError:
             return 0
         return 0

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import fastjson
+from .diagnostics import trace_stage
 from .model import NativeRef
 from .paths import APP_CACHE_DIR, STATE_FILE
 
@@ -250,8 +251,8 @@ def _load_locations() -> dict[str, dict[str, Any]]:
     global _locations
     if _locations is None:
         try:
-            document = json.loads(LOCATIONS_FILE.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+            document = fastjson.read_discovery_cache(LOCATIONS_FILE)
+        except (OSError, UnicodeError, ValueError):
             document = {}
         _locations = document if isinstance(document, dict) else {}
     return _locations
@@ -296,8 +297,9 @@ def locate_checkpoint(
         path = Path(ref.storage)
         stamp = _stamp(path)
         key = _location_key(str(path), checkpoint, identity, tolerate)
-        with _locations_lock:
-            known = _load_locations().get(key)
+        with trace_stage("bookmark.locations_lookup"):
+            with _locations_lock:
+                known = _load_locations().get(key)
         if isinstance(known, dict) and known.get("offset") is None:
             # A failed check is only repeated once the file changes.
             if known.get("stamp") == list(stamp):
@@ -308,22 +310,26 @@ def locate_checkpoint(
             and isinstance(known.get("end"), int)
             and isinstance(known.get("offset"), int)
             and known["offset"] <= known["end"] <= stamp[2]
-            and known.get("window") == _window(path, known["end"])
         ):
-            return known["offset"]
-        offset = _locate(str(path), checkpoint, identity, tolerate, stamp)
-        if offset is None:
-            _save_location(key, {"offset": None, "stamp": list(stamp)})
-        else:
-            _save_location(
-                key,
-                {
-                    "inode": stamp[1],
-                    "offset": offset,
-                    "end": stamp[2],
-                    "window": _window(path, stamp[2]),
-                },
-            )
+            with trace_stage("bookmark.cached_window"):
+                matches_window = known.get("window") == _window(path, known["end"])
+            if matches_window:
+                return known["offset"]
+        with trace_stage("bookmark.full_verification"):
+            offset = _locate(str(path), checkpoint, identity, tolerate, stamp)
+        with trace_stage("bookmark.cache_write"):
+            if offset is None:
+                _save_location(key, {"offset": None, "stamp": list(stamp)})
+            else:
+                _save_location(
+                    key,
+                    {
+                        "inode": stamp[1],
+                        "offset": offset,
+                        "end": stamp[2],
+                        "window": _window(path, stamp[2]),
+                    },
+                )
         return offset
     except (OSError, ValueError, TypeError, KeyError):
         return None

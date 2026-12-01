@@ -51,6 +51,27 @@ def read(path: Path) -> Any:
     return loads(path.read_bytes())
 
 
+def read_discovery_cache(path: Path) -> Any:
+    try:
+        return read(path)
+    except FileNotFoundError:
+        from .diagnostics import _windows_token_flags, trace_stage
+        from .paths import APP_CACHE_DIR, HOME, IS_WINDOWS
+
+        if (
+            not IS_WINDOWS
+            or os.environ.get("AI_SESSIONS_CACHE_DIR")
+            or path.parent != APP_CACHE_DIR
+            or "appcontainer=1" not in _windows_token_flags().split()
+        ):
+            raise
+        shared = HOME / "AppData" / "Local" / "ai-sessions" / path.name
+        if shared == path:
+            raise
+        with trace_stage(f"discovery.shared_cache.{path.stem}"):
+            return read(shared)
+
+
 def write_atomic(path: Path, value: Any, *, indent: bool = False, newline: bool = False) -> None:
     """Replace ``path`` with ``value`` as JSON, never leaving a partial or stray file.
 

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
+
+from .diagnostics import trace_stage
 
 WINDOWS_EPOCH_FILETIME = 116_444_736_000_000_000
 
@@ -118,6 +121,10 @@ def process_snapshot(
     # On Windows a command line costs a separate query per process; take it only
     # where it can matter.  Elsewhere it is read with the rest.
     lazy_command = current_platform == "win32" and start_time_executables is not None
+    trace_processes = (
+        os.environ.get("AI_SESSIONS_TRACE") == "1"
+        and os.environ.get("AI_SESSIONS_TRACE_PROCESSES") == "1"
+    )
     attributes = ["pid", "name"] if lazy_command else ["pid", "name", "cmdline"]
     if start_time_executables is None:
         attributes.append("create_time")
@@ -146,9 +153,13 @@ def process_snapshot(
             pid = int(process.info["pid"])
             name = str(process.info.get("name") or "")
             if lazy_command:
-                raw_command = (
-                    process.cmdline() if _wants_command(name, start_time_executables) else ()
-                )
+                raw_command = ()
+                if _wants_command(name, start_time_executables):
+                    if trace_processes:
+                        with trace_stage(f"liveness.process.{pid}.cmdline"):
+                            raw_command = process.cmdline()
+                    else:
+                        raw_command = process.cmdline()
             else:
                 raw_command = process.info.get("cmdline") or ()
             command = tuple(str(value) for value in raw_command)
@@ -157,7 +168,11 @@ def process_snapshot(
             if _needs_start_time(name, command, start_time_executables):
                 raw_started = process.info.get("create_time")
                 if raw_started is None and start_time_executables is not None:
-                    raw_started = process.create_time()
+                    if trace_processes:
+                        with trace_stage(f"liveness.process.{pid}.start_time"):
+                            raw_started = process.create_time()
+                    else:
+                        raw_started = process.create_time()
                 started_at = float(raw_started or 0)
                 if current_platform == "win32":
                     start = _windows_start_token(started_at) if started_at > 0 else ""
