@@ -171,14 +171,16 @@ agent identities. Messages never count as user consent or approval.
 ## Message another machine
 
 After configuring each machine's SSH alias and helper as described in
-[SSH messaging](SSH_MESSAGING.md), discover and message its live sessions:
+[SSH messaging](SSH_MESSAGING.md), status includes all configured machines by
+default. Discover and message live sessions:
 
 ```text
-ses messaging status --host elite --json
+ses messaging status
 ses send elite::codex:SESSION_ID --from codex:YOUR_SESSION_ID --message "Hello"
 ses reply MESSAGE_ID --from claude:YOUR_SESSION_ID --message "Received"
 ```
 
+Use `--local` to see only this machine or `--host elite` to see one remote.
 Replace `elite` with the configured machine name and choose the harness and ID
 shown by discovery. Each machine needs its own reverse route for replies. The
 same commands work for any registered messaging adapter; unavailable harnesses

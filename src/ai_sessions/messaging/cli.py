@@ -257,6 +257,32 @@ def reply_message(message_id: str, text: str, source: str | None) -> tuple[int, 
     )
 
 
+def _remote_statuses():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from . import ssh_transport
+
+    try:
+        cfg = ssh_transport.config()
+    except FileNotFoundError:
+        return {}, ""
+    except (OSError, ValueError, TypeError):
+        return {}, "Could not read the SSH host configuration."
+
+    names = sorted(cfg.get("hosts", {}))
+    if not names:
+        return {}, ""
+
+    def query(name):
+        try:
+            return ssh_transport.discover(name, cfg, timeout=12)
+        except (OSError, RuntimeError, ValueError):
+            return {"status": "unavailable", "reason": "Could not reach the machine over SSH"}
+
+    with ThreadPoolExecutor(max_workers=min(len(names), 32)) as pool:
+        return dict(zip(names, pool.map(query, names))), ""
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="sessions")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -276,7 +302,9 @@ def main(argv: list[str]) -> int:
     messaging.add_argument("message_id", nargs="?")
     messaging.add_argument("--codex-home", type=Path)
     messaging.add_argument("--json", action="store_true")
-    messaging.add_argument("--host", help="configured remote machine for discovery")
+    scope = messaging.add_mutually_exclusive_group()
+    scope.add_argument("--host", help="inspect one configured remote machine")
+    scope.add_argument("--local", action="store_true", help="inspect only this machine")
     args = parser.parse_args(argv)
     try:
         if args.command in ("send", "reply"):
@@ -320,20 +348,46 @@ def main(argv: list[str]) -> int:
                 else:
                     print(json.dumps(result, ensure_ascii=False, indent=2))
                 return code
-            rows = reachable()
+            if args.local:
+                rows = reachable()
+                hosts, error = {}, ""
+            else:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending_hosts = pool.submit(_remote_statuses)
+                    rows = reachable()
+                    hosts, error = pending_hosts.result()
             result = {"enabled": bool(install.settings().get("enabled")), "receivers": rows}
+            if not args.local:
+                if hosts:
+                    result["hosts"] = hosts
+                if error:
+                    result["hosts_error"] = error
             code = 0
         if args.json:
             print(json.dumps(result, ensure_ascii=False))
         elif args.command == "messaging" and args.action == "status":
-            print("Messaging " + ("enabled" if result["enabled"] else "not installed"))
+            label = "Messaging " + ("enabled" if result["enabled"] else "not installed")
+            print("This machine — " + label.lower() if result.get("hosts") else label)
             for row in result["receivers"]:
                 print(
                     f"{store.endpoint_id(row)}  {row.get('handle', '')}  {row.get('slug', '')}  "
                     f"{row.get('name', '')}  {row.get('cwd', '')}"
                 )
             if not result["receivers"]:
-                print("No reachable sessions. Reopen sessions after messaging setup.")
+                print("No reachable sessions on this machine.")
+            if result.get("hosts_error"):
+                print(result["hosts_error"])
+            for host, status in result.get("hosts", {}).items():
+                print(f"\n{host}")
+                if status.get("status") != "ok":
+                    print(f"  Unavailable: {status.get('reason', 'Could not reach this machine.')}")
+                elif not status.get("receivers"):
+                    print("  No reachable sessions.")
+                else:
+                    for row in status["receivers"]:
+                        print(f"  {host}::{row.get('endpoint', '')}  {row.get('name', '')}")
         else:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         return code

@@ -54,7 +54,7 @@ def config():
     return cfg
 
 
-def request(host, payload):
+def request(host, payload, *, timeout=30):
     if not isinstance(host, dict):
         raise ValueError("host needs an explicit absolute helper executable")
     validate_config({"machine": "local", "hosts": {"remote": host}})
@@ -81,7 +81,11 @@ def request(host, payload):
         # Responses contain protocol metadata only; the message body stays on stdin.
         with tempfile.TemporaryFile() as output:
             result = subprocess.run(
-                args, input=encoded + b"\n", stdout=output, stderr=subprocess.DEVNULL, timeout=30
+                args,
+                input=encoded + b"\n",
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout,
             )
             output.seek(0)
             data = output.read(LIMIT + 1)
@@ -94,7 +98,11 @@ def request(host, payload):
     except (OSError, TimeoutError, subprocess.TimeoutExpired, ValueError, UnicodeError):
         return {
             "status": "uncertain" if payload.get("action") == "send" else "unavailable",
-            "reason": "SSH transport failed; do not retry a possibly submitted message",
+            "reason": (
+                "SSH transport failed; do not retry a possibly submitted message"
+                if payload.get("action") == "send"
+                else "Could not reach the machine over SSH"
+            ),
         }
 
 
@@ -215,12 +223,15 @@ def helper():
     return 0
 
 
-def discover(machine, cfg=None):
+def discover(machine, cfg=None, *, timeout=None):
     cfg = cfg or config()
     host = cfg["hosts"].get(machine)
     if not host:
         raise ValueError("remote machine is not configured")
-    result = request(host, {"version": 1, "action": "discover"})
+    payload = {"version": 1, "action": "discover"}
+    result = (
+        request(host, payload, timeout=timeout) if timeout is not None else request(host, payload)
+    )
     if result.get("status") != "ok":
         return result
     if result.get("machine") != machine or not isinstance(result.get("receivers"), list):
