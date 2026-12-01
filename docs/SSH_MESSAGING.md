@@ -26,7 +26,7 @@ On Pro, define `machine` as `pro`, map `kingjames` to the local
 needs its own `pro-sessions` and `kingjames` aliases. The alias selects the
 existing SSH config and key; never put keys or credentials in this file. Machine
 IDs must agree between machines, but SSH aliases need not. Helper paths must be
-absolute, contain no spaces or shell metacharacters, and point to the actual
+absolute, contain no shell metacharacters, and point to the actual
 protocol-capable executable. Windows OpenSSH must be configured with a remote
 shell that can run that path. No PATH discovery is assumed for the helper.
 

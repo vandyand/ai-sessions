@@ -10,6 +10,37 @@ A = dict(machine="alpha", tool="codex", session_id="a", home="/a", generation="1
 B = dict(machine="beta", tool="claude", session_id="b", home="/b", generation="2")
 
 
+def test_local_config_applies_codex_executable_for_sender_discovery(tmp_path, monkeypatch):
+    import json
+
+    from ai_sessions.messaging import ssh_transport as ssh
+
+    monkeypatch.setattr(store, "ROOT", tmp_path)
+    monkeypatch.delenv("AI_SESSIONS_CODEX_RPC_EXECUTABLE", raising=False)
+    (tmp_path / "ssh.json").write_text(
+        json.dumps({"machine": "alpha", "hosts": {}, "codex_rpc_executable": "/opt/codex"})
+    )
+    ssh.config()
+    import os
+
+    assert os.environ["AI_SESSIONS_CODEX_RPC_EXECUTABLE"] == "/opt/codex"
+
+
+@pytest.mark.parametrize(
+    "helper", ["C:/Program Files/ai-sessions/sessions.exe", "/home/my user/bin/sessions"]
+)
+def test_helper_path_with_spaces_is_quoted_as_one_command(helper):
+    from ai_sessions.messaging import ssh_transport as ssh
+
+    result = type("Result", (), {"returncode": 0, "stdout": b'{"status":"ok"}'})()
+    with patch.object(ssh.subprocess, "run", return_value=result) as run:
+        assert (
+            ssh.request({"alias": "host", "helper": helper}, {"action": "discover"})["status"]
+            == "ok"
+        )
+    assert run.call_args.args[0][-1] == f'"{helper}" messaging ssh-helper'
+
+
 def test_incoming_is_reserved_once_and_reply_correlates():
     from ai_sessions.messaging import ssh_transport as ssh
 

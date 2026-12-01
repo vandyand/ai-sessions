@@ -14,7 +14,7 @@ from . import store
 
 LIMIT = 131072
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-_PATH = re.compile(r"^(?:/[A-Za-z0-9_./-]+|[A-Za-z]:[/\\][A-Za-z0-9_./\\-]+)$")
+_PATH = re.compile(r"^(?:/[A-Za-z0-9_./ -]+|[A-Za-z]:[/\\][A-Za-z0-9_./\\ -]+)$")
 
 
 def validate_config(config):
@@ -42,7 +42,10 @@ def validate_config(config):
 
 def config():
     path = store.ROOT / "ssh.json"
-    return validate_config(json.loads(path.read_text(encoding="utf-8")))
+    cfg = validate_config(json.loads(path.read_text(encoding="utf-8")))
+    if cfg.get("codex_rpc_executable"):
+        os.environ["AI_SESSIONS_CODEX_RPC_EXECUTABLE"] = cfg["codex_rpc_executable"]
+    return cfg
 
 
 def request(host, payload):
@@ -53,7 +56,7 @@ def request(host, payload):
     if len(encoded) > LIMIT:
         raise ValueError("SSH request too large")
     # No input data is interpolated into the remote shell command.
-    command = host["helper"] + " messaging ssh-helper"
+    command = '"' + host["helper"] + '" messaging ssh-helper'
     try:
         result = subprocess.run(
             ["ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "--", host["alias"], command],
