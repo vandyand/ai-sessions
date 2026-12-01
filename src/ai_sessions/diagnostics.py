@@ -79,18 +79,19 @@ def trace_context(package_path: str) -> None:
         return
     import hashlib
 
+    from .registry import REGISTRY
+
     override_names = (
         "AI_SESSIONS_CACHE_DIR",
         "AI_SESSIONS_STATE_FILE",
         "AI_SESSIONS_CONFIG_FILE",
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "GROK_HOME",
         "XDG_CONFIG_HOME",
         "XDG_CACHE_HOME",
         "USERPROFILE",
         "APPDATA",
         "LOCALAPPDATA",
+    ) + tuple(
+        f"{name.upper()}_{suffix}" for name in REGISTRY.names() for suffix in ("HOME", "CONFIG_DIR")
     )
     overrides = (
         ",".join(

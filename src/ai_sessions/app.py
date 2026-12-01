@@ -634,7 +634,7 @@ class UserState:
         availability = {}
         for key, member in all_members:
             tool = member.get("tool")
-            label = tool if tool in ("codex", "claude", "grok", "opencode") else "other"
+            label = tool if tool in REGISTRY.names() else "other"
             with trace_stage(f"state.member_availability.{label}"):
                 availability[key] = self._member_availability(member)
         members = [pair for pair in all_members if availability[pair[0]] == "available"]
@@ -642,7 +642,7 @@ class UserState:
         changes = {}
         for key, member in members:
             tool = member.get("tool")
-            label = tool if tool in ("codex", "claude", "grok", "opencode") else "other"
+            label = tool if tool in REGISTRY.names() else "other"
             with trace_stage(f"state.member_change.{label}"):
                 changes[key] = self._member_change_status(member, availability[key])
         known_members = [
