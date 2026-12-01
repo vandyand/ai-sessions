@@ -80,7 +80,7 @@ def _address(row):
         not isinstance(row.get(k), str) or not row[k] for k in fields
     ):
         raise ValueError("incomplete machine-qualified address")
-    if row["tool"] not in ("codex", "claude") or not _NAME.fullmatch(row["machine"]):
+    if not re.fullmatch(r"[a-z0-9_-]+", row["tool"]) or not _NAME.fullmatch(row["machine"]):
         raise ValueError("invalid machine-qualified address")
     return {k: row[k] for k in fields}
 
@@ -92,10 +92,13 @@ def handle(req, cfg):
     if not isinstance(req, dict) or req.get("version") != 1:
         raise ValueError("unsupported protocol version")
     if req.get("action") == "discover":
+        from ..registry import REGISTRY
+
         rows = cli.reachable(enrich=False)
         return {
             "status": "ok",
             "machine": cfg["machine"],
+            "unsupported_harnesses": [a.name for a in REGISTRY.adapters() if not a.messaging],
             "receivers": [
                 {
                     **cli._address(r),
@@ -113,6 +116,10 @@ def handle(req, cfg):
     recipient = _address(req.get("recipient"))
     if sender["machine"] not in cfg["hosts"] or recipient["machine"] != cfg["machine"]:
         raise ValueError("unconfigured sender or wrong destination machine")
+    from ..registry import REGISTRY
+
+    if recipient["tool"] not in REGISTRY or not REGISTRY.get(recipient["tool"]).messaging:
+        return {"status": "unavailable", "reason": "Harness has no native messaging adapter"}
     mid = str(uuid.UUID(req.get("message_id", "")))
     if mid != req["message_id"]:
         raise ValueError("invalid message id")
@@ -241,6 +248,9 @@ def send_remote(
     if found.get("status") != "ok":
         return 2, found
     if expected_recipient is None:
+        harness = reference.split(":", 1)[0] if ":" in reference else ""
+        if harness in found.get("unsupported_harnesses", []):
+            return 2, {"status": "unavailable", "reason": "Harness has no native messaging adapter"}
         candidates = [
             r
             for r in found["receivers"]

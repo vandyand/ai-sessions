@@ -184,3 +184,27 @@ def test_invalid_remote_helper_and_host_identity_rejected():
         ssh, "request", return_value={"status": "ok", "machine": "other", "receivers": []}
     ):
         assert ssh.discover("beta", cfg)["status"] == "unavailable"
+
+
+def test_generic_harness_address_is_not_restricted_to_codex_and_claude():
+    from ai_sessions.messaging import ssh_transport as ssh
+
+    grok = {**B, "tool": "grok"}
+    assert ssh._address(grok) == grok
+
+
+def test_harness_without_messaging_adapter_is_explicitly_unavailable():
+    from ai_sessions.messaging import ssh_transport as ssh
+
+    cfg = {"machine": "beta", "hosts": {"alpha": {"alias": "alpha", "helper": "/bin/sessions"}}}
+    req = {
+        "version": 1,
+        "action": "send",
+        "message_id": "12345678-1234-4234-8234-123456789abc",
+        "sender": A,
+        "recipient": {**B, "tool": "opencode"},
+        "text": "hi",
+    }
+    result = ssh.handle(req, cfg)
+    assert result["status"] == "unavailable"
+    assert "adapter" in result["reason"].lower()
