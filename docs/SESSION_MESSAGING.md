@@ -1,9 +1,9 @@
 # Messaging running sessions
 
 `ai-sessions` 3.11 adds same-machine messages between running Codex and Claude
-Code sessions. The initial supported setup is native Windows with Codex 0.166.0+
-and Claude Code 2.1.319+. Claude requires the Windows DevSecrets vault; Codex uses
-its own shared daemon. Desktop-private servers, WSL/native cross-boundary routing,
+Code sessions. Claude Code 2.1.319+ uses the Windows DevSecrets vault or, on Linux,
+the user kernel keyring and a Unix socket; Codex 0.166.0+ uses its own shared
+daemon. Desktop-private servers, WSL/native cross-boundary routing,
 and offline automatic wakeup are not supported.
 
 ## Compact message display
@@ -201,11 +201,18 @@ alongside ai-sessions configuration, independently of `state.json` and the catal
 status, and timestamps, not message bodies; they are pruned to 1,000 entries and
 seven days on writes. Expired receipt IDs cannot be used to reply.
 
-Claude credentials are stored only through `Set-Secret` in DevSecrets. The helper
+On Windows, Claude credentials are stored only through `Set-Secret` in DevSecrets. The helper
 reads them internally and authenticates to the named pipe without outputting a
 secret. No `auth.json` parsing, plaintext credential file, or permanent environment
 variable is needed. SessionEnd and later starts clean up owned registrations;
 failed vault deletions retain nonsecret retry records.
+
+On Linux, the receiver stores its child token in the user kernel keyring through
+`libkeyutils.so.1`. Sending requires that same keyring and verifies the Unix
+socket peer's user, PID, and process generation before retrieving the token.
+Missing keyring access, an unverified peer, or a stale receiver fails closed.
+Socket writes report `submitted`, not acceptance: Claude's own accept/hold policy
+still controls delivery. macOS is not supported by this adapter.
 
 ```powershell
 sessions messaging uninstall

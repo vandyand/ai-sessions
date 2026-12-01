@@ -151,8 +151,8 @@ class ClaudeMessagingTests(unittest.TestCase):
         claude.forget(receiver)
         self.assertEqual(json.loads(self.calls[-1][1]["input"])["operation"], "remove")
 
-    def test_non_windows_unavailable(self):
-        with patch.object(claude.sys, "platform", "linux"):
+    def test_macos_unavailable(self):
+        with patch.object(claude.sys, "platform", "darwin"):
             self.assertIsNone(self.register())
             result = claude.send({}, "x", "m", {})
         self.assertEqual(result["status"], "unavailable")

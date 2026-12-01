@@ -1,9 +1,10 @@
-"""Native Claude messaging. Persist credentials only through the DevSecrets helper."""
+"""Native Claude messaging with platform-specific secure credential storage."""
 
 import hashlib
 import json
 import ntpath
 import os
+import posixpath
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -35,6 +36,8 @@ def _owned(receiver: dict) -> bool:
 
 
 def _helper(request: dict) -> dict:
+    if sys.platform == "linux":
+        return _linux_helper(request)
     if sys.platform != "win32":
         return {"status": "unavailable", "reason": "Claude messaging requires Windows DevSecrets."}
     # Do not propagate an exported token into the helper's environment as well as stdin.
@@ -81,6 +84,12 @@ def _helper(request: dict) -> dict:
     }
 
 
+def _linux_helper(request: dict) -> dict:
+    from . import messaging_claude_linux
+
+    return messaging_claude_linux.execute(request)
+
+
 def _claude_owner():
     for process in psutil.Process().parents():
         try:
@@ -100,7 +109,7 @@ def _claude_owner():
 
 def register(payload: dict, env: Mapping[str, str]) -> dict | None:
     """Store a token securely and return metadata for the parent hook to save."""
-    if sys.platform != "win32":
+    if sys.platform not in {"win32", "linux"}:
         return None
     token = env.get("CLAUDE_CODE_MESSAGING_TOKEN")
     address = (
@@ -111,7 +120,12 @@ def register(payload: dict, env: Mapping[str, str]) -> dict | None:
     session_id = payload.get("session_id")
     if address:
         address = address.removeprefix("uds:")
-    if not token or not session_id or not address or not address.startswith("\\\\.\\pipe\\"):
+    valid_address = address and (
+        address.startswith("\\\\.\\pipe\\")
+        if sys.platform == "win32"
+        else address.startswith("/") and "\x00" not in address
+    )
+    if not token or not session_id or not valid_address:
         return None
     try:
         owner = _claude_owner()
@@ -129,7 +143,11 @@ def register(payload: dict, env: Mapping[str, str]) -> dict | None:
         "pid": pid,
         "started": started,
         "home": env.get("CLAUDE_CONFIG_DIR")
-        or ntpath.join(env.get("USERPROFILE") or env.get("HOME", ""), ".claude"),
+        or (
+            ntpath.join(env.get("USERPROFILE") or env.get("HOME", ""), ".claude")
+            if sys.platform == "win32"
+            else posixpath.join(env.get("HOME", ""), ".claude")
+        ),
         "address": address,
         "vault_name": vault_name,
         "generation": generation,
@@ -164,7 +182,7 @@ def register(payload: dict, env: Mapping[str, str]) -> dict | None:
 
 def send(receiver: dict, text: str, message_id: str, sender: dict) -> dict:
     """Submit once; a successful pipe write is neither acceptance nor acknowledgment."""
-    if sys.platform != "win32":
+    if sys.platform not in {"win32", "linux"}:
         result = _helper({"operation": "send"})
     elif not _owned(receiver):
         result = {"status": "unavailable", "reason": "Invalid Claude receiver registration."}
@@ -177,6 +195,8 @@ def send(receiver: dict, text: str, message_id: str, sender: dict) -> dict:
                 "text": text,
                 "message_id": message_id,
                 "sender": sender,
+                "pid": receiver["pid"],
+                "started": receiver["started"],
             }
         )
         if result["status"] == "ok":
@@ -184,7 +204,7 @@ def send(receiver: dict, text: str, message_id: str, sender: dict) -> dict:
     return {
         **result,
         "message_id": message_id,
-        "transport": "claude-native-pipe",
+        "transport": "claude-native-socket" if sys.platform == "linux" else "claude-native-pipe",
         "recipient": {"tool": "claude", "session_id": receiver.get("session_id")},
         "sender": sender,
     }
