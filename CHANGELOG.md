@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.22.3 — 2026-12-01
+
+- Discover live sessions on configured SSH hosts and send messages and correlated replies across machines without waking offline sessions.
+- Support native Claude messaging on Linux with a verified local Unix-socket peer and user kernel keyring.
+- Preserve uncertain delivery outcomes, support explicit SSH and Codex executables, and guide sessions to configured hosts.
+
 ## 3.22.1.post1 — 2026-11-25
 
 - Open an existing Desk by its short name after switching its supervisor to

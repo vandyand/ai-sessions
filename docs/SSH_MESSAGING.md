@@ -32,7 +32,8 @@ shell that can run that path. If the remote shell is PowerShell and the helper
 path contains spaces, set `"shell": "powershell"` on that host entry. No PATH
 discovery is assumed for the helper.
 
-For the Codex RPC executable, a host may add its own
+If Codex is absent from PATH, the helper also checks compatible managed daemon
+releases in the active Codex home. For the Codex RPC executable, a host may add its own
 `"codex_rpc_executable": "C:/absolute/path/to/codex.exe"` to its local
 configuration. Cross-host commands set `AI_SESSIONS_CODEX_RPC_EXECUTABLE` for
 their own process only. No executable path is supplied by a remote request.

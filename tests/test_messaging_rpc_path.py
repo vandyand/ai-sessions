@@ -31,3 +31,21 @@ def test_posix_user_local_bin_fallback(tmp_path, monkeypatch):
     binary.write_bytes(b"fixture")
     monkeypatch.setattr(messaging_rpc.os, "access", lambda path, mode: True)
     assert messaging_rpc.native_executable() == str(binary)
+
+
+def test_discovers_latest_compatible_managed_codex_release(tmp_path, monkeypatch):
+    monkeypatch.delenv("AI_SESSIONS_CODEX_RPC_EXECUTABLE", raising=False)
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.setattr(messaging_rpc, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(messaging_rpc.shutil, "which", lambda name: None)
+    monkeypatch.setattr(messaging_rpc, "codex_home", lambda: tmp_path)
+    monkeypatch.setattr(messaging_rpc.platform, "machine", lambda: "AMD64")
+    releases = tmp_path / "packages" / "app-server-daemon" / "releases"
+    for name in ("0.9.0-x86_64-pc-windows-msvc", "0.172.0-x86_64-pc-windows-msvc"):
+        binary = releases / name / "bin" / "codex.exe"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"fixture")
+    other_arch = releases / "99.0.0-aarch64-pc-windows-msvc" / "bin" / "codex.exe"
+    other_arch.parent.mkdir(parents=True)
+    other_arch.write_bytes(b"fixture")
+    assert messaging_rpc.native_executable() == str(binary)
