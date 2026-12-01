@@ -53,6 +53,26 @@ class LinuxClaudeTests(unittest.TestCase):
 
 
 class LinuxTransportTests(unittest.TestCase):
+    def test_registration_refuses_key_it_cannot_read_and_cleans_it_up(self):
+        from ai_sessions.harnesses import messaging_claude_linux as linux
+
+        library = Mock()
+        library.add_key.return_value = 42
+        with (
+            patch.object(linux, "_library", return_value=library),
+            patch.object(linux, "_read", side_effect=OSError("private detail")),
+        ):
+            result = linux.execute(
+                {
+                    "operation": "store",
+                    "vault_name": "ai-sessions-claude-" + "a" * 64,
+                    "token": "canary",
+                }
+            )
+        self.assertEqual(result["status"], "unavailable")
+        library.keyctl_unlink.assert_called_once_with(42, linux._USER_KEYRING)
+        self.assertNotIn("canary", repr(result))
+
     def test_socket_peer_is_verified_before_reading_key_and_write_failure_is_uncertain(self):
         import struct
 

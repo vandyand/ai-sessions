@@ -65,8 +65,15 @@ def execute(request):
             token = request["token"].encode("utf-8")
             if not token or len(token) > 65536:
                 raise ValueError("invalid token")
-            if lib.add_key(b"user", name.encode(), token, len(token), _USER_KEYRING) < 0:
+            key = lib.add_key(b"user", name.encode(), token, len(token), _USER_KEYRING)
+            if key < 0:
                 raise OSError("keyring store failed")
+            try:
+                if _read(lib, name) != token:
+                    raise OSError("keyring verification failed")
+            except (OSError, ValueError):
+                lib.keyctl_unlink(key, _USER_KEYRING)
+                raise
             return {"status": "ok"}
         if operation == "remove":
             try:
