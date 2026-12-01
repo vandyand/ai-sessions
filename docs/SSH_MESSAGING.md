@@ -44,11 +44,19 @@ Prodesk uses `C:/Program Files/Git/usr/bin/ssh.exe`. The configured client still
 uses the machine's existing SSH aliases, keys, and host-key verification.
 
 ```text
+sessions messaging status
+sessions messaging status --local
 sessions messaging status --host pro --json
 sessions send pro::codex:SESSION_ID --from codex:LOCAL_SESSION_ID --message "hello" --json
 sessions reply INCOMING_MESSAGE_ID --from codex:LOCAL_SESSION_ID --message "received" --json
 sessions messaging receipt MESSAGE_ID --json
 ```
+
+By default, status checks this machine and all configured SSH machines in
+parallel. Each remote machine is shown separately, including when it cannot be
+reached. `--local` limits status to this machine; `--host pro` selects one
+configured remote machine. With `--json`, local sessions remain in `receivers`
+and remote machine results appear under `hosts`.
 
 Use the remote `endpoint` from discovery after the `pro::` prefix when native
 IDs are ambiguous. Discovery includes only receivers the remote native adapters

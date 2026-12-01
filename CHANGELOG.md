@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.22.4 — 2026-12-01
+
+- Show reachable local sessions and every configured SSH machine in `sessions messaging status` by default. Check remote hosts in parallel, report unreachable hosts, and use `--local` or `--host` to narrow the view.
+
 ## 3.22.3 — 2026-12-01
 
 - Discover live sessions on configured SSH hosts and send messages and correlated replies across machines without waking offline sessions.
