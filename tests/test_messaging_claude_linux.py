@@ -139,11 +139,21 @@ class LinuxTransportTests(unittest.TestCase):
         from ai_sessions.harnesses import messaging_claude_linux as linux
 
         name = "ai-sessions-claude-" + __import__("hashlib").sha256(os.urandom(32)).hexdigest()
+        try:
+            library = linux._library()
+            key = library.add_key(b"user", name.encode(), b"probe", 5, linux._USER_KEYRING)
+            if key < 0:
+                self.skipTest("user keyring unavailable")
+            try:
+                self.assertEqual(linux._read(library, name), b"probe")
+            finally:
+                library.keyctl_unlink(key, linux._USER_KEYRING)
+        except OSError as exc:
+            self.skipTest(f"user keyring unreadable (errno {exc.errno})")
         stored = linux.execute(
             {"operation": "store", "vault_name": name, "token": "synthetic-value"}
         )
-        if stored["status"] != "ok":
-            self.skipTest("user keyring unavailable")
+        self.assertEqual(stored["status"], "ok", stored.get("reason"))
         self.addCleanup(lambda: linux.execute({"operation": "remove", "vault_name": name}))
         received = []
         with tempfile.TemporaryDirectory() as directory:

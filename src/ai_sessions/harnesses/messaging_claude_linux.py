@@ -43,11 +43,13 @@ def _search(lib, name):
 def _read(lib, name):
     key = _search(lib, name)
     size = lib.keyctl_read(key, None, 0)
-    if size <= 0 or size > 65536:
+    if size < 0:
+        raise OSError(ctypes.get_errno(), "keyring size query failed")
+    if size == 0 or size > 65536:
         raise OSError("invalid key size")
     buf = ctypes.create_string_buffer(size)
     if lib.keyctl_read(key, buf, size) != size:
-        raise OSError("key read failed")
+        raise OSError(ctypes.get_errno(), "keyring payload read failed")
     return buf.raw
 
 
@@ -69,6 +71,7 @@ def execute(request):
             if key < 0:
                 raise OSError("keyring store failed")
             try:
+                phase = "keyring verification"
                 if _read(lib, name) != token:
                     raise OSError("keyring verification failed")
             except (OSError, ValueError):
@@ -140,7 +143,8 @@ def execute(request):
         psutil.Error,
         UnicodeError,
     ) as exc:
+        code = f", errno {exc.errno}" if isinstance(getattr(exc, "errno", None), int) else ""
         return {
             "status": "uncertain" if writing else "unavailable",
-            "reason": f"Linux Claude {phase} failed ({type(exc).__name__}); no automatic retry.",
+            "reason": f"Linux Claude {phase} failed ({type(exc).__name__}{code}); no automatic retry.",
         }
