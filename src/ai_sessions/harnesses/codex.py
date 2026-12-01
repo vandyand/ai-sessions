@@ -1434,20 +1434,85 @@ def _windows_liveness(
     live_processes = [process for process in candidates if process.started_at > 0]
     if not live_processes:
         return {}
+    # The shared app server owns current thread logs, so the UI process may no
+    # longer write any thread IDs. Managed launches record the exact UI PID,
+    # process generation, native home and session ID in the terminal journal.
+    from .. import detached
+
+    process_by_pid = {
+        process.pid: process
+        for process in live_processes
+        if process.name.casefold() in ("codex.exe", "codex")
+        and not any(arg.casefold() == "exec" for arg in process.command[1:])
+    }
+    claims: dict[int, set[str]] = {}
+    for entry in detached._read(detached.TERMINALS_FILE).values():
+        try:
+            pid = int(entry.get("pid", 0))
+            started = float(entry.get("started", 0))
+            session_id = entry.get("session_id")
+            record_home = entry.get("home")
+            process = process_by_pid.get(pid)
+            if (
+                entry.get("tool") != "codex"
+                or entry.get("closed")
+                or not isinstance(session_id, str)
+                or not session_id
+                or not isinstance(record_home, str)
+                or not record_home
+                or os.path.normcase(os.path.abspath(record_home))
+                != os.path.normcase(os.path.abspath(home))
+                or process is None
+                or not math.isfinite(started)
+                or abs(process.started_at - started) > 0.01
+            ):
+                continue
+            claims.setdefault(pid, set()).add(session_id)
+        except (AttributeError, TypeError, ValueError, OSError, OverflowError):
+            continue
+    verified = {pid: next(iter(ids)) for pid, ids in claims.items() if len(ids) == 1}
+
+    # A resumed native UI can also name its thread explicitly. Accept that
+    # identity only on a server already tied to this home by a verified launch.
+    def remote_endpoint(process: ProcessInfo) -> str:
+        try:
+            index = process.command.index("--remote")
+            return process.command[index + 1]
+        except (ValueError, IndexError):
+            return ""
+
+    endpoints = {remote_endpoint(process_by_pid[pid]) for pid in verified}
+    endpoints.discard("")
+    for pid, process in process_by_pid.items():
+        if pid in claims or remote_endpoint(process) not in endpoints:
+            continue
+        try:
+            index = process.command.index("resume")
+            session_id = process.command[index + 1]
+            if str(uuid.UUID(session_id)) != session_id.casefold():
+                continue
+        except (ValueError, IndexError, AttributeError):
+            continue
+        verified[pid] = session_id
+    result: dict[str, int] = {}
+    for pid, session_id in verified.items():
+        if eligible is None or session_id in eligible:
+            result.setdefault(session_id, pid)
     try:
         databases = list(home.glob("logs_*.sqlite"))
     except OSError:
-        return {}
+        return result
     if not databases:
-        return {}
+        return result
     database = max(databases, key=_numbered_database_key)
     parents = _spawn_parents(home)
-    result: dict[str, int] = {}
     try:
         with closing(
             sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=2)
         ) as connection:
             for process in sorted(live_processes, key=lambda item: (item.started_at, item.pid)):
+                if process.pid in claims or process.pid in verified:
+                    continue
                 # Codex logs store Unix epoch seconds plus a fractional nanosecond
                 # column. Compare both so a recycled PID in the same second cannot
                 # inherit the previous process instance's final thread.
