@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.22.6 — 2026-12-01
+
+- Detect open Codex sessions using verified terminal bindings and native resumes on the same app server.
+
 ## 3.22.5 — 2026-12-01
 
 - Avoid repeated Grok scans and unnecessary counterpart lookups during session discovery, speeding up `sessions --list`.

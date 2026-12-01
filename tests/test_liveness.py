@@ -24,6 +24,106 @@ class LivenessTests(unittest.TestCase):
         context.liveness_ready = True
         return context
 
+    def test_codex_windows_uses_verified_terminal_bindings_without_activity_log(self) -> None:
+        from ai_sessions.harnesses import codex
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            records = {
+                "live": {
+                    "tool": "codex",
+                    "session_id": "live",
+                    "home": str(home),
+                    "pid": 10,
+                    "started": 123.5,
+                },
+                "stale": {
+                    "tool": "codex",
+                    "session_id": "stale",
+                    "home": str(home),
+                    "pid": 11,
+                    "started": 100,
+                },
+                "closed": {
+                    "tool": "codex",
+                    "session_id": "closed",
+                    "home": str(home),
+                    "pid": 12,
+                    "started": 123.5,
+                    "closed": True,
+                },
+                "other-home": {
+                    "tool": "codex",
+                    "session_id": "other",
+                    "home": str(home / "other"),
+                    "pid": 13,
+                    "started": 123.5,
+                },
+                "server": {
+                    "tool": "codex",
+                    "session_id": "server",
+                    "home": str(home),
+                    "pid": 14,
+                    "started": 123.5,
+                },
+            }
+            processes = tuple(
+                ProcessInfo(
+                    pid,
+                    "codex.exe",
+                    ("codex.exe",) if pid != 14 else ("codex.exe", "app-server"),
+                    "",
+                    123.5,
+                )
+                for pid in range(10, 15)
+            )
+            context = LivenessContext("win32", processes, {})
+            with patch("ai_sessions.detached._read", return_value=records):
+                found = codex._windows_liveness(context, home, None)
+        self.assertEqual(found, {"live": 10})
+
+    def test_codex_windows_identifies_other_resumes_on_verified_server(self) -> None:
+        from ai_sessions.harnesses import codex
+
+        session_id = "019f59af-e300-7bd1-be75-e47599b5b593"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            records = {
+                "known": {
+                    "tool": "codex",
+                    "session_id": "known",
+                    "home": str(home),
+                    "pid": 10,
+                    "started": 123.5,
+                }
+            }
+            processes = (
+                ProcessInfo(
+                    10,
+                    "codex.exe",
+                    ("codex", "--remote", "local-server", "resume", "known"),
+                    "",
+                    123.5,
+                ),
+                ProcessInfo(
+                    11,
+                    "codex.exe",
+                    ("codex", "--remote", "local-server", "resume", session_id),
+                    "",
+                    123.5,
+                ),
+                ProcessInfo(
+                    12,
+                    "codex.exe",
+                    ("codex", "--remote", "different-server", "resume", session_id),
+                    "",
+                    123.5,
+                ),
+            )
+            with patch("ai_sessions.detached._read", return_value=records):
+                found = codex._windows_liveness(LivenessContext("win32", processes, {}), home, None)
+        self.assertEqual(found, {"known": 10, session_id: 11})
+
     def test_shared_snapshot_is_populated_only_once_even_when_empty(self) -> None:
         context = HarnessContext.create()
         with (
