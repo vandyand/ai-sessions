@@ -28,7 +28,9 @@ existing SSH config and key; never put keys or credentials in this file. Machine
 IDs must agree between machines, but SSH aliases need not. Helper paths must be
 absolute, contain no shell metacharacters, and point to the actual
 protocol-capable executable. Windows OpenSSH must be configured with a remote
-shell that can run that path. No PATH discovery is assumed for the helper.
+shell that can run that path. If the remote shell is PowerShell and the helper
+path contains spaces, set `"shell": "powershell"` on that host entry. No PATH
+discovery is assumed for the helper.
 
 For the Codex RPC executable, a host may add its own
 `"codex_rpc_executable": "C:/absolute/path/to/codex.exe"` to its local

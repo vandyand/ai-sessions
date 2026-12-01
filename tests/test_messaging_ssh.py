@@ -10,6 +10,11 @@ A = dict(machine="alpha", tool="codex", session_id="a", home="/a", generation="1
 B = dict(machine="beta", tool="claude", session_id="b", home="/b", generation="2")
 
 
+def _successful_ssh(*args, stdout, **kwargs):
+    stdout.write(b'{"status":"ok"}')
+    return type("Result", (), {"returncode": 0})()
+
+
 def test_local_config_applies_codex_executable_for_sender_discovery(tmp_path, monkeypatch):
     import json
 
@@ -32,13 +37,48 @@ def test_local_config_applies_codex_executable_for_sender_discovery(tmp_path, mo
 def test_helper_path_with_spaces_is_quoted_as_one_command(helper):
     from ai_sessions.messaging import ssh_transport as ssh
 
-    result = type("Result", (), {"returncode": 0, "stdout": b'{"status":"ok"}'})()
-    with patch.object(ssh.subprocess, "run", return_value=result) as run:
+    with patch.object(ssh.subprocess, "run", side_effect=_successful_ssh) as run:
         assert (
             ssh.request({"alias": "host", "helper": helper}, {"action": "discover"})["status"]
             == "ok"
         )
     assert run.call_args.args[0][-1] == f'"{helper}" messaging ssh-helper'
+
+
+def test_powershell_remote_uses_call_operator_for_path_with_spaces():
+    from ai_sessions.messaging import ssh_transport as ssh
+
+    host = {"alias": "host", "helper": "C:/Program Files/sessions.exe", "shell": "powershell"}
+    with patch.object(ssh.subprocess, "run", side_effect=_successful_ssh) as run:
+        ssh.request(host, {"action": "discover"})
+    assert run.call_args.args[0][-1] == '& "C:/Program Files/sessions.exe" messaging ssh-helper'
+
+
+def test_request_is_newline_framed():
+    from ai_sessions.messaging import ssh_transport as ssh
+
+    with patch.object(ssh.subprocess, "run", side_effect=_successful_ssh) as run:
+        ssh.request({"alias": "host", "helper": "/usr/bin/sessions"}, {"action": "discover"})
+    assert run.call_args.kwargs["input"].endswith(b"\n")
+
+
+def test_helper_reads_one_frame_without_waiting_for_eof(monkeypatch, capsys):
+    import io
+
+    from ai_sessions.messaging import ssh_transport as ssh
+
+    class FramedInput(io.BytesIO):
+        def read(self, *args):
+            raise AssertionError("must not wait for EOF")
+
+    class Input:
+        buffer = FramedInput(b'{"version":1,"action":"discover"}\n')
+
+    monkeypatch.setattr(ssh.sys, "stdin", Input())
+    monkeypatch.setattr(ssh, "config", lambda: {"machine": "alpha", "hosts": {}})
+    monkeypatch.setattr(ssh, "handle", lambda request, cfg: {"status": request["action"]})
+    assert ssh.helper() == 0
+    assert '"status": "discover"' in capsys.readouterr().out
 
 
 def test_incoming_is_reserved_once_and_reply_correlates():

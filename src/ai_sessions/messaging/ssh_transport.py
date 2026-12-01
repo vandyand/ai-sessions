@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import uuid
 
 from .. import fastjson
@@ -34,6 +35,8 @@ def validate_config(config):
             raise ValueError("helper must be a safe absolute executable path")
         if not isinstance(alias, str) or not _NAME.fullmatch(alias):
             raise ValueError("invalid SSH alias")
+        if host.get("shell", "auto") not in ("auto", "cmd", "posix", "powershell"):
+            raise ValueError("invalid remote shell")
     executable = config.get("codex_rpc_executable")
     if executable and (not isinstance(executable, str) or not _PATH.fullmatch(executable)):
         raise ValueError("Codex executable must be a safe absolute path")
@@ -56,17 +59,32 @@ def request(host, payload):
     if len(encoded) > LIMIT:
         raise ValueError("SSH request too large")
     # No input data is interpolated into the remote shell command.
-    command = '"' + host["helper"] + '" messaging ssh-helper'
+    helper = host["helper"]
+    if " " in helper:
+        helper = '"' + helper + '"'
+        if host.get("shell") == "powershell":
+            helper = "& " + helper
+    command = helper + " messaging ssh-helper"
     try:
-        result = subprocess.run(
-            ["ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "--", host["alias"], command],
-            input=encoded,
-            capture_output=True,
-            timeout=30,
-        )
-        if result.returncode or len(result.stdout) > LIMIT:
+        args = [
+            "ssh",
+            "-oBatchMode=yes",
+            "-oStrictHostKeyChecking=yes",
+            "--",
+            host["alias"],
+            command,
+        ]
+        # Windows OpenSSH can hang when its stdout is an anonymous pipe under sshd.
+        # Responses contain protocol metadata only; the message body stays on stdin.
+        with tempfile.TemporaryFile() as output:
+            result = subprocess.run(
+                args, input=encoded + b"\n", stdout=output, stderr=subprocess.DEVNULL, timeout=30
+            )
+            output.seek(0)
+            data = output.read(LIMIT + 1)
+        if result.returncode or len(data) > LIMIT:
             raise OSError("SSH helper failed")
-        value = json.loads(result.stdout.decode("utf-8"))
+        value = json.loads(data.decode("utf-8"))
         if not isinstance(value, dict):
             raise ValueError("invalid helper result")
         return value
@@ -181,8 +199,8 @@ def handle(req, cfg):
 
 def helper():
     try:
-        raw = sys.stdin.buffer.read(LIMIT + 1)
-        if len(raw) > LIMIT:
+        raw = sys.stdin.buffer.readline(LIMIT + 2)
+        if len(raw) > LIMIT + 1 or not raw.endswith(b"\n"):
             raise ValueError("request too large")
         cfg = config()
         if cfg.get("codex_rpc_executable"):
