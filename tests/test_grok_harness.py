@@ -14,6 +14,7 @@ import pytest
 os.environ.setdefault("GROK_HOME", str(Path.cwd() / ".grok-test-home"))
 
 from ai_sessions.capabilities import Unsupported
+from ai_sessions.discovery import HarnessContext
 from ai_sessions.harnesses import grok
 from ai_sessions.harnesses.desk_support import arguments, create_id, missing_can_start
 from ai_sessions.model import ToolCall, Turn
@@ -67,6 +68,27 @@ def test_discover_and_read_drops_thought(tmp_path, monkeypatch):
         "--resume",
         session_id,
     ]
+
+
+def test_discovery_indexes_native_sessions_and_missing_ids(tmp_path, monkeypatch):
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "home"))
+    session_id, directory = _fixture(tmp_path)
+    context = HarnessContext(use_cache=True, patterns=(), pattern_signature="")
+    grok.discover(context)
+    assert context.native_refs[("grok", session_id)] == [
+        grok.NativeRef(session_id, str(directory / "updates.jsonl"))
+    ]
+    assert "grok" in context.complete_native_indexes
+
+
+def test_discovery_does_not_mark_failed_scan_complete(tmp_path, monkeypatch):
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "home"))
+    _fixture(tmp_path)
+    context = HarnessContext(use_cache=True, patterns=(), pattern_signature="")
+    monkeypatch.setattr(grok, "_cwd_from_group", lambda _: (_ for _ in ()).throw(OSError("failed")))
+    with pytest.raises(OSError):
+        grok.discover(context)
+    assert "grok" not in context.complete_native_indexes
 
 
 def test_liveness_live_and_dead(tmp_path, monkeypatch):

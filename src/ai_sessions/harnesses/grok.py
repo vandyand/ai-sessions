@@ -353,11 +353,13 @@ def _cwd_from_group(group: Path) -> str:
 
 
 def discover(context, *, use_cache: bool = True) -> list[NativeSession]:
-    del context, use_cache
+    del use_cache
     home = grok_home()
     root = home / "sessions"
     found: list[NativeSession] = []
     if not root.is_dir():
+        if context is not None:
+            context.complete_native_index("grok")
         return found
     for group in root.iterdir():
         if not group.is_dir():
@@ -392,6 +394,10 @@ def discover(context, *, use_cache: bool = True) -> list[NativeSession]:
                     compressed=is_compressed_path(storage),
                 )
             )
+    if context is not None:
+        for session in found:
+            context.index_native("grok", session.session_id, session.storage)
+        context.complete_native_index("grok")
     return found
 
 
