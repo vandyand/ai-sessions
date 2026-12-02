@@ -19,7 +19,8 @@ HOW TO WORK
 - Decide everything you reasonably can yourself. Pick sensible defaults and state them; do not ask about reversible choices.
 - Ask only when you are truly blocked, or when the next step would spend money, touch production or live customer data, or cannot be undone.
 - Work on branch {branch}. Commit as you go and push to {branch} only. never push to main or master, never force-push, never delete branches.
-{remote_line}- Run the project's relevant tests before you say you are done, and report the exact pass and fail counts.
+{remote_line}- Before any edit, start from the latest code: your checkout may be a stale cached snapshot. Run `git fetch origin`. If origin/{branch} already exists, continue from it with `git checkout -B {branch} origin/{branch}`. Otherwise run `git remote set-head origin -a`, then `git checkout -B {branch} origin/HEAD`. Report the commit you started from.
+- Run the project's relevant tests before you say you are done, and report the exact pass and fail counts.
 
 HOW TO END EVERY TURN
 Your final message must START with one of these lines (and may repeat it as its last line):

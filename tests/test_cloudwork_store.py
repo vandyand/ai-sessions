@@ -56,7 +56,8 @@ class BriefTests(unittest.TestCase):
     def test_brief_has_protocol(self):
         text = wrap_task("add a button", "w1", "cloudwork/w1")
         for needle in ("cloudwork/w1", "CLOUDWORK: DONE", "CLOUDWORK: QUESTION", "CLOUDWORK: BLOCKED",
-                       "never push to main", "add a button"):
+                       "never push to main", "add a button", "git fetch origin",
+                       "git checkout -B cloudwork/w1 origin/HEAD"):
             self.assertIn(needle, text)
 
 
