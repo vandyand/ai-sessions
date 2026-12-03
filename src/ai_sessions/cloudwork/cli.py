@@ -203,6 +203,25 @@ def cmd_watch(args) -> int:
         time.sleep(args.interval)
 
 
+def cmd_env_create(args) -> int:
+    cwd = os.path.abspath(args.cwd)
+    remote = github_remote(cwd)
+    if not remote:
+        raise SystemExit("this checkout's origin is not on GitHub")
+    repo = remote.removeprefix("https://github.com/").removesuffix(".git")
+    name = args.name or repo.split("/")[1]
+    if any(env.get("name") == name for env in codex_cloud.environments()):
+        raise SystemExit(f"an environment named {name!r} already exists (`cloudwork envs`)")
+    ref = args.ref or subprocess.run(["gh", "api", f"repos/{repo}", "--jq", ".default_branch"], capture_output=True,
+                                     text=True, timeout=60).stdout.strip()
+    if not ref:
+        raise SystemExit("could not read the default branch; pass --ref")
+    script = (_text_arg(None, args.install_script_file) if args.install_script_file
+              else codex_cloud.default_install_script(cwd, repo.split("/")[1]))
+    print(json.dumps(codex_cloud.create_environment(name, repo, ref, script, args.github_link), indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cloudwork", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -226,6 +245,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("envs", help="list Codex cloud environments")
     p.set_defaults(func=lambda args: print(json.dumps(codex_cloud.environments(), indent=2)) or 0)
+
+    p = sub.add_parser("env-create", help="create a private, secret-free Codex environment for this repo")
+    p.add_argument("--cwd", default=".")
+    p.add_argument("--name", help="environment name (default: the repo name)")
+    p.add_argument("--ref", help="branch to check out (default: the repo's GitHub default branch)")
+    p.add_argument("--install-script-file", help="setup script (default: guessed from package.json/pyproject)")
+    p.add_argument("--github-link", default="", help="ChatGPT GitHub link id (default: reuse an existing one)")
+    p.set_defaults(func=cmd_env_create)
 
     for name, func, helptext in (("list", cmd_list, "list workers from the store"),
                                  ("status", cmd_status, "fetch and classify state")):

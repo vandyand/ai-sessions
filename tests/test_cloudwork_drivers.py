@@ -122,6 +122,39 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(codex_cloud.classify([turn], [agent("pick one", [{"title": "a"}])])[0], "question")
         self.assertEqual(codex_cloud.classify([turn], [agent("just text")])[0], "idle")
 
+    def test_create_environment_is_private_and_secret_free(self):
+        seen = {}
+
+        def run(argv, **kw):
+            if argv[0] == "gh":
+                return done("1265440789\n")
+            path = argv[argv.index("--path") + 1]
+            if argv[argv.index("--method") + 1] == "GET":
+                return ok({"status": "ok", "body": {"data": [{"id": "e1", "repositories": [
+                    {"github_link_id": "link_x", "repository_id": "github-1"}]}]}})
+            seen["path"] = path
+            seen["body"] = json.loads(open(argv[argv.index("--body-file") + 1], encoding="utf-8").read())
+            return ok({"status": "ok", "body": {"id": "u~asenvcfg_new", "name": "repo", "status": "ready"}})
+
+        out = codex_cloud.create_environment("repo", "owner/repo", "main", "#!/bin/bash\n", run=run)
+        self.assertEqual(out["id"], "u~asenvcfg_new")
+        body = seen["body"]
+        self.assertEqual(seen["path"], "/v1/environment-configs")
+        self.assertEqual(body["secrets"], [])
+        self.assertEqual(body["share_settings"], "private")
+        self.assertEqual(body["network_policy"]["egress_rules"], [])
+        self.assertEqual(body["repositories"][0], {"github_link_id": "link_x", "mount_path": "repo", "ref": "main",
+                                                   "repository_id": "github-1265440789"})
+
+    def test_create_environment_rejects_bad_repo(self):
+        with self.assertRaises(ValueError):
+            codex_cloud.create_environment("x", "not a repo", "main", "", run=lambda *a, **k: None)
+
+    def test_api_error_status_raises(self):
+        bad = ok({"status": "HTTP status client error (400 Bad Request)", "body": {"detail": "nope"}})
+        with self.assertRaisesRegex(RuntimeError, "400"):
+            codex_cloud.api("POST", "/v1/environment-configs", {"a": 1}, run=lambda *a, **k: bad)
+
     def test_send_rejects_bad_thread_id(self):
         with self.assertRaises(ValueError):
             codex_cloud.send("x; rm", "hi", run=lambda *a, **k: ok({}))

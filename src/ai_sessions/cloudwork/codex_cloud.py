@@ -56,8 +56,80 @@ def _with_text(text: str, fn):
         os.unlink(path)
 
 
+def api(method: str, path: str, body: dict | None = None, run=subprocess.run) -> dict:
+    """Authenticated call to the environment-config API (the tool refuses other paths)."""
+    if body is None:
+        result = _call(["api", "--method", method, "--path", path], run)
+    else:
+        result = _with_text(json.dumps(body), lambda p: _call(["api", "--method", method, "--path", path,
+                                                               "--body-file", p], run))
+    if result.get("status") != "ok":
+        raise RuntimeError(f"{method} {path}: {result.get('status')}: {str(result.get('body'))[:400]}")
+    return result["body"]
+
+
 def environments(run=subprocess.run) -> list[dict]:
-    return _call(["envs"], run)["environments"]
+    """Saved environments: the picker's list plus personal ones it hides (new or draft)."""
+    found = _call(["envs"], run)["environments"]
+    seen = {e["id"] for e in found}
+    try:
+        extra = api("GET", "/v1/environment-configs?scope=user&limit=100", run=run).get("data", [])
+    except RuntimeError:
+        extra = []
+    for env in extra:
+        if env.get("id") not in seen and not str(env.get("id", "")).startswith("asenvcfg_base"):
+            found.append({"id": env["id"], "name": env.get("name", "")})
+    return found
+
+
+def default_install_script(cwd: str, mount: str) -> str:
+    """A best-guess dependency install for the checkout, from its manifest files."""
+    root = Path(cwd)
+    lines = ["#!/usr/bin/env bash", "set -euo pipefail", f"cd /workspace/{mount}"]
+    if (root / "package.json").exists():
+        lines.append("if [[ -f package-lock.json ]]; then npm ci; else npm install; fi")
+    if (root / "pyproject.toml").exists() or (root / "setup.py").exists():
+        lines += ["python3 -m pip install --upgrade pip", "python3 -m pip install -e ."]
+    elif (root / "requirements.txt").exists():
+        lines.append("python3 -m pip install -r requirements.txt")
+    if (root / "deps.edn").exists():
+        lines.append("clojure -P || true")
+    return "\n".join(lines) + "\n"
+
+
+NO_SECRETS_SKILL = (
+    "# Work on {mount}\n\nThe checkout is /workspace/{mount}. Dependencies were installed by the saved install "
+    "script; rerun it if imports fail. Prefer the tests nearest the code you change. This environment has no "
+    "credentials: never try live calls to paid APIs, brokers, databases or cloud accounts. Work from code and tests.\n")
+
+
+def create_environment(name: str, repo: str, ref: str, install_script: str, github_link_id: str = "",
+                       start_skill: str = "", run=subprocess.run) -> dict:
+    """Create a private, secret-free Codex environment for GitHub repo `owner/name` at branch `ref`."""
+    if not re.fullmatch(r"[\w.\-]+/[\w.\-]+", repo):
+        raise ValueError(f"repo must be owner/name, got {repo!r}")
+    gh = run(["gh", "api", f"repos/{repo}", "--jq", ".id"], capture_output=True, text=True, timeout=60,
+             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    repo_id = (gh.stdout or "").strip()
+    if gh.returncode != 0 or not repo_id.isdigit():
+        raise RuntimeError(f"gh could not read {repo}: {(gh.stderr or '').strip()[:300]}")
+    if not github_link_id:
+        listing = api("GET", "/v1/environment-configs?scope=user&limit=100", run=run).get("data", [])
+        links = [r["github_link_id"] for env in listing for r in env.get("repositories", []) if r.get("github_link_id")]
+        if not links:
+            raise RuntimeError("no GitHub link found: create the first environment once at chatgpt.com/codex")
+        github_link_id = links[0]
+    mount = repo.split("/")[1]
+    body = {
+        "name": name, "provider": "caas", "share_settings": "private", "secrets": [],
+        "repositories": [{"github_link_id": github_link_id, "mount_path": mount, "ref": ref,
+                          "repository_id": f"github-{repo_id}"}],
+        "install_script": install_script,
+        "start_skill": start_skill or NO_SECRETS_SKILL.format(mount=mount),
+        "network_policy": {"type": "restricted", "presets": ["package_managers"], "egress_rules": []},
+    }
+    created = api("POST", "/v1/environment-configs", body, run=run)
+    return {"id": created["id"], "name": created.get("name"), "status": created.get("status")}
 
 
 def start(brief: str, env: str, message_id: str | None = None, run=subprocess.run) -> str:

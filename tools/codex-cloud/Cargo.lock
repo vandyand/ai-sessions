@@ -1049,6 +1049,7 @@ dependencies = [
  "codex-http-client",
  "codex-login",
  "codex-utils-home-dir",
+ "http 1.4.0",
  "serde_json",
  "tokio",
 ]

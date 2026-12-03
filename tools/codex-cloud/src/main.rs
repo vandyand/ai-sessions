@@ -9,6 +9,8 @@
 //!   codex-cloud turns --thread ID [--limit N]
 //!   codex-cloud items --thread ID [--turn ID] [--limit N]
 //!   codex-cloud interrupt --thread ID --turn ID
+//!   codex-cloud api --method GET|POST|PATCH --path /v1/environment-configs[...] [--body-file PATH]
+//!     (environment-config endpoints only; prints status and the JSON body, never credentials)
 
 use anyhow::{Context, Result, anyhow, bail};
 use codex_cloud_client as cloud;
@@ -32,6 +34,61 @@ fn flags(args: &[String]) -> Result<HashMap<String, String>> {
 
 fn need<'a>(f: &'a HashMap<String, String>, key: &str) -> Result<&'a str> {
     f.get(key).map(String::as_str).ok_or_else(|| anyhow!("--{key} is required"))
+}
+
+async fn token_and_account() -> Result<(HttpClientFactory, String, String)> {
+    let factory = HttpClientFactory::new(OutboundProxyPolicy::RespectSystemProxy);
+    let home = codex_utils_home_dir::find_codex_home()?.to_path_buf();
+    let manager = AuthManager::shared(
+        home,
+        /*enable_codex_api_key_env*/ false,
+        AuthCredentialsStoreMode::default(),
+        None,
+        None,
+        AuthKeyringBackendKind::default(),
+        AuthRouteConfig::from_http_client_factory(factory.clone()),
+    )
+    .await;
+    let auth = manager.auth().await.ok_or_else(|| anyhow!("Codex is not signed in; run `codex login`"))?;
+    if !auth.is_chatgpt_auth() {
+        bail!("Codex cloud needs ChatGPT sign-in, not an API key");
+    }
+    let account = auth.get_account_id().ok_or_else(|| anyhow!("no ChatGPT account selected"))?;
+    let token = auth.get_token().context("reading the Codex access token")?;
+    Ok((factory, token, account))
+}
+
+async fn api(f: &HashMap<String, String>) -> Result<Value> {
+    let path = need(f, "path")?;
+    if !path.starts_with("/v1/environment-configs") || path.contains("..") {
+        bail!("api is limited to /v1/environment-configs paths");
+    }
+    let method = http::Method::from_bytes(f.get("method").map(String::as_str).unwrap_or("GET").as_bytes())
+        .map_err(|_| anyhow!("bad --method"))?;
+    let (_factory, token, account) = token_and_account().await?;
+    let http = codex_http_client::HttpClientBuilder::new()
+        .without_redirects()
+        .without_request_logging()
+        .build_direct()
+        .map_err(|e| anyhow!("http client: {e}"))?;
+    let mut req = http
+        .request(method, format!("{ORIGIN}{path}"))
+        .header("authorization", format!("Bearer {token}"))
+        .header(codex_http_client::CHATGPT_ACCOUNT_ID_HEADER, account)
+        .header("x-openai-product-sku", "codex");
+    if let Some(file) = f.get("body-file") {
+        let body = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+        let _: Value = serde_json::from_str(&body).context("--body-file must be JSON")?;
+        req = req.header("content-type", "application/json").body(body);
+    }
+    let resp = req.send().await.map_err(|e| anyhow!("request failed: {e}"))?;
+    let status = match resp.error_for_status_ref() {
+        Ok(_) => "ok".to_owned(),
+        Err(e) => format!("{e}"),
+    };
+    let text = resp.text().await.map_err(|e| anyhow!("reading body: {e}"))?;
+    let body: Value = serde_json::from_str(&text).unwrap_or(Value::String(text.chars().take(2000).collect()));
+    Ok(json!({ "status": status, "body": body }))
 }
 
 async fn client() -> Result<cloud::Client> {
@@ -140,6 +197,9 @@ fn page(f: &HashMap<String, String>, default_limit: u32) -> Result<cloud::Histor
 }
 
 async fn run(command: &str, f: HashMap<String, String>) -> Result<Value> {
+    if command == "api" {
+        return api(&f).await;
+    }
     let c = client().await?;
     match command {
         "envs" => {
