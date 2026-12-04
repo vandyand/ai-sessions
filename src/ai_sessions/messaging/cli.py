@@ -166,6 +166,18 @@ def send_message(
         try:
             receiver = store.resolve(target, rows, slugs=slugs)
         except store.ReceiverNotFound:
+            prefix, separator, native_id = target.partition(":")
+            if separator and native_id:
+                from ..registry import REGISTRY
+
+                try:
+                    hooks = REGISTRY.get(prefix.lower()).messaging
+                except KeyError:
+                    hooks = None
+                if hooks and hooks.unavailable_reason:
+                    reason = hooks.unavailable_reason(native_id)
+                    if reason:
+                        raise ValueError(reason) from None
             receiver, rows = _fresh_receiver(target, slugs)
     source = source or os.environ.get("AI_SESSIONS_MESSAGE_FROM")
     if not source:

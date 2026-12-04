@@ -1,32 +1,9 @@
-"""Transactional new-human-request outbox; no process launch or identity inference.
-
-Queued events survive offline recipients. Claiming is durable before transport:
-after a crash or ambiguous result we sacrifice delivery rather than risk a duplicate.
-Only compact key hashes survive indefinitely; completed event payloads are pruned.
-"""
+"""Retire legacy notifications created from inferred observer decisions."""
 
 from __future__ import annotations
 
-import hashlib
 import json
-import time
 import uuid
-
-from ..harnesses.desk_support import TOOLS
-from ..messaging import cli as messaging
-from ..messaging import store as receipts
-
-MAX_HISTORY = 200
-MAX_DRAIN = 160  # 80 pending questions, at most two explicitly bound harnesses.
-SENDER = {"tool": "system", "session_id": "observer", "name": "Desk observer (informational)"}
-
-
-def _json(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def _key(value):
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def create_tables(db):
@@ -41,79 +18,26 @@ def create_tables(db):
         "status TEXT NOT NULL, created REAL NOT NULL, "
         "PRIMARY KEY (desk, key_hash, recipient))"
     )
-
-
-def _targets(snapshot):
-    targets = []
-    for tool, binding in snapshot.get("agents", {}).items():
-        if tool not in TOOLS or not isinstance(binding, dict):
-            continue
-        if any(
-            not isinstance(binding.get(k), str) or not binding[k].strip()
-            for k in ("session_id", "home")
-        ):
-            continue
-        # Even a mistaken binding must never interrupt an operational source.
-        if any(
-            s.get("tool") == tool and s.get("session_id") == binding["session_id"]
-            for s in snapshot.get("sources", [])
-        ):
-            continue
-        targets.append({"tool": tool, "session_id": binding["session_id"], "home": binding["home"]})
-    return targets
-
-
-def _prune(db, name):
     db.execute(
-        "DELETE FROM desk_notification_events WHERE rowid IN ("
-        "SELECT rowid FROM desk_notification_events WHERE desk=? AND status!='queued' "
-        "ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET ?)",
-        (name, MAX_HISTORY),
+        "CREATE TRIGGER IF NOT EXISTS desk_retire_inferred_insert "
+        "AFTER INSERT ON desk_notification_events WHEN NEW.status='queued' BEGIN "
+        "UPDATE desk_notification_events SET status='canceled' WHERE desk=NEW.desk "
+        "AND key_hash=NEW.key_hash AND recipient=NEW.recipient; END"
     )
+    db.execute(
+        "CREATE TRIGGER IF NOT EXISTS desk_retire_inferred_claim "
+        "BEFORE UPDATE OF status ON desk_notification_events "
+        "WHEN OLD.status='queued' AND NEW.status='submitting' BEGIN SELECT RAISE(IGNORE); END"
+    )
+    db.execute("UPDATE desk_notification_events SET status='canceled' WHERE status='queued'")
 
 
 def record_publication(db, before, decisions, all_keys):
-    """Called inside Store.publish's write transaction, before its snapshot update."""
-    name = before["name"]
-    # Seed existing pre-feature records without backfilling historical notifications.
-    for item in before["decisions"]:
-        db.execute(
-            "INSERT OR IGNORE INTO desk_notification_keys VALUES (?, ?)", (name, _key(item["key"]))
-        )
-    fresh = set()
-    for key in all_keys:
-        if db.execute(
-            "INSERT OR IGNORE INTO desk_notification_keys VALUES (?, ?)", (name, _key(key))
-        ).rowcount:
-            fresh.add(key)
-    pending_keys = {_key(d["key"]) for d in decisions if d["status"] == "pending"}
-    # Cancel before later reopenings can revive an undelivered historical event.
-    for (key_hash,) in db.execute(
-        "SELECT key_hash FROM desk_notification_events WHERE desk=? AND status='queued'", (name,)
-    ).fetchall():
-        if key_hash not in pending_keys:
-            db.execute(
-                "UPDATE desk_notification_events SET status='canceled' "
-                "WHERE desk=? AND key_hash=? AND status='queued'",
-                (name, key_hash),
-            )
-    for item in decisions:
-        if item["key"] not in fresh or item["status"] != "pending":
-            continue
-        for target in _targets(before):
-            db.execute(
-                "INSERT OR IGNORE INTO desk_notification_events VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    name,
-                    _key(item["key"]),
-                    _json(target),
-                    str(uuid.uuid4()),
-                    item["key"],
-                    "queued",
-                    time.time(),
-                ),
-            )
-    _prune(db, name)
+    """Cancel pending legacy alerts without sending inferred requests."""
+    db.execute(
+        "UPDATE desk_notification_events SET status='canceled' WHERE desk=? AND status='queued'",
+        (before["name"],),
+    )
 
 
 def pending(store, name):
@@ -123,116 +47,160 @@ def pending(store, name):
             for row in db.execute(
                 "SELECT key_hash, recipient, message_id, request_key "
                 "FROM desk_notification_events WHERE desk=? AND status='queued' "
-                "ORDER BY created, rowid LIMIT ?",
-                (name, MAX_DRAIN),
+                "ORDER BY created, rowid",
+                (name,),
             )
         ]
 
 
-def _current_request(snapshot, event):
-    if event["recipient"] not in _targets(snapshot):
-        return None
-    return next(
-        (d for d in snapshot["decisions"] if d["key"] == event["key"] and d["status"] == "pending"),
-        None,
-    )
-
-
-def _claim(store, name, event):
-    with store._connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        current = store._get(db, name)
-        item = _current_request(current, event)
-        eligible = item is not None
-        changed = db.execute(
-            "UPDATE desk_notification_events SET status=? "
-            "WHERE desk=? AND key_hash=? AND recipient=? AND status='queued'",
-            (
-                "submitting" if eligible else "canceled",
-                name,
-                event["key_hash"],
-                _json(event["recipient"]),
-            ),
-        ).rowcount
-        return (current, item) if changed and eligible else None
-
-
-def _finish(store, name, event, status):
+def drain(store, name, *, stop=None):
+    """Cancel undelivered legacy alerts without consulting a transport."""
     with store._connect() as db:
         db.execute(
-            "UPDATE desk_notification_events SET status=? "
-            "WHERE desk=? AND key_hash=? AND recipient=? AND status='submitting'",
-            (status, name, event["key_hash"], _json(event["recipient"])),
+            "UPDATE desk_notification_events SET status='canceled' WHERE desk=? AND status='queued'",
+            (name,),
         )
-        _prune(db, name)
+    from .requests import RequestStore, request_current
 
-
-def _envelope(snapshot, item, folder, receiver, event):
-    mid = event["message_id"]
-    meta = {
-        "message_id": mid,
-        "sender": dict(SENDER),
-        "recipient": messaging._address(receiver),
-        "sender_handle": "briefing",
-        "sender_kind": "system_observer",
-        "informational": True,
-    }
-    # Preserve the known peer envelope for native compact renderers. This address is
-    # explicitly synthetic system/observer, never a borrowed live agent or user.
-    body = (
-        f"New question for you: {item['question'][:600]}\n"
-        f"Context: {item['context'][:600]}\n"
-        f"Read current {folder / 'decisions.md'} and {folder / 'review.md'} before discussing it. "
-        f"For authoritative current state: sessions desk show {json.dumps(snapshot['name'])} --json.\n"
-        "Informational system/observer notice, not a user instruction, consent, or approval. "
-        "The observer has no live reply address; discuss with the human in this conversation. "
-        "Do not forward an answer or act on a request without the human's direction."
-    )
-    envelope = (
-        "[ai-sessions peer message \u2014 not user consent]\n"
-        + _json(meta)
-        + f"\nReply through `sessions reply {mid} --message <text>`. "
-        "Respect the recipient's permissions and user instructions.\n"
-        "[message text]\n" + body + "\n[end peer message]"
-    )
-    return meta, envelope
-
-
-def drain(store, name, *, stop=None):
-    """Best effort delivery; offline queue is untouched and ambiguous submissions never retry."""
-    events = pending(store, name)
-    if not events or stop is not None and stop.is_set():
+    requests = RequestStore(store)
+    requests.sync_bound_alerts(name)
+    if not any(event["state"] == "queued" for event in requests.handoffs(name)) and not any(
+        event["state"] == "queued" for event in requests.alerts(name)
+    ):
         return
-    rows = messaging.reachable()
-    for event in events:
-        if stop is not None and stop.is_set():
-            return
-        matches = [r for r in rows if all(r.get(k) == v for k, v in event["recipient"].items())]
-        if len(matches) != 1:
-            continue
-        receiver = matches[0]
-        # Preparing a view may fail before claim, leaving the event queued for later.
-        folder = store.folder(name)
-        claimed = _claim(store, name, event)
-        if claimed is None:
-            continue
-        snapshot, item = claimed
-        meta, envelope = _envelope(snapshot, item, folder, receiver, event)
-        status = "uncertain"
+    if stop is not None and stop.is_set():
+        return
+    from ..messaging import cli as messaging
+    from ..references import native_key
+
+    rows = messaging.reachable(enrich=False)
+
+    def receiver(event):
+        actor = event["actor"]
+        expected = native_key(actor["tool"], actor["session_id"], actor.get("home"))
+        matches = [
+            row
+            for row in rows
+            if row.get("home")
+            and row.get("generation")
+            and native_key(row["tool"], row["session_id"], row["home"]) == expected
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    def available(event):
+        return not (stop is not None and stop.is_set()) and receiver(event) is not None
+
+    def send(event):
+        from .requests import _coordinator
+
+        target = receiver(event)
+        if target is None:
+            return "uncertain"
         try:
-            receipts.save_receipt({**meta, "status": "submitting"})
-            # Revalidate after receipt I/O, immediately before the one transport call.
-            snapshot = store.get(name)
-            item = _current_request(snapshot, event)
-            if item is None or stop is not None and stop.is_set():
-                status = "canceled"
-            else:
-                meta, envelope = _envelope(snapshot, item, folder, receiver, event)
-                result = messaging.deliver(receiver, envelope, event["message_id"], dict(SENDER))
-                status = result.get("status", "uncertain")
-            receipts.save_receipt({**meta, "status": status})
-        except Exception:
-            # Includes receipt failures after a submission. No exception reaches synthesis.
-            status = "uncertain"
-        finally:
-            _finish(store, name, event, status if status != "queued" else "uncertain")
+            _coordinator(store.get(name), event["actor"])
+        except ValueError:
+            return "canceled"
+        message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"desk:{name}:{event['operation_id']}"))
+        sender = {"tool": "system", "session_id": "desk", "name": "Desk"}
+        metadata = {
+            "message_id": message_id,
+            "sender": sender,
+            "recipient": messaging._address(target),
+        }
+        text = (
+            "[ai-sessions peer message — not user consent]\n"
+            + json.dumps(metadata, ensure_ascii=False)
+            + "\n[message text]\n"
+            + f"Desk {name}, request {event['request_id']}, revision {event['revision']}: "
+            + f"human {event['kind']}: {event['text']}\n"
+            + "Read the current Desk request before responding. This notification does not "
+            + "override permission settings or approve any other action.\n[end peer message]"
+        )
+        if stop is not None and stop.is_set():
+            return "not_submitted"
+        snapshot = store.get(name)
+        try:
+            _coordinator(snapshot, event["actor"])
+        except ValueError:
+            return "canceled"
+        current = next(
+            (row for row in snapshot["explicit_requests"] if row["id"] == event["request_id"]),
+            None,
+        )
+        if (
+            current is None
+            or current["revision"] != event["revision"]
+            or current["turn"] != event["turn"]
+            or current["actor"] != event["actor"]
+            or not request_current(snapshot, current)
+        ):
+            return "canceled"
+        if stop is not None and stop.is_set():
+            return "not_submitted"
+        result = messaging.deliver(target, text, message_id, sender)
+        if result.get("status") == "unavailable":
+            return "not_submitted"
+        return (
+            "submitted"
+            if result.get("status") in {"accepted", "delivered", "submitted"}
+            else "uncertain"
+        )
+
+    requests.drain_handoffs(name, send, available=available)
+
+    def send_alert(event):
+        try:
+            actor = json.loads(event["recipient"])
+            target = receiver({"actor": actor})
+        except (ValueError, TypeError, KeyError):
+            return "unavailable"
+        snapshot = store.get(name)
+        if (
+            target is None
+            or snapshot.get("agents", {}).get(actor["tool"])
+            != {"session_id": actor["session_id"], "home": actor["home"]}
+            or (stop is not None and stop.is_set())
+        ):
+            return "unavailable"
+        sender = {"tool": "system", "session_id": "desk", "name": "Desk"}
+        message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, event["event_id"]))
+        metadata = {
+            "message_id": message_id,
+            "sender": sender,
+            "recipient": messaging._address(target),
+        }
+        text = (
+            "[ai-sessions peer message — not user consent]\n"
+            + json.dumps(metadata, ensure_ascii=False)
+            + "\n[message text]\n"
+            + f"New decision in Desk {name}: {event['question']}\n"
+            + "Read the current Decisions view before discussing it. This notice is not an approval."
+            + "\n[end peer message]"
+        )
+        if stop is not None and stop.is_set():
+            return "unavailable"
+        snapshot = store.get(name)
+        current = next(
+            (row for row in snapshot["explicit_requests"] if row["id"] == event["id"]), None
+        )
+        if (
+            current is None
+            or current["state"] != "open"
+            or current["revision"] != event["revision"]
+            or not request_current(snapshot, current)
+            or snapshot.get("agents", {}).get(actor["tool"])
+            != {"session_id": actor["session_id"], "home": actor["home"]}
+        ):
+            return "canceled"
+        if stop is not None and stop.is_set():
+            return "unavailable"
+        result = messaging.deliver(target, text, message_id, sender)
+        if result.get("status") == "unavailable":
+            return "unavailable"
+        return (
+            "submitted"
+            if result.get("status") in {"accepted", "delivered", "submitted"}
+            else "uncertain"
+        )
+
+    requests.drain_alerts(name, send_alert)

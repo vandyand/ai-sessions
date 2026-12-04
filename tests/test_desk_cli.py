@@ -10,6 +10,14 @@ from ai_sessions.model import Session
 
 
 class DeskCliTests(unittest.TestCase):
+    def test_help_lists_decision_and_wake_commands(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(SystemExit) as exit_info:
+                cli.main(["--help"])
+        self.assertEqual(exit_info.exception.code, 0)
+        self.assertIn("request", output.getvalue())
+        self.assertIn("wake", output.getvalue())
+
     def test_resolves_exact_native_source_without_catalog_sweep(self):
         item = Session("codex", "abc", "Operations", ".", 0, 0, "", True, "log.jsonl")
         with (
@@ -56,7 +64,7 @@ class DeskLaunchTests(unittest.TestCase):
             Path("C:/desk"),
         )
         self.assertIn("review.md", text)
-        self.assertIn("decisions.md", text)
+        self.assertIn("explicit-decisions.md", text)
         self.assertIn("codex:ops", text)
         self.assertIn("not user consent", text)
         self.assertIn("discuss", text)
@@ -191,6 +199,122 @@ class DeskPlainOutputTests(unittest.TestCase):
 
 
 class DeskRetryTests(unittest.TestCase):
+    def test_wake_worker_sees_observer_exit_as_stop(self):
+        import threading
+
+        entered = threading.Event()
+        saw_stop = threading.Event()
+        stop = threading.Event()
+
+        def check(*args, **kwargs):
+            entered.set()
+            while not kwargs["stop"].is_set():
+                stop.wait(0.01)
+            saw_stop.set()
+            return "unconfigured"
+
+        def leave(*args):
+            self.assertTrue(entered.wait(10))
+
+        with (
+            patch("ai_sessions.desk.notifications.drain"),
+            patch("ai_sessions.desk.wake.run_configured", side_effect=check),
+            patch("ai_sessions.desk.cli._watch", side_effect=leave),
+        ):
+            cli.watch(object(), "fiction", 60, stop)
+        self.assertTrue(saw_stop.is_set())
+
+    def test_wake_checks_continue_while_briefing_refresh_is_busy(self):
+        import threading
+
+        refresh_started = threading.Event()
+        release_refresh = threading.Event()
+        wake_checked = threading.Event()
+        stop = threading.Event()
+
+        def refresh(*args, **kwargs):
+            refresh_started.set()
+            release_refresh.wait(15)
+            return {"error": None}
+
+        def check(*args, **kwargs):
+            wake_checked.set()
+            return "unconfigured"
+
+        with (
+            patch("ai_sessions.desk.observer.refresh", side_effect=refresh),
+            patch("ai_sessions.desk.notifications.drain"),
+            patch("ai_sessions.desk.wake.run_configured", side_effect=check),
+        ):
+            watcher = threading.Thread(target=cli.watch, args=(object(), "fiction", 60, stop))
+            watcher.start()
+            try:
+                self.assertTrue(refresh_started.wait(10))
+                self.assertTrue(wake_checked.wait(10), "wake check stalled behind briefing refresh")
+            finally:
+                stop.set()
+                release_refresh.set()
+                watcher.join(10)
+            self.assertFalse(watcher.is_alive())
+
+    def test_outbox_failure_is_visible_while_observer_runs(self):
+        import threading
+
+        attempted = threading.Event()
+        stop = threading.Event()
+        activity = {}
+
+        def failed_drain(*args, **kwargs):
+            attempted.set()
+            raise RuntimeError("fixture")
+
+        def wait_for_attempt(*args):
+            self.assertTrue(attempted.wait(10))
+            for _ in range(100):
+                if activity.get("outbox") == "error":
+                    break
+                stop.wait(0.01)
+            self.assertEqual(activity.get("outbox"), "error")
+            stop.set()
+
+        with (
+            patch("ai_sessions.desk.notifications.drain", side_effect=failed_drain),
+            patch("ai_sessions.desk.wake.run_configured", return_value="unconfigured"),
+            patch("ai_sessions.desk.cli._watch", side_effect=wait_for_attempt),
+        ):
+            cli.watch(object(), "fiction", 60, stop, activity)
+
+    def test_delivery_continues_while_briefing_refresh_is_busy(self):
+        import threading
+
+        refresh_started = threading.Event()
+        release_refresh = threading.Event()
+        delivered = threading.Event()
+        stop = threading.Event()
+
+        def refresh(*args, **kwargs):
+            refresh_started.set()
+            release_refresh.wait(15)
+            return {"error": None}
+
+        with (
+            patch("ai_sessions.desk.observer.refresh", side_effect=refresh),
+            patch(
+                "ai_sessions.desk.notifications.drain", side_effect=lambda *a, **k: delivered.set()
+            ),
+            patch("ai_sessions.desk.wake.run_configured", return_value="unconfigured"),
+        ):
+            watcher = threading.Thread(target=cli.watch, args=(object(), "fiction", 60, stop))
+            watcher.start()
+            try:
+                self.assertTrue(refresh_started.wait(10))
+                self.assertTrue(delivered.wait(10), "outbox stalled behind briefing refresh")
+            finally:
+                stop.set()
+                release_refresh.set()
+                watcher.join(10)
+            self.assertFalse(watcher.is_alive())
+
     def test_failed_observations_back_off_instead_of_burning_usage_each_poll(self):
         waits = []
 

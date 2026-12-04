@@ -236,6 +236,7 @@ class MessagingHooks:
     hook_file: str = ""
     remote_arg: str = ""
     sender_environment: str = ""
+    unavailable_reason: Callable[[str], str | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)

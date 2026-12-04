@@ -273,6 +273,42 @@ def test_empty_pending_state_does_not_claim_nothing_needs_attention(changes, qua
     assert "No decisions need your attention" not in text
 
 
+def test_empty_explicit_inbox_explains_coordinator_setup():
+    data = snapshot(explicit_requests=[])
+    text = "\n".join(view.render(data, view.State(tab=3), 100, 25, now=NOW).lines)
+    assert "coordinator" in text.lower()
+    assert "ses desk request guide" in text
+    assert "No open decisions" in text
+
+
+def test_answer_notice_says_it_is_queued_not_delivered():
+    assert "queued" in view._response_notice("answer").lower()
+    assert "queued" in view._response_notice("clarify").lower()
+    assert "waiting" in view._response_notice("clarify").lower()
+    assert "delivery worker" in view._response_notice("answer", observer_running=False).lower()
+    assert "wait" in view._response_notice("answer", observer_running=False).lower()
+
+
+def test_response_notice_is_visible_after_scrolling():
+    state = view._with_notice(view.State(tab=3, scroll=50), "Saved. Observer unavailable.")
+    assert state.scroll == 0
+    assert "Observer unavailable" in "\n".join(view.render(snapshot(), state, 80, 15).lines)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("2026-07-03T15:00:00Z", "2026-07-03 11:00 AM EDT"),
+        ("2026-12-03T15:00:00Z", "2026-12-03 10:00 AM EST"),
+        ("After the next review", "After the next review"),
+    ],
+)
+def test_deadline_format_uses_eastern_time_without_guessing_free_text(value, expected):
+    from ai_sessions.desk.time_format import format_deadline
+
+    assert format_deadline(value) == expected
+
+
 def test_old_next_action_key_maps_to_decisions():
     text = "\n".join(view.render(snapshot(), view.State(tab=4), 100, 25, now=NOW).lines)
     assert "[3 Decisions]" in text
