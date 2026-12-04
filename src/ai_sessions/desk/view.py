@@ -9,13 +9,14 @@ import curses
 import re
 import time
 import unicodedata
+import uuid
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-from .time_format import eastern_time
+from .time_format import eastern_time, format_deadline
 
 
 class SnapshotStore(Protocol):
@@ -31,6 +32,8 @@ class State:
     help: bool = False
     expanded: frozenset[str] = frozenset()
     retained: dict | None = None
+    notice: str = ""
+    history: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,11 +94,46 @@ def wrap(value: object, width: int) -> list[str]:
     return result
 
 
+def _display_decisions(snapshot: dict | None) -> list[dict]:
+    if snapshot is None:
+        return []
+    if "explicit_requests" not in snapshot:
+        return snapshot.get("decisions", [])
+    from .requests import request_current
+
+    return [
+        {
+            "key": row["id"],
+            "question": row["request"]["question"],
+            "context": row["request"]["context"],
+            "recommendation": row["request"]["recommendation"],
+            "status": "pending"
+            if row["state"] == "open" and request_current(snapshot, row)
+            else "resolved",
+            "explicit": row,
+            "coordinator_changed": not request_current(snapshot, row),
+        }
+        for row in snapshot["explicit_requests"]
+    ]
+
+
 def _pending(snapshot: dict | None) -> list[dict]:
     return [
         item
-        for item in (snapshot or {}).get("decisions", [])
+        for item in _display_decisions(snapshot)
         if isinstance(item, dict) and item.get("status") == "pending"
+    ]
+
+
+def _visible_decisions(snapshot: dict | None, *, history: bool = False) -> list[dict]:
+    if history:
+        return _display_decisions(snapshot)
+    return [
+        item
+        for item in _display_decisions(snapshot)
+        if item.get("status") == "pending"
+        or item.get("explicit", {}).get("state") == "waiting_coordinator"
+        and not item.get("coordinator_changed")
     ]
 
 
@@ -126,11 +164,12 @@ def _detail(snapshot: dict | None, state: State, width: int) -> list[str]:
             "3 Decisions: ask, context, options and recommendation\n"
             "n / p: next / previous decision; opens Decisions from Overview or Review\n"
             "d: show / hide deeper background and source excerpts inline\n"
-            "Background ready: the supplied context is available. Background needed: facts are missing.\n"
-            "Preparing background: the saved request is waiting for richer context.\n"
-            "Background unavailable: the last background lookup failed. Retry with:\n"
-            "ses desk refresh HANDLE --retry-context\n"
-            "Replace HANDLE with this Desk's handle or saved name.\n"
+            "a: answer the displayed coordinator request\n"
+            "c: ask the coordinator a question without answering\n"
+            "v: switch between open requests and request history\n"
+            "Only explicit coordinator requests appear as decisions. "
+            "A clarification waits for the coordinator's reply.\n"
+            "Retry unavailable background with: ses desk refresh HANDLE --retry-context\n"
             "A resolved or removed decision stays visible until you browse away.\n"
             "Up / Down or PgUp / PgDn: scroll\n"
             "Home / End: top / bottom\n"
@@ -146,7 +185,7 @@ def _detail(snapshot: dict | None, state: State, width: int) -> list[str]:
             "Reconnecting: the saved briefing cannot be reloaded right now.\n\n"
             "Observer stopped: reopen a live view or Desk conversation to restart it. "
             "Use ses desk status HANDLE or ses desk stop HANDLE to manage observation.\n\n"
-            "Discuss questions and give answers in your Desk conversation."
+            "You can also discuss questions in your Desk conversation."
             + "\n\nWatched sessions\n"
             + (
                 "\n".join(
@@ -230,14 +269,14 @@ def _decision_teasers(snapshot, state):
 
 
 def _selected(snapshot, state):
-    rows = (snapshot or {}).get("decisions", [])
+    rows = _display_decisions(snapshot)
     item = next((row for row in rows if row.get("key") == state.selected_key), None)
     if item is not None:
         return item, _decision_details(snapshot, state.selected_key), False
     if state.retained and state.selected_key == state.retained["decision"].get("key"):
         return state.retained["decision"], state.retained.get("details"), True
-    pending = _pending(snapshot)
-    item = pending[0] if pending else None
+    visible = _visible_decisions(snapshot, history=state.history)
+    item = visible[0] if visible else None
     return item, _decision_details(snapshot, item.get("key")) if item else None, False
 
 
@@ -254,20 +293,33 @@ def _source_excerpt(entry):
 
 
 def _deadline_text(value):
-    text = _human_text(value)
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})", text):
-        try:
-            return eastern_time(_timestamp(text))
-        except (ValueError, TypeError, OverflowError, OSError):
-            pass
-    return text
+    return format_deadline(_human_text(value))
 
 
 def _decision_body(snapshot, state, width):
     pending = _pending(snapshot)
     selected, details, missing = _selected(snapshot, state)
     if selected is None:
-        if not snapshot.get("observed_at"):
+        stale = sum(
+            item.get("coordinator_changed", False)
+            and item.get("explicit", {}).get("state") in {"open", "waiting_coordinator"}
+            for item in _display_decisions(snapshot)
+        )
+        waiting = sum(
+            row.get("state") == "waiting_coordinator" and not item.get("coordinator_changed")
+            for item in _display_decisions(snapshot)
+            if (row := item.get("explicit"))
+        )
+        if stale:
+            qualification = (
+                f"{stale} request{'s' if stale != 1 else ''} from a previous coordinator "
+                f"{'need' if stale != 1 else 'needs'} review by the current coordinator."
+            )
+        elif waiting:
+            qualification = (
+                f"{waiting} clarification{'s' if waiting != 1 else ''} waiting for the coordinator."
+            )
+        elif not snapshot.get("observed_at"):
             qualification = "The first briefing is still being prepared."
         elif snapshot.get("error"):
             qualification = "The update failed; new decisions may be missing."
@@ -275,9 +327,88 @@ def _decision_body(snapshot, state, width):
             qualification = "Earlier conversation may contain other decisions."
         else:
             qualification = "Discuss anything else in your Desk conversation."
+        if "explicit_requests" in snapshot and not snapshot["explicit_requests"]:
+            qualification += (
+                " Your coordinator hasn't added requests yet. "
+                "Ask them to run ses desk request guide if needed."
+            )
         return wrap("No open decisions. " + qualification, width)
     key = selected.get("key")
     index = next((i + 1 for i, row in enumerate(pending) if row.get("key") == key), None)
+    if selected.get("explicit"):
+        row = selected["explicit"]
+        request = row["request"]
+        parts = [
+            "Coordinator changed; request needs review"
+            if selected.get("coordinator_changed")
+            else f"Decision {index}/{len(pending)}"
+            if index
+            else "Waiting for the coordinator"
+            if row["state"] == "waiting_coordinator"
+            else row["state"].replace("_", " ").title(),
+            "",
+            request["question"],
+        ]
+        if row.get("answer"):
+            parts.extend(["", "Your answer", _human_text(row["answer"])])
+        delivery = snapshot.get("response_delivery", {}).get(row["id"])
+        delivery_text = {
+            "queued": "Waiting to send",
+            "submitted": "Submitted; coordinator acknowledgment not confirmed",
+            "uncertain": "Delivery uncertain; check before resending",
+            "canceled": "Not sent; review the request",
+            "acknowledged": "Coordinator acknowledged",
+            "submitted_invalidated": "Submitted, but the coordinator changed; verify before acting",
+            "uncertain_invalidated": "Delivery uncertain and coordinator changed; verify before resending",
+            "acknowledged_invalidated": "Acknowledged, but the coordinator changed; verify before acting",
+        }.get(delivery)
+        if delivery_text:
+            parts.extend(["", "Your response", delivery_text])
+        for field, title in (
+            ("context", "Context"),
+            ("rationale", "Why this needs you"),
+            ("scope", "Scope"),
+            ("limit", "Limit"),
+            ("recommendation", "Recommendation"),
+            ("recommendation_reason", "Why"),
+            ("continues", "Work continuing"),
+            ("deadline", "Deadline"),
+            ("deferral_consequence", "If deferred"),
+        ):
+            if request.get(field):
+                value = (
+                    _deadline_text(request[field])
+                    if field == "deadline"
+                    else _human_text(request[field])
+                )
+                parts.extend(["", title, value])
+        if request.get("options"):
+            parts.extend(["", "Options"])
+            for index, option in enumerate(request["options"], start=1):
+                parts.append(
+                    str(index)
+                    + ". "
+                    + _human_text(option["label"])
+                    + ": "
+                    + _human_text(option["consequence"])
+                )
+        discussion = [
+            entry for entry in row.get("discussion", []) if entry.get("revision") == row["revision"]
+        ]
+        if discussion:
+            parts.extend(["", "Discussion"])
+            for entry in discussion[-2:]:
+                label = "You" if entry.get("by") == "human" else "Coordinator"
+                parts.append(label + ": " + _human_text(entry.get("text")))
+        if key in state.expanded:
+            parts.extend(
+                ["", "Evidence", *["- " + _human_text(item) for item in request["evidence"]]]
+            )
+        if row["state"] == "open" and not selected.get("coordinator_changed"):
+            parts.extend(["", "a Answer · c Ask for clarification"])
+        elif row["state"] == "waiting_coordinator" and not selected.get("coordinator_changed"):
+            parts.extend(["", "Waiting for the coordinator to reply."])
+        return wrap("\n".join(parts), width)
     if missing:
         position = "No longer listed · saved decision"
     elif selected.get("status") != "pending":
@@ -400,6 +531,8 @@ def _partial(snapshot: dict | None) -> bool:
 
 def _body(snapshot: dict | None, state: State, width: int) -> list[str]:
     details = _detail(snapshot, state, width)
+    if state.notice:
+        details = wrap(state.notice + "\n", width) + details
     if not snapshot:
         return details
     if snapshot.get("error") and not state.help:
@@ -417,7 +550,7 @@ def _body_height(height: int) -> int:
 def normalize(state: State, snapshot: dict | None, width: int, height: int) -> State:
     """Preserve the viewed decision, including a resolved/removed selection."""
     tab = min(3, max(1, state.tab))
-    keys = [item.get("key") for item in _pending(snapshot)]
+    keys = [item.get("key") for item in _visible_decisions(snapshot, history=state.history)]
     selected = state.selected_key
     if selected not in keys and not (
         tab == 3
@@ -425,7 +558,7 @@ def normalize(state: State, snapshot: dict | None, width: int, height: int) -> S
             selected is not None
             and state.retained
             and state.retained["decision"].get("key") == selected
-            or any(row.get("key") == selected for row in (snapshot or {}).get("decisions", []))
+            or any(row.get("key") == selected for row in _display_decisions(snapshot))
         )
     ):
         selected = keys[0] if keys else None
@@ -449,6 +582,13 @@ def handle_key(
         return normalize(
             replace(state, tab=min(3, int(key)), help=False, scroll=0), snapshot, width, height
         )
+    if key in ("v", "V") and state.tab == 3 and not state.help:
+        return normalize(
+            replace(state, history=not state.history, selected_key=None, retained=None, scroll=0),
+            snapshot,
+            width,
+            height,
+        )
     if key in (curses.KEY_RIGHT, "\t", curses.KEY_LEFT, curses.KEY_BTAB):
         step = 1 if key in (curses.KEY_RIGHT, "\t") else -1
         return normalize(
@@ -458,7 +598,7 @@ def handle_key(
             height,
         )
     if key in ("n", "p") and state.tab in (1, 2) and not state.help:
-        questions = _pending(snapshot)
+        questions = _visible_decisions(snapshot, history=state.history)
         if questions:
             item = questions[0] if key == "n" else questions[-1]
             return normalize(
@@ -468,7 +608,7 @@ def handle_key(
                 height,
             )
     if key in ("n", "p") and state.tab == 3 and not state.help:
-        keys = [item.get("key") for item in _pending(snapshot)]
+        keys = [item.get("key") for item in _visible_decisions(snapshot, history=state.history)]
         if keys:
             if state.selected_key in keys:
                 index = (keys.index(state.selected_key) + (1 if key == "n" else -1)) % len(keys)
@@ -630,15 +770,31 @@ def render(
     )
     controls = "? Help · q Exit"
     extra = []
+    actionable = False
     if not state.help and state.tab == 3 and state.selected_key:
+        selected, _, _ = _selected(snapshot, state)
+        if (
+            selected
+            and selected.get("explicit", {}).get("state") == "open"
+            and not selected.get("coordinator_changed")
+        ):
+            actionable = True
+            extra.extend(["a Answer", "c Clarify"])
         extra.append("d Sources" if state.selected_key not in state.expanded else "d Hide")
+    if not state.help and state.tab == 3 and (snapshot or {}).get("explicit_requests"):
+        extra.append("v Open" if state.history else "v History")
     available = width - (len(position) + 2 if position else 0)
+    if actionable and cell_width(controls + " · a Answer · c Clarify") > available:
+        controls = "a Answer · c Ask" if available >= cell_width("a Answer · c Ask") else "a/c · ?"
+        extra = ["? Help", "q Exit"] + [
+            hint for hint in extra if hint not in {"a Answer", "c Clarify"}
+        ]
     if position:
         extra.append("↑↓ Scroll")
-    if not state.help and _pending(snapshot):
+    if not state.help and _visible_decisions(snapshot, history=state.history):
         if state.tab in (1, 2):
             extra.append("n Decisions")
-        elif len(_pending(snapshot)) > 1:
+        elif len(_visible_decisions(snapshot, history=state.history)) > 1:
             extra.append("n/p Decisions")
     if not state.help:
         extra.append("←→ Views")
@@ -684,6 +840,75 @@ def read_snapshot(
         return dict(snapshot, _freshness=_source_freshness(snapshot)), None
     except Exception:
         return previous, "Desk unavailable"
+
+
+def _response_notice(action, *, observer_running=True):
+    if not observer_running:
+        return "Saved. Delivery worker unavailable; delivery may wait."
+    if action == "clarify":
+        return "Saved and queued for the coordinator. Waiting for a reply."
+    return "Answer saved and queued for the coordinator."
+
+
+def _with_notice(state, message):
+    return replace(state, notice=message, scroll=0)
+
+
+def submit_request_response(store, name, row, action, text):
+    from .requests import RequestStore
+
+    requests = RequestStore(store)
+    operation = str(uuid.uuid4())
+    method = (
+        requests.clarify if action == "clarify" else requests.answer if action == "answer" else None
+    )
+    if method is None:
+        raise ValueError("unknown response action")
+    if action == "answer":
+        kind = row["request"]["kind"]
+        if kind == "approval":
+            text = text.strip().lower()
+        elif kind == "choice":
+            candidate = text.strip()
+            options = row["request"]["options"]
+            if candidate.isascii() and candidate.isdigit() and 1 <= int(candidate) <= len(options):
+                text = options[int(candidate) - 1]["label"]
+    return method(name, row["id"], row["revision"], text, operation, expected_turn=row["turn"])
+
+
+def _prompt_response(screen, prompt):
+    entered = ""
+    screen.timeout(-1)
+    try:
+        try:
+            curses.curs_set(1)
+        except curses.error:
+            pass
+        while True:
+            height, width = screen.getmaxyx()
+            screen.erase()
+            screen.addstr(0, 0, _clip(prompt, max(1, width - 1)))
+            if height > 1:
+                available = max(1, width - 1)
+                screen.addstr(1, 0, _clip(entered[-available:], available))
+            if height > 2:
+                screen.addstr(2, 0, _clip("Enter: save · Esc: cancel", max(1, width - 1)))
+            screen.refresh()
+            key = screen.get_wch()
+            if key == "\x1b":
+                return None
+            if key in ("\n", "\r", curses.KEY_ENTER):
+                return entered if entered.strip() else None
+            if key in ("\b", "\x7f", curses.KEY_BACKSPACE):
+                entered = entered[:-1]
+            elif isinstance(key, str) and key.isprintable() and len(entered) < 8000:
+                entered += key
+    finally:
+        screen.timeout(100)
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
 
 
 def run(store: SnapshotStore, name: str, *, activity: dict | None = None) -> None:
@@ -755,7 +980,49 @@ def run(store: SnapshotStore, name: str, *, activity: dict | None = None) -> Non
                 key = screen.get_wch()
             except curses.error:
                 continue
-            state = handle_key(state, key, snapshot, width, height)
+            if key in ("a", "c") and state.tab == 3 and not state.help:
+                selected, _, _ = _selected(snapshot, state)
+                row = selected.get("explicit") if selected else None
+                if row and row["state"] == "open" and not selected.get("coordinator_changed"):
+                    kind = row["request"]["kind"]
+                    prompt = (
+                        "Ask the coordinator:"
+                        if key == "c"
+                        else "Answer: approve, decline or defer"
+                        if kind == "approval"
+                        else "Answer: enter the option number"
+                        if kind == "choice"
+                        else "Your guidance:"
+                    )
+                    text = _prompt_response(screen, prompt)
+                    previous = previous_input = None
+                    if text is not None:
+                        try:
+                            submit_request_response(
+                                store, name, row, "clarify" if key == "c" else "answer", text
+                            )
+                            from .runtime import outbox_available
+
+                            observer_running = outbox_available(store, name)
+                            state = _with_notice(
+                                state,
+                                _response_notice(
+                                    "clarify" if key == "c" else "answer",
+                                    observer_running=observer_running,
+                                ),
+                            )
+                            try:
+                                store.export(name)
+                            except OSError:
+                                state = _with_notice(
+                                    state, "Saved, but briefing files could not be updated."
+                                )
+                        except (OSError, ValueError, RuntimeError, KeyError) as error:
+                            state = _with_notice(state, f"Not saved: {error}")
+                        snapshot, read_error = read_snapshot(store, name, snapshot)
+                        next_poll = 0.0
+                    continue
+            state = handle_key(replace(state, notice=""), key, snapshot, width, height)
 
     try:
         curses.wrapper(loop)

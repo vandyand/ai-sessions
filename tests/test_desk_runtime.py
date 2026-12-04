@@ -84,12 +84,72 @@ def test_existing_worker_attaches_without_spawning(tmp_path):
     store.create("desk", [{"tool": "codex", "session_id": "ops", "storage": "log"}], str(tmp_path))
     with (
         patch.object(
-            runtime, "status", return_value={"state": "running", "pid": 123, "version": __version__}
+            runtime,
+            "status",
+            return_value={"state": "running", "pid": 123, "version": __version__, "protocol": 2},
         ),
         patch.object(runtime.subprocess, "Popen") as spawn,
     ):
         assert runtime.ensure_observer(store, "desk")["pid"] == 123
         spawn.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (
+            {
+                "state": "running",
+                "version": __version__,
+                "protocol": 2,
+                "outbox": "ok",
+                "outbox_checked_at": 1000,
+            },
+            True,
+        ),
+        ({"state": "running", "version": __version__, "protocol": 2, "outbox": "error"}, False),
+        ({"state": "running", "version": __version__, "protocol": 2}, False),
+        ({"state": "running", "version": __version__}, False),
+        ({"state": "running", "version": "old", "protocol": 2}, False),
+        ({"state": "stopped", "version": __version__, "protocol": 2}, False),
+    ],
+)
+def test_outbox_availability_requires_current_observer(tmp_path, row, expected):
+    with (
+        patch.object(runtime, "status", return_value=row),
+        patch.object(runtime.time, "time", return_value=1000),
+    ):
+        assert runtime.outbox_available(Store(tmp_path), "desk") is expected
+
+
+def test_outbox_availability_rejects_stale_success(tmp_path):
+    row = {
+        "state": "running",
+        "version": __version__,
+        "protocol": 2,
+        "outbox": "ok",
+        "outbox_checked_at": 900,
+    }
+    with (
+        patch.object(runtime, "status", return_value=row),
+        patch.object(runtime.time, "time", return_value=1000),
+    ):
+        assert not runtime.outbox_available(Store(tmp_path), "desk")
+
+
+def test_same_version_legacy_worker_is_replaced(tmp_path):
+    store = Store(tmp_path)
+    store.create("desk", [{"tool": "codex", "session_id": "ops", "storage": "log"}], str(tmp_path))
+    old = {"state": "running", "pid": 123, "version": __version__, "generation": "old"}
+    new = {"state": "running", "pid": 456, "version": __version__, "protocol": 2}
+    with (
+        patch.object(runtime, "status", side_effect=[old, new]),
+        patch.object(runtime, "_stop_current", return_value={"state": "stopped"}) as stop,
+        patch.object(runtime.subprocess, "Popen") as spawn,
+    ):
+        assert runtime.ensure_observer(store, "desk")["pid"] == 456
+        stop.assert_called_once_with(store, "desk", old)
+        spawn.assert_called_once()
 
 
 def test_unwatched_view_never_creates_record_or_starts_worker(tmp_path):
@@ -150,6 +210,7 @@ def test_competing_process_starts_share_one_worker(tmp_path):
     import json
     import subprocess
     import sys
+    import time
 
     import psutil
 
@@ -184,9 +245,14 @@ def test_competing_process_starts_share_one_worker(tmp_path):
             rows.append(json.loads(output))
         assert rows[0]["pid"] == rows[1]["pid"]
         assert rows[0]["generation"] == rows[1]["generation"]
+        assert all(row["protocol"] == runtime.OBSERVER_PROTOCOL for row in rows)
         worker = psutil.Process(rows[0]["pid"])
         assert store.get("desk")["observation"].get("synthesized_at") is None
         assert runtime.status(store, "desk")["state"] == "running"
+        deadline = time.monotonic() + 10
+        while not runtime.outbox_available(store, "desk") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert runtime.outbox_available(store, "desk")
     finally:
         for child in children:
             if child.poll() is None:

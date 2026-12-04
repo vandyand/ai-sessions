@@ -191,6 +191,14 @@ def test_rename_delete_and_launcher(tmp_path, monkeypatch):
     assert grok.new_session_args(session_id="abc") == ["-s", "abc"]
 
 
+def test_grown_transcript_uses_the_frontier_changed_status(tmp_path):
+    path = tmp_path / "updates.jsonl"
+    path.write_text('{"ok":true}\n', encoding="utf-8")
+    ref = grok.NativeRef("8554a9c4-bccc-4b26-9a38-8db40663a800", str(path))
+    assert grok.change_status(ref, 0) == "changed"
+    assert grok.change_status(ref, path.stat().st_size) == "unchanged"
+
+
 def test_generation_changes_with_the_process():
     first = grok._generation("sid", 10, 1.5)
     assert first != "1"
@@ -198,9 +206,10 @@ def test_generation_changes_with_the_process():
     assert first == grok._generation("sid", 10, 1.5)
 
 
-def test_message_send_does_not_invoke_grok_when_the_pipe_is_absent(monkeypatch):
-    monkeypatch.setattr(grok, "live_pid", lambda session_id: 69144)
-    monkeypatch.setattr(grok, "_pipe_open", lambda session_id: False)
+def test_message_send_does_not_invoke_grok_when_the_pinned_owner_is_absent(monkeypatch):
+    from ai_sessions.grok_sidecar import interface
+
+    monkeypatch.setattr(interface, "session_pid", lambda session_id: None)
     called = {}
 
     def fail(*args, **kwargs):
@@ -216,5 +225,58 @@ def test_message_send_does_not_invoke_grok_when_the_pipe_is_absent(monkeypatch):
     )
     assert called == {}
     assert result["status"] == "unavailable"
-    assert "not listening" in result["reason"]
+    assert "not a live pinned" in result["reason"]
     assert "message-file" not in result["reason"]
+
+
+def test_message_send_preserves_sidecar_sender_handle(monkeypatch):
+    from ai_sessions.grok_sidecar import interface
+
+    calls = []
+    monkeypatch.setattr(
+        interface,
+        "deliver_peer",
+        lambda session_id, text: calls.append((session_id, text)) or {"status": "accepted"},
+    )
+    result = grok.message_send(
+        {"session_id": "fixture"}, "ping", "mid", {"tool": "claude", "handle": "own-ses-1"}
+    )
+    assert calls == [("fixture", "from own-ses-1: ping")]
+    assert result["status"] == "submitted"
+    assert result["transport"] == "grok-prompt-queue"
+
+
+def test_grok_sidecar_ambiguous_submission_is_not_retried(monkeypatch):
+    from ai_sessions.grok_sidecar import interface
+
+    monkeypatch.setattr(interface, "pinned_process", lambda pid: True)
+    calls = []
+
+    def uncertain(pid, text):
+        calls.append((pid, text))
+        raise TimeoutError()
+
+    result = interface.deliver_peer("fixture", "ping", pid=123, enqueue=uncertain)
+    assert result["status"] == "uncertain"
+    assert len(calls) == 1
+
+
+def test_grok_sidecar_does_not_claim_to_enqueue_when_hook_unavailable(monkeypatch):
+    from ai_sessions.grok_sidecar import hook
+
+    monkeypatch.setattr(hook, "pinned_process", lambda pid: True)
+    assert hook.enqueue_via_prompt_queue(123, "ping") == "unavailable"
+
+
+def test_unavailable_grok_receiver_fails_before_catalog_discovery(monkeypatch):
+    from ai_sessions.grok_sidecar import interface
+    from ai_sessions.messaging import cli
+
+    monkeypatch.setattr(interface, "session_pid", lambda session_id: None)
+    monkeypatch.setattr(cli, "reachable", lambda **kwargs: [])
+    monkeypatch.setattr(cli, "_slug_store", lambda: None)
+    monkeypatch.setattr(
+        cli, "_fresh_receiver", lambda *args: pytest.fail("must not scan the catalog")
+    )
+    with pytest.raises(ValueError, match="not a live pinned"):
+        cli.send_message("grok:fixture", "ping", None)

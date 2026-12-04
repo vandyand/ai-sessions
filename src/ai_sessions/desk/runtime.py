@@ -18,6 +18,9 @@ import psutil
 from .. import __version__
 from ..fastjson import write_atomic as write
 
+OBSERVER_PROTOCOL = 2
+OUTBOX_HEALTH_MAX_AGE = 30
+
 
 @contextmanager
 def claim(path):
@@ -128,6 +131,22 @@ def status(store, name):
         return stopped
 
 
+def outbox_available(store, name):
+    try:
+        row = status(store, name)
+        checked_at = row.get("outbox_checked_at")
+        return (
+            row.get("state") == "running"
+            and row.get("version") == __version__
+            and row.get("protocol") == OBSERVER_PROTOCOL
+            and row.get("outbox") == "ok"
+            and type(checked_at) in {int, float}
+            and 0 <= time.time() - checked_at <= OUTBOX_HEALTH_MAX_AGE
+        )
+    except Exception:
+        return False
+
+
 def clean_environment():
     env = dict(os.environ)
     for key in (
@@ -154,7 +173,10 @@ def ensure_observer(store, name, interval=60.0):
     with serialized(location / "startup.lock"):
         current = status(store, name)
         if current["state"] != "stopped":
-            if current.get("version") == __version__:
+            if (
+                current.get("version") == __version__
+                and current.get("protocol") == OBSERVER_PROTOCOL
+            ):
                 return current
             # Cooperative, generation-scoped shutdown loads updated observer
             # code without restarting any native agent or shared daemon.
@@ -259,6 +281,8 @@ def serve(store, name, generation, interval):
             busy=True,
             interval=interval,
             version=__version__,
+            protocol=OBSERVER_PROTOCOL,
+            outbox="starting",
         )
 
         class Stop:

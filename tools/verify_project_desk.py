@@ -160,6 +160,44 @@ def child(result):
                 ],
             ),
         }
+        record["explicit_requests"] = [
+            {
+                "id": "delivery",
+                "state": "open",
+                "revision": 1,
+                "turn": 0,
+                "actor": {"tool": "claude", "session_id": "fiction"},
+                "request": {
+                    "question": "When should we schedule delivery?",
+                    "context": "The nursery can deliver Friday or Monday.",
+                    "rationale": "The nursery needs a booking.",
+                    "recommendation": "Friday delivery",
+                    "recommendation_reason": "The covered bay is available.",
+                    "continues": "Garden preparation continues.",
+                    "evidence": ["Garden delivery planning"],
+                    "options": [
+                        {"label": "Friday", "consequence": "Plant before the weekend."},
+                        {"label": "Monday", "consequence": "Plant next week."},
+                    ],
+                },
+            },
+            {
+                "id": "deposit",
+                "state": "open",
+                "revision": 1,
+                "turn": 0,
+                "actor": {"tool": "claude", "session_id": "fiction"},
+                "request": {
+                    "question": "What does the deposit cover?",
+                    "context": "The nursery invoice does not define the terms.",
+                    "rationale": "The user must choose whether to proceed.",
+                    "recommendation": "Ask the nursery.",
+                    "recommendation_reason": "The refund terms are unknown.",
+                    "continues": "Garden preparation continues.",
+                    "evidence": ["Nursery invoice"],
+                },
+            },
+        ]
 
         class FixtureStore:
             def get(self, name):
@@ -363,7 +401,7 @@ def main():
         assert any(
             "Garden delivery planning" in "\n".join(frame["lines"]) for frame in data["captures"]
         )
-        assert any("Background needed" in "\n".join(frame["lines"]) for frame in data["captures"])
+        assert any("Why this needs you" in "\n".join(frame["lines"]) for frame in data["captures"])
         import curses
 
         seen = {value for value, kind in data["keys"] if kind == "int"}
@@ -387,6 +425,12 @@ def main():
         assert {frame["width"] for frame in data["captures"]} == {40, 60, 100}
         assert any("Briefing help" in "\n".join(frame["lines"]) for frame in data["captures"])
         assert all("? Help" in frame["lines"][-1] for frame in data["captures"])
+        assert any(
+            frame["width"] == 40
+            and "a Answer" in frame["lines"][-1]
+            and "c Ask" in frame["lines"][-1]
+            for frame in data["captures"]
+        )
         print("Native Windows console: 40/60/100 columns, view keys, help, scroll and exit passed.")
 
 

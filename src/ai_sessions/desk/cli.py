@@ -59,6 +59,62 @@ def positive_seconds(value):
 
 
 def watch(store, name: str, interval: float, stop: threading.Event, activity=None) -> None:
+    finished = threading.Event()
+    workers = []
+
+    class Stopping:
+        def is_set(self):
+            return finished.is_set() or stop.is_set()
+
+    stopping = Stopping()
+    if store is not None:
+
+        def deliver():
+            from .notifications import drain
+
+            while not stopping.is_set():
+                try:
+                    drain(store, name, stop=stopping)
+                    health = "ok"
+                except Exception:
+                    health = "error"
+                if activity is not None:
+                    try:
+                        if activity.get("outbox") != health:
+                            activity["outbox"] = health
+                        activity["outbox_checked_at"] = time.time()
+                    except OSError:
+                        pass
+                finished.wait(5)
+
+        def check_wake():
+            from .wake import WakeStore, run_configured
+
+            while not stopping.is_set():
+                try:
+                    outcome = run_configured(store, name, now=time.time, stop=stopping)
+                    if outcome != "unconfigured":
+                        WakeStore(store).record_poll(name, outcome)
+                except Exception:
+                    try:
+                        WakeStore(store).record_poll(name, "unavailable")
+                    except (OSError, RuntimeError, ValueError):
+                        pass
+                finished.wait(max(1, min(interval, 60)))
+
+        for target, worker_name in ((deliver, "desk-outbox"), (check_wake, "desk-wake")):
+            worker = threading.Thread(target=target, name=worker_name, daemon=True)
+            workers.append(worker)
+            worker.start()
+    try:
+        _watch(store, name, interval, stop, activity)
+    finally:
+        finished.set()
+        for worker in workers:
+            worker.join(timeout=1)
+
+
+def _watch(store, name: str, interval: float, stop: threading.Event, activity=None) -> None:
     from .observer import refresh
 
     failures = 0
@@ -292,6 +348,14 @@ def open_target(argv) -> int:
 
 def main(argv=None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "request":
+        from .requests_cli import main as request_main
+
+        return request_main(raw[1:])
+    if raw and raw[0] == "wake":
+        from .wake_cli import main as wake_main
+
+        return wake_main(raw[1:])
     actions = {
         "create",
         "show",
@@ -318,8 +382,17 @@ def main(argv=None) -> int:
     create.add_argument("name")
     create.add_argument("--supervisor", required=True)
     create.add_argument("--source", action="append", default=[])
+    descriptions = {
+        "show": "Show the saved briefing",
+        "refresh": "Update the briefing now",
+        "watch": "Run background updates",
+        "view": "Open the live briefing",
+        "open": "Open the project conversation",
+        "status": "Check background updates",
+        "stop": "Stop background updates",
+    }
     for action in ("show", "refresh", "watch", "view", "open", "status", "stop"):
-        sub = commands.add_parser(action)
+        sub = commands.add_parser(action, help=descriptions[action])
         sub.add_argument("name", help="Session handle, native ID, slug, or saved desk name")
         if action == "show":
             sub.add_argument("--json", action="store_true")
@@ -341,9 +414,11 @@ def main(argv=None) -> int:
         if action == "open":
             sub.add_argument("--tool", choices=TOOLS, default=DEFAULT_TOOL)
             sub.add_argument("--dry-run", action="store_true")
-    listing = commands.add_parser("list")
+    listing = commands.add_parser("list", help="List saved desks")
     listing.add_argument("--json", action="store_true")
-    check = commands.add_parser("check")
+    check = commands.add_parser("check", help="Check a watched source")
+    commands.add_parser("request", help="Manage coordinator decisions")
+    commands.add_parser("wake", help="Manage the optional coordinator wake pilot")
     check.add_argument("name", help="Grok session id or updates.jsonl path")
     args = parser.parse_args(argv)
     try:
@@ -358,6 +433,10 @@ def main(argv=None) -> int:
                     print(f"ses desk: unknown grok session {args.name}", file=sys.stderr)
                     return 2
                 path = Path(ref.storage)
+            from .grok_projection import sync as grok_sync
+
+            if path.name == "updates.jsonl":
+                grok_sync(path)
             code, text = grok_check(path)
             print(text)
             return code
@@ -395,13 +474,13 @@ def main(argv=None) -> int:
                     sanitize(row.get("review"))
                     or "No briefing yet. Run ses desk view to start live updates."
                 )
-                pending = [d for d in row.get("decisions", []) if d["status"] == "pending"]
+                pending = [d for d in row.get("explicit_requests", []) if d["state"] == "open"]
                 for decision in pending:
                     print(
                         "\n"
-                        + sanitize(decision["question"])
+                        + sanitize(decision["request"]["question"])
                         + "\n"
-                        + sanitize(decision.get("context", ""))
+                        + sanitize(decision["request"].get("context", ""))
                     )
                 if row.get("error"):
                     print("\nUpdate unavailable: " + row["error"])

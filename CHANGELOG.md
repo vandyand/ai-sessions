@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.22.8 — 2026-12-03
+
+- Add coordinator-authored Desk decisions, clarification, and durable response handoffs.
+- Add an opt-in bounded Cuebook coordinator-wake pilot with safe delivery recovery.
+- Preserve locally installed Grok integration when upgrading the sessions package.
+
 ## 3.22.7 — 2026-12-01
 
 - Reuse existing discovery and checkpoint caches in Windows app-container shells to speed up session listings.

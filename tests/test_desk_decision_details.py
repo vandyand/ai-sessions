@@ -421,14 +421,15 @@ def test_enrichment_never_creates_notification_or_resolves_historical_request(de
         assert db.execute("SELECT COUNT(*) FROM desk_notification_events").fetchone()[0] == before
 
 
-def test_markdown_export_has_same_revision_and_sanitized_details(desk):
+def test_markdown_export_omits_inferred_decisions(desk):
     output = details()
     output["summary"] = "Run test?\n# injected heading"
     result = enrich(desk, runner=lambda p: json.dumps(output))
     paths = desk.export("demo")
     projected = paths["decisions"].read_text(encoding="utf-8")
     assert f"revision: {result['revision']}" in projected
-    assert "Trading request" in projected
+    assert "Trading request" not in projected
+    assert "No open coordinator requests" in projected
     assert "\n# injected heading" not in projected
 
 

@@ -65,42 +65,41 @@ Overview and Review include a short **Your decisions** section with the pending
 count and at most two summaries from the same canonical decision records. `n` / `p`
 opens Decisions. These teasers do not generate separate versions of the questions.
 
-A decision shows **Background ready** or **Background needed**, followed by a precise description
-of the ask or proposal. Its normal view includes project background/definitions,
-why the question matters now, explicit options with benefits/risks/consequences,
-and a recommendation with its reason. Missing definitions or numbers are listed
-as specific missing information. The briefing does not invent yes/no choices or
-recommend an option without support. Deferral consequences and deadlines appear
-when supplied. Action requests and requests for information do not need choices.
+Only explicit coordinator-authored requests appear in Decisions. Observer-inferred
+questions remain background, not actionable requests. Each card shows the ask,
+context, rationale, options and recommendation where supplied, and work that can
+continue. Press `d` to show evidence, `a` to answer, `c` to ask for clarification,
+or `v` to switch between current requests and history. Clarification remains
+unresolved until the coordinator replies; a changed request has a new revision.
+Answers and clarifications are queued for the designated coordinator. A submitted
+notification is not proof the coordinator has read or acted on it.
+If the designated coordinator changes, its predecessor's open requests remain
+available in history but cannot be answered until the current coordinator reviews
+and revises them, even if the original coordinator returns. Stale queued alerts and
+answer notifications are canceled; check `ses desk request delivery HANDLE` and ask
+the coordinator to review the request before answering again.
+The observer delivers the queue; if it is stopped, responses remain saved until it
+is started again. `ses desk request delivery HANDLE` shows the current delivery state.
+Delivery is checked independently of briefing refreshes, so a slow summarizer does
+not hold up a saved response. Confirmed unavailable recipients remain queued;
+uncertain submissions require review rather than an automatic retry.
+The `explicit-decisions.md` projection includes the affected task, options and consequences,
+recommendation, deadline, deferral impact, evidence and clarification history when
+provided, so the Desk conversation can discuss the same information as the pane.
 
-Use `d Sources` for human-titled source excerpts. Earlier context is labeled;
-explicit source timestamps appear in Eastern Time. Internal decision keys, native
-IDs, paths, byte ranges and digests are not source labels. Essential context and
-tradeoffs remain in the normal card. For older saved requests, meaningful context
-and earlier suggestions stay visible while the background/options prepare; the
-card says Preparing background rather than claiming it is ready.
+Existing coordinators are not automatically taught this workflow. Ask the coordinator
+to run `ses desk request guide` and publish any decisions it needs from you. Until it
+does, an empty Decisions view does not establish that no human input is needed.
 
-Richer details prepare in the background, up to two pending decisions per observer
-pass. With four older requests and the default 60-second interval, filling all
-four can take roughly two minutes plus model time. Existing questions and saved
-context remain readable during preparation; a missing detail card stays marked
-Preparing background. Continue discussing the project while the remaining cards prepare.
-
-If the latest background lookup fails, a request without details says
-**Background unavailable**, retains its saved question/context, and offers a
-retry step. It does not stay labeled Preparing background forever. If valid
-details already exist, they remain readable with a small update-unavailable note.
-Help includes the explicit retry command:
-
-```powershell
-ses desk refresh HANDLE --retry-context
-```
-
-Refresh preserves the viewed decision, disclosure fold and scroll when content
-is unchanged. If the selected item resolves, becomes superseded, or disappears,
-it remains visible with that status until you browse to another pending decision
-or leave the view. A new request never silently replaces the one being read.
-Answers belong in the Desk conversation; this pane has no send/approval buttons.
+The designated coordinator opens a request with `ses desk request open DESK ID
+--file request.json`. The JSON describes one approval, choice, or guidance request,
+with its affected task, question, context, rationale, evidence, recommendation if
+supported, and work that can continue. Approval requests also state scope and limit;
+choice requests include options and their consequences. The full field examples and
+revision, clarification-reply and close commands are in [the request guide](DESK_REQUESTS_DRAFT.md).
+Only the configured coordinator identity can create or revise a request. Identity is
+local attribution, not cryptographic proof; a record or notification never overrides
+the session's permissions or substitutes for the user's approval.
 
 The top-right indicator separates summary age from source freshness:
 `Up to date · 2h` means the summary last changed two hours ago and the current
@@ -145,7 +144,11 @@ homes and login remain unchanged. Diagnostics are bounded lifecycle messages in
 `stop.json`. They contain no prompts, transcripts, model output, or credentials.
 The exact directory is included by `ses desk status`.
 
-Ask follow-up questions and type answers in the project conversation. This version does not share selection or drafts between the two panes. To avoid ambiguity, refer to a question by its words. The project agent reads current files before discussing current status; ordinary review refreshes stay silent. A newly added human request queues one compact informational notice for each explicitly bound Desk conversation. Edits, resolutions and reopened existing keys do not notify. Offline notices wait until the Desk is reachable; resolved questions are skipped and uncertain submissions are not retried.
+You can also discuss questions in the project conversation. The two panes do not share
+selection or drafts, so identify the question when discussing it there. A new or
+revised explicit request queues one compact notice for each bound Desk conversation.
+Offline notices wait; obsolete queued notices are skipped and uncertain submissions
+are not automatically retried. Ordinary review refreshes stay silent.
 
 ```powershell
 sessions desk list
@@ -182,15 +185,18 @@ The default summarizer is `claude -p --model haiku` using the CLI's existing aut
 
 The observer reads bounded windows of plain Claude/Codex JSONL: at most 256 KiB per source, then at most 12,000 characters of user/assistant text, plus previous synthesis. It records cursors and source coverage. Tool output is excluded; compressed/non-JSONL storage is unsupported. Initial/omitted history is marked partial. Thus the review is a useful running synthesis, not a full overnight audit or independent evidence of completion. A large initial replay/backfill is a later improvement.
 
-Pending requests are preserved if omitted from model output. Explicit current cited evidence can resolve or supersede them even when coverage is partial; missing questions alone never imply resolution. These are model-attributed judgments, not operational approvals. The current snapshot keeps every pending request plus the most recent 20 resolved/superseded records. Older terminal records leave the current view; this prototype is not an immutable decision audit. The underlying native conversations remain untouched.
+Observer-inferred questions are preserved if omitted from model output and remain
+background only. Explicit coordinator requests are stored independently; observer
+refreshes do not resolve them. Their revisioned history is retained in the Desk
+database. The underlying native conversations remain untouched.
 
 Pending state is limited to 80 requests and 24,000 serialized characters so it stays within the next synthesis budget. An oversized model result is refused before publication, preserving the last usable briefing and source cursor. The failure is visible; it never silently drops an unresolved request.
 
-Errors preserve the last good synthesis and display its age/error. Observation time and synthesis time are separate. Source material is untrusted data, and a generated recommendation is never user consent. The model cannot send messages. The host sends only the new-request notices described above, to bound human-facing Desk conversations.
+Errors preserve the last good synthesis and display its age/error. Observation time and synthesis time are separate. Source material is untrusted data, and a generated recommendation is never user consent. The observer model cannot send messages. The host sends explicit-request notices to bound Desk conversations and queued human responses to the designated coordinator.
 
 ## Storage
 
-Nonsecret local state lives under `AI_SESSIONS_DESK_DIR`, defaulting to the ai-sessions config directory's `desk` folder. `desk.sqlite3` is authoritative. Each named subfolder contains atomic Markdown projections `review.md` and `decisions.md`, and launcher instructions `project-agent.md`. Both projections carry the same revision; if a crash leaves mismatched revisions, use `show --json` and regenerate. Do not hand-edit the Markdown as a way to change state.
+Nonsecret local state lives under `AI_SESSIONS_DESK_DIR`, defaulting to the ai-sessions config directory's `desk` folder. `desk.sqlite3` is authoritative. Each named subfolder contains atomic Markdown projections `review.md` and `explicit-decisions.md`, and launcher instructions `project-agent.md`. Older observers may still write the legacy `decisions.md`; it is not the actionable inbox. Restart an existing Desk conversation to pick up the updated instructions. Both current projections carry the same revision; if a crash or an older observer leaves mismatched revisions, use `show --json` and regenerate. Do not hand-edit the Markdown as a way to change state.
 
 Desk records pin exact source transcripts and native session IDs. Reopening with `ses desk HANDLE` reuses the desk through explicit handle membership and updates its primary source to the current bridged copy, preserving the human conversations and other selected sources. A fork is a separate conversation and does not reuse the old desk automatically. The observer can read offline transcripts; it does not wake those sessions. See [session handles](SESSION_HANDLES.md) for the shorthand and harness overrides.
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from ..harnesses.desk_support import TOOLS
 from ..paths import APP_CONFIG_DIR, env_path
-from .time_format import eastern_time
+from .time_format import eastern_time, format_deadline
 
 MAX_PENDING_COUNT = 80
 MAX_PENDING_CHARS = 24000
@@ -180,8 +180,42 @@ class Store:
         if row is None:
             raise KeyError(name)
         snapshot = json.loads(row[0])
+        snapshot.setdefault("coordinator_epoch", 0)
         snapshot["decision_details"] = {}
         snapshot["decision_enrichment"] = {}
+        snapshot["explicit_requests"] = []
+        snapshot["response_delivery"] = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='desk_requests'").fetchone():
+            snapshot["explicit_requests"] = [
+                json.loads(data)
+                for (data,) in db.execute(
+                    "SELECT data FROM desk_requests WHERE desk=? ORDER BY rowid", (name,)
+                )
+            ]
+        if (
+            snapshot["explicit_requests"]
+            and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='desk_request_handoffs'"
+            ).fetchone()
+        ):
+            requests = {item["id"]: item for item in snapshot["explicit_requests"]}
+            for (data,) in db.execute(
+                "SELECT data FROM desk_request_handoffs WHERE desk=? ORDER BY rowid", (name,)
+            ):
+                handoff = json.loads(data)
+                item = requests.get(handoff["request_id"])
+                if item and (handoff["revision"], handoff["turn"]) == (
+                    item["revision"],
+                    item["turn"],
+                ):
+                    delivery = handoff["state"]
+                    if handoff.get("invalidated") and delivery in {
+                        "submitted",
+                        "uncertain",
+                        "acknowledged",
+                    }:
+                        delivery += "_invalidated"
+                    snapshot["response_delivery"][item["id"]] = delivery
         cores = {d["key"]: d for d in snapshot["decisions"]}
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='decision_details'").fetchone():
             from .decisions import core_fingerprint, validate_details, validate_evidence
@@ -241,7 +275,13 @@ class Store:
                     {
                         k: v
                         for k, v in snapshot.items()
-                        if k not in ("decision_details", "decision_enrichment")
+                        if k
+                        not in (
+                            "decision_details",
+                            "decision_enrichment",
+                            "explicit_requests",
+                            "response_delivery",
+                        )
                     },
                     ensure_ascii=False,
                     allow_nan=False,
@@ -278,6 +318,7 @@ class Store:
             name=name,
             cwd=str(cwd),
             revision=0,
+            coordinator_epoch=0,
             sources=chosen,
             review="",
             overview={},
@@ -298,6 +339,8 @@ class Store:
             except sqlite3.IntegrityError as exc:
                 raise ValueError(f"desk already exists: {name}") from exc
         snapshot["decision_enrichment"] = {}
+        snapshot["explicit_requests"] = []
+        snapshot["response_delivery"] = {}
         return snapshot
 
     def get(self, name):
@@ -337,13 +380,56 @@ class Store:
         ):
             raise ValueError("source title must be short text")
         source["role"] = "supervisor"
-        with self._connect() as db:
+        from .wake import dispatch_guard
+
+        with dispatch_guard(self, name), self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             snapshot = self._get(db, name)
             if snapshot["revision"] != expected_revision:
                 raise ConflictError(f"desk {name} changed during target selection")
             if snapshot["sources"][0] == source:
                 return snapshot
+            previous = snapshot["sources"][0]
+            if any(previous.get(key) != source.get(key) for key in ("tool", "session_id", "home")):
+                snapshot["coordinator_epoch"] += 1
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='desk_wake_config'"
+                ).fetchone():
+                    wake_row = db.execute(
+                        "SELECT data FROM desk_wake_config WHERE desk=?", (name,)
+                    ).fetchone()
+                    if wake_row:
+                        wake_config = json.loads(wake_row[0])
+                        wake_config.update(paused=True, coordinator_changed=True)
+                        db.execute(
+                            "UPDATE desk_wake_config SET data=? WHERE desk=?",
+                            (json.dumps(wake_config, ensure_ascii=False), name),
+                        )
+                for item in snapshot["explicit_requests"]:
+                    if item["state"] in {"open", "waiting_coordinator", "deferred"}:
+                        item["needs_review"] = True
+                        db.execute(
+                            "UPDATE desk_requests SET data=? WHERE desk=? AND request_id=?",
+                            (json.dumps(item, ensure_ascii=False), name, item["id"]),
+                        )
+                if snapshot["explicit_requests"]:
+                    for operation, raw in db.execute(
+                        "SELECT operation_id,data FROM desk_request_handoffs WHERE desk=?", (name,)
+                    ).fetchall():
+                        handoff = json.loads(raw)
+                        if handoff["state"] in {"queued", "uncertain", "submitted", "acknowledged"}:
+                            if handoff["state"] == "queued":
+                                handoff["state"] = "canceled"
+                            else:
+                                handoff["invalidated"] = True
+                            db.execute(
+                                "UPDATE desk_request_handoffs SET data=? WHERE desk=? AND operation_id=?",
+                                (json.dumps(handoff, ensure_ascii=False), name, operation),
+                            )
+                    db.execute(
+                        "UPDATE desk_request_alerts SET state='canceled' WHERE desk=? AND state='queued'",
+                        (name,),
+                    )
             snapshot["sources"][0] = source
             snapshot.update(revision=expected_revision + 1, updated_at=time.time())
             self._write(db, snapshot)
@@ -645,7 +731,10 @@ class Store:
         crash between replacements. SQLite remains authoritative.
         """
         directory = self.folder(name)
-        paths = {"review": directory / "review.md", "decisions": directory / "decisions.md"}
+        paths = {
+            "review": directory / "review.md",
+            "decisions": directory / "explicit-decisions.md",
+        }
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             snapshot = self._get(db, name)
@@ -676,30 +765,72 @@ class Store:
                     f"observed {_when(source.get('observed_at'))}; "
                     f"modified {_when(source.get('source_modified_at'))}\n"
                 )
-            pending = [d for d in snapshot["decisions"] if d["status"] == "pending"]
+            from .decisions import markdown_text
+            from .requests import request_current
+
+            pending = [
+                d
+                for d in snapshot["explicit_requests"]
+                if d["state"] in {"open", "waiting_coordinator"}
+            ]
             text = (
                 "\n\n".join(
-                    f"## {d['question']}\n{d['context']}\nRecommendation: {d['recommendation']}\n"
-                    + "Evidence: "
-                    + ", ".join(d["evidence"])
-                    for d in pending
-                )
-                or "No pending questions recorded."
-            )
-            if snapshot.get("decision_details"):
-                from .decisions import markdown_details, markdown_text
-
-                text = "\n\n".join(
                     "## "
-                    + markdown_text(snapshot["decision_details"][d["key"]]["summary"])
+                    + markdown_text(d["request"]["question"])
                     + "\n"
-                    + markdown_details(snapshot["decision_details"][d["key"]])
-                    if d["key"] in snapshot["decision_details"]
-                    else f"## {d['question']}\n{d['context']}\nRecommendation: {d['recommendation']}\n"
-                    + "Evidence: "
-                    + ", ".join(d["evidence"])
+                    + "Type: "
+                    + markdown_text(d["request"]["kind"])
+                    + "\n"
+                    + "Task: "
+                    + markdown_text(d["request"]["task"])
+                    + "\n"
+                    + "\n".join(
+                        f"{title}: {markdown_text(format_deadline(d['request'][field]) if field == 'deadline' else d['request'][field])}"
+                        for field, title in (
+                            ("context", "Context"),
+                            ("rationale", "Why this needs you"),
+                            ("scope", "Scope"),
+                            ("limit", "Limit"),
+                            ("recommendation", "Recommendation"),
+                            ("recommendation_reason", "Recommendation rationale"),
+                            ("continues", "Work continuing"),
+                            ("deadline", "Deadline"),
+                            ("deferral_consequence", "If deferred"),
+                        )
+                        if d["request"].get(field)
+                    )
+                    + (
+                        "\nOptions:\n"
+                        + "\n".join(
+                            f"{index}. {markdown_text(option['label'])}: {markdown_text(option['consequence'])}"
+                            for index, option in enumerate(d["request"].get("options", []), start=1)
+                        )
+                        if d["request"].get("options")
+                        else ""
+                    )
+                    + "\nStatus: "
+                    + (
+                        "Coordinator changed; request needs review"
+                        if not request_current(snapshot, d)
+                        else "Waiting for coordinator"
+                        if d["state"] == "waiting_coordinator"
+                        else "Waiting for you"
+                    )
+                    + f"\nRequest: {markdown_text(d['id'])} | revision {d['revision']} | turn {d['turn']}"
+                    + "\nDiscussion: "
+                    + (
+                        "; ".join(
+                            f"Revision {item['revision']} ({markdown_text(item['by'])}): {markdown_text(item['text'])}"
+                            for item in d["discussion"]
+                        )
+                        or "None"
+                    )
+                    + "\nEvidence: "
+                    + ", ".join(markdown_text(item) for item in d["request"]["evidence"])
                     for d in pending
                 )
+                or "No open coordinator requests."
+            )
             review = snapshot["review"] or "Not observed yet."
             overview_text = _overview_projection(snapshot.get("overview"))
             if overview_text:
@@ -711,7 +842,13 @@ class Store:
                 fd, temp = tempfile.mkstemp(dir=directory, suffix=".tmp")
                 try:
                     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                        handle.write(header + "\n" + content + "\n")
+                        record_header = header
+                        if kind == "decisions":
+                            record_header = header.replace(
+                                "Model synthesis; source statements are not independent verification.",
+                                "Coordinator requests; source statements are not independent verification.",
+                            )
+                        handle.write(record_header + "\n" + content + "\n")
                         handle.flush()
                         os.fsync(handle.fileno())
                     os.replace(temp, paths[kind])
