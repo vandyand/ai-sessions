@@ -6,12 +6,18 @@ such as `elev-sup-1`, `elev-mgr-2`, or `elev-wrk-11`.
 
 ```powershell
 ses project list
+ses new claude --project elev
+ses new codex --project elev --role wrk
 ses list elev
 ses open elev-mgr
 ses desk elev-sup
 ses desk elev-sup --codex
 ses desk elev-sup --claude
 ```
+
+`ses new TOOL --project HANDLE` starts a new session in that project's folder from
+any directory and files it under the project; `--role` picks its handle's role
+(`elev-wrk-3`), with the next free number.
 
 An omitted number means **1**: `elev-mgr` and `elev-mgr-1` identify the same
 session. `ses open` resumes that operational session. `ses desk` creates or reuses

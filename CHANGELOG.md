@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.25.0 — 2026-12-07
+
+- `ses new TOOL --project HANDLE` (`-p`) starts a new session in that project's folder from any directory and files it under the project; `--role sup|mgr|wrk|ses` picks its handle (for example `lego-wrk-3`).
+- `ses --help` opens with a short "Start here" list and the subcommands; `ses new --help` has project examples, and the README explains starting a session in a project.
+- `ses project list` shows each project's session count and hides temporary and internal folders (`--all` shows them).
+
 ## 3.24.1 — 2026-12-06
 
 - Grok's dangerous launch mode uses `--permission-mode bypassPermissions` (matching `grbp`) instead of `--always-approve`; restarts still treat `--always-approve` as dangerous.

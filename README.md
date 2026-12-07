@@ -10,6 +10,25 @@ described below.
 
 It runs as `sessions` on Linux and native Windows PowerShell.
 
+## Start a session in a project
+
+A project is a folder (normally a Git repository) with a short handle such as
+`lego`. Sessions started in that folder belong to the project.
+
+```powershell
+ses project list                                   # handles, session counts, folders
+ses project add lego --directory C:\projects\lego   # only if the folder isn't listed yet
+ses new claude --project lego                      # new Claude session: lego-ses-N
+ses new codex -p lego --role wrk                   # new Codex worker: lego-wrk-N
+ses new grok -p lego -- --permission-mode bypassPermissions   # native options after --
+ses list lego                                      # the project's sessions
+```
+
+`--project` starts the session in the project's folder from any directory. Without
+it, `ses new` uses the current folder and its project. `--role` is `sup`, `mgr`,
+`wrk` or `ses` (the default). `ses project list` hides temporary and internal
+folders; add `--all` to see them. `ses --help` opens with these commands.
+
 ## Project and session handles
 
 `ses` is a shorter name for `sessions`. Use `ses list elev` to list a project's
