@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.27.0 — 2026-12-07
+
+- The session browser has a Projects view: `P` switches between Sessions and Projects. Each project row shows its handle, session count, last-used date and newest session title, sorted by last use, with temporary and internal folders hidden as in `ses project list`. `/` searches project handles, folders and session titles.
+- In the Projects view, `Enter`/`Space`/`Right` shows a project's sessions (handle, harness, open state, title) and `Enter` on one resumes it through the normal resume path; `n` starts a new session in the project (choose a harness and role, as `ses new TOOL -p HANDLE --role ROLE`, honouring the launch mode); `r` renames the project; `a` adds a project for a folder; `m` moves a session to another project.
+- `ses project list` fits the terminal width: long titles and folders are clipped instead of wrapping, and folders under your home directory are shown as `~\...`.
+
 ## 3.26.0 — 2026-12-07
 
 - `ses project list` is sorted by last use and shows each project's newest session title under its handle, with the folder on the next line; the home folder is labelled.

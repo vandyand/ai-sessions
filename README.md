@@ -33,6 +33,8 @@ it, `ses new` uses the current folder and its project. `--role` is `sup`, `mgr`,
 `wrk` or `ses` (the default). `ses project list` is sorted by last use and shows each project's newest session, and
 hides temporary and internal folders (`--all` shows them). Sessions started in your home
 folder belong to its project until you move them. `ses --help` opens with these commands.
+In the `sessions` browser, `P` shows the same projects; `n`, `r`, `a` and `m` there start,
+rename, add and move without typing these commands.
 
 ## Project and session handles
 
@@ -233,8 +235,23 @@ expand it and then choose the exact thread. No title or directory grouping creat
 | `r` | Rename in the utility and provider |
 | `h` | Hide or restore locally |
 | `S` | Open or create the supervisor of the selected session; on a supervisor, go to its target |
+| `P` | Switch between the Sessions view and the Projects view |
 | `Ctrl-R` | Refresh |
 | `?` | Show complete help |
+
+The Projects view (`P`) has one row per project, newest first, with its session count, last-used
+date and newest session title; the folder is in the details below the list. Temporary and internal
+folders are hidden as in `ses project list`. Search (`/`) matches project handles, folders and
+session titles, so `starcraft` finds the project whose sessions mention it.
+
+| Key (Projects view) | Action |
+| --- | --- |
+| `Enter`, `Space` / `Right` | Show the project's sessions (handle, harness, open state, title); `Left` collapses |
+| `Enter` on a session | Resume it, exactly as in the Sessions view |
+| `n` | Start a new session in the project: choose a harness and a role (same as `ses new TOOL -p HANDLE --role ROLE`, in the current launch mode) |
+| `r` | Rename the project handle (`ses project rename`); on a session row, rename the session |
+| `a` | Add a project: a handle and a folder (`ses project add`) |
+| `m` | Move the selected session to another project, optionally with a new role (`ses project move`) |
 
 Useful noninteractive forms include:
 
