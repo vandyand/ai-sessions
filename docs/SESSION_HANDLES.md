@@ -47,7 +47,7 @@ worker numbers such as 11 and 12 are preserved when available; collisions advanc
 to the next available number.
 
 ```powershell
-ses project set ste vtran
+ses project rename ste vtran
 ses project add lego --directory C:\projects\lego
 ses handle assign NATIVE_ID --project elev --role wrk --number 11
 ses handle set NATIVE_ID my-review

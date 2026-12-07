@@ -3,6 +3,7 @@
 ## 3.26.0 — 2026-12-07
 
 - `ses project list` is sorted by last use and shows each project's newest session title under its handle, with the folder on the next line; the home folder is labelled.
+- `ses project rename OLD NEW` renames a project handle, and its sessions' default handles follow (`ses project set` still works).
 - `ses project find TEXT` shows which project and handle a session has, matching its title, folder or handle.
 - `ses project move SESSION... --to PROJECT [--role ROLE]` refiles sessions into a project and renames their handles to match.
 - Project handles may be 1–12 letters or digits (was 1–5), so names like `sc2` or `starcraft` fit.

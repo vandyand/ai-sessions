@@ -152,9 +152,13 @@ def main(argv=None):
     move.add_argument(
         "--role", choices=("sup", "mgr", "wrk", "ses"), help="keep the role if omitted"
     )
-    rename = actions.add_parser("set")
-    rename.add_argument("old")
-    rename.add_argument("new")
+    rename = actions.add_parser(
+        "rename",
+        aliases=["set"],
+        help="Rename a project handle; its sessions' default handles follow (old names keep working)",
+    )
+    rename.add_argument("old", help="current project handle, such as vand")
+    rename.add_argument("new", help="new project handle, such as sc2")
     handles = commands.add_parser("handle")
     edits = handles.add_subparsers(dest="operation", required=True)
     edit = edits.add_parser("set")

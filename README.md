@@ -25,6 +25,7 @@ ses list lego                                      # the project's sessions
 ses project find starcraft                         # which project is that session in?
 ses project add sc2 --directory \\wsl.localhost\Ubuntu-24.04\home\me\sc2   # WSL folders work
 ses project move vand-sup-3 vand-ses-1 --to sc2    # refile sessions (handles follow)
+ses project rename star flower                     # rename a project; its handles follow
 ```
 
 `--project` starts the session in the project's folder from any directory. Without
