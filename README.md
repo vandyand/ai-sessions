@@ -22,12 +22,17 @@ ses new claude --project lego                      # new Claude session: lego-se
 ses new codex -p lego --role wrk                   # new Codex worker: lego-wrk-N
 ses new grok -p lego -- --permission-mode bypassPermissions   # native options after --
 ses list lego                                      # the project's sessions
+ses project find starcraft                         # which project is that session in?
+ses project add sc2 --directory \\wsl.localhost\Ubuntu-24.04\home\me\sc2   # WSL folders work
+ses project move vand-sup-3 vand-ses-1 --to sc2    # refile sessions (handles follow)
+ses project rename star flower                     # rename a project; its handles follow
 ```
 
 `--project` starts the session in the project's folder from any directory. Without
 it, `ses new` uses the current folder and its project. `--role` is `sup`, `mgr`,
-`wrk` or `ses` (the default). `ses project list` hides temporary and internal
-folders; add `--all` to see them. `ses --help` opens with these commands.
+`wrk` or `ses` (the default). `ses project list` is sorted by last use and shows each project's newest session, and
+hides temporary and internal folders (`--all` shows them). Sessions started in your home
+folder belong to its project until you move them. `ses --help` opens with these commands.
 
 ## Project and session handles
 

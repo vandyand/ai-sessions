@@ -82,10 +82,12 @@ def _aliases(name):
 
 
 def _validate(value, project=False):
-    pattern = r"[A-Za-z0-9]{1,5}" if project else r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*"
+    pattern = r"[A-Za-z0-9]{1,12}" if project else r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*"
     if not isinstance(value, str) or not re.fullmatch(pattern, value):
         raise ValueError(
-            "invalid project handle (1..5 alphanumeric)" if project else "invalid session handle"
+            "invalid project handle (1-12 letters or digits)"
+            if project
+            else "invalid session handle"
         )
     return value.casefold()
 

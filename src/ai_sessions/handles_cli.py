@@ -39,6 +39,54 @@ def find_project(store, handle: str) -> dict:
     )
 
 
+def _when(updated) -> str:
+    from datetime import datetime
+
+    if not updated:
+        return ""
+    seconds = updated / 1000 if updated > 1e11 else updated
+    return datetime.fromtimestamp(seconds).strftime("%Y-%m-%d")
+
+
+def _clip(text: str, width: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def print_projects(projects, items, *, show_all=False):
+    """Projects by latest activity, each with its newest session title."""
+    latest = {}
+    for item in items:
+        key = (item.project_handle or "").casefold()
+        if key and (key not in latest or item.updated > latest[key].updated):
+            latest[key] = item
+    home = os.path.normcase(os.path.abspath(os.path.expanduser("~")))
+    rows = []
+    hidden = 0
+    for project in projects:
+        if not show_all and is_scratch_project(project):
+            hidden += 1
+            continue
+        newest = latest.get(str(project["handle"]).casefold())
+        folder = project_directory(project)
+        if os.path.normcase(os.path.abspath(folder or ".")) == home:
+            folder += "  (home folder: sessions started there)"
+        rows.append((newest.updated if newest else 0, project, newest, folder))
+    rows.sort(key=lambda row: row[0], reverse=True)
+    print(f"{'PROJECT':<12} {'SESSIONS':>8}  {'LAST USED':<10}  LATEST SESSION / FOLDER")
+    for updated, project, newest, folder in rows:
+        count = int(project.get("session_count") or 0)
+        title = _clip(newest.title, 70) if newest else "(no sessions)"
+        print(f"{project['handle']:<12} {count:>8}  {_when(updated):<10}  {title}")
+        print(f"{'':<34}{folder}")
+    if hidden:
+        print(
+            f"({hidden} temporary or internal folders hidden; ses project list --all). "
+            "Find a session's project with: ses project find TEXT",
+            file=sys.stderr,
+        )
+
+
 def catalog():
     from .app import UserState, load_session_catalog, load_sessions, sessions_are_known
 
@@ -85,11 +133,32 @@ def main(argv=None):
         "--all", action="store_true", help="Also show temporary and internal folders"
     )
     add = actions.add_parser("add", help="Give a project folder a handle")
-    add.add_argument("handle", help="1-5 letters or digits, such as lego")
-    add.add_argument("--directory", required=True, type=Path, help="The project's folder")
-    rename = actions.add_parser("set")
-    rename.add_argument("old")
-    rename.add_argument("new")
+    add.add_argument("handle", help="1-12 letters or digits, such as lego or sc2")
+    add.add_argument(
+        "--directory",
+        required=True,
+        type=Path,
+        help="the project's folder; a WSL folder such as \\\\wsl.localhost\\Ubuntu\\home\\me\\repo works",
+    )
+    find = actions.add_parser(
+        "find", help="Find which project a session belongs to, by title or folder text"
+    )
+    find.add_argument("text")
+    move = actions.add_parser(
+        "move", help="Move sessions into a project; their handles change to match it"
+    )
+    move.add_argument("sessions", nargs="+", metavar="SESSION", help="handle, slug or ID")
+    move.add_argument("--to", required=True, metavar="PROJECT", help="project handle")
+    move.add_argument(
+        "--role", choices=("sup", "mgr", "wrk", "ses"), help="keep the role if omitted"
+    )
+    rename = actions.add_parser(
+        "rename",
+        aliases=["set"],
+        help="Rename a project handle; its sessions' default handles follow (old names keep working)",
+    )
+    rename.add_argument("old", help="current project handle, such as vand")
+    rename.add_argument("new", help="new project handle, such as sc2")
     handles = commands.add_parser("handle")
     edits = handles.add_subparsers(dest="operation", required=True)
     edit = edits.add_parser("set")
@@ -180,17 +249,30 @@ def main(argv=None):
         store = state.handles if hasattr(state, "handles") else HandleStore()
         if args.action == "project":
             if args.operation == "list":
-                projects = store.projects()
-                shown = [p for p in projects if args.all or not is_scratch_project(p)]
-                for project in shown:
-                    count = int(project.get("session_count") or 0)
-                    print(f"{project['handle']:<8} {count:>4}  {project_directory(project)}")
-                hidden = len(projects) - len(shown)
-                if hidden:
+                print_projects(store.projects(), items, show_all=args.all)
+            elif args.operation == "find":
+                needle = args.text.casefold()
+                found = [
+                    item
+                    for item in items
+                    if needle in f"{item.title} {item.cwd} {item.handle}".casefold()
+                ]
+                found.sort(key=lambda item: item.updated, reverse=True)
+                if not found:
+                    print(f"No sessions mention {args.text!r} in a title, folder or handle.")
+                for item in found[:20]:
                     print(
-                        f"({hidden} temporary or internal folders hidden; ses project list --all)",
-                        file=sys.stderr,
+                        f"{item.project_handle:<12} {item.handle:<18} {item.tool:<8} "
+                        f"{_when(item.updated):<12} {_clip(item.title, 60)}"
                     )
+            elif args.operation == "move":
+                find_project(store, args.to)
+                for reference in args.sessions:
+                    item = resolve_session(reference, items, store=state.slugs)
+                    old = item.handle
+                    store.assign(item, args.to, role=args.role)
+                    store.ensure([item])
+                    print(f"{old} -> {item.handle}")
             elif args.operation == "add":
                 store.add_project(args.handle, str(args.directory.resolve()))
                 print(f"Project handle: {args.handle}")
