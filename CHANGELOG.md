@@ -2,6 +2,7 @@
 
 ## 3.23.0 — 2026-12-06
 
+- Add shared session threads: `sessions thread create NAME --members A B C`, `thread post`, `thread read`, `thread list`, and `thread members add/leave`. Threads are append-only; each post notifies every other member once, offline members read history explicitly, and `--post-id` makes reposting idempotent.
 - Add `cloudwork`: start, watch, steer and pull Claude Code cloud and Codex cloud worker sessions from a supervisor on this PC.
 - Claude workers start from routines API runs; Codex workers use the bundled `codex-cloud-client` (`tools/codex-cloud`).
 - Workers start from the latest `origin`, not a cached snapshot, and are told the GitHub remote in their brief.
