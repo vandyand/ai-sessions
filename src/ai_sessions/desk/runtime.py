@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -67,9 +68,13 @@ def serialized(path):
         time.sleep(0.05)
 
 
+def _canonical_name(store, name):
+    lookup = getattr(store, "canonical_name", None)
+    return lookup(name) if callable(lookup) else store.get(name)["name"]
+
+
 def folder(store, name):
-    record = store.get(name)
-    key = hashlib.sha256(record["name"].casefold().encode()).hexdigest()
+    key = hashlib.sha256(_canonical_name(store, name).casefold().encode()).hexdigest()
     return store.root.resolve() / ".observers" / key
 
 
@@ -111,9 +116,8 @@ def status(store, name):
                 if attempt == 2:
                     raise
                 time.sleep(0.02 * (attempt + 1))
-        if (
-            Path(row["root"]).resolve() != store.root.resolve()
-            or row["name"] != store.get(name)["name"]
+        if Path(row["root"]).resolve() != store.root.resolve() or row["name"] != _canonical_name(
+            store, name
         ):
             return stopped
         process = psutil.Process(row["pid"])
@@ -285,8 +289,12 @@ def serve(store, name, generation, interval):
             outbox="starting",
         )
 
+        ending = threading.Event()
+
         class Stop:
             def is_set(self):
+                if ending.is_set():
+                    return True
                 try:
                     return (
                         json.loads((location / "stop.json").read_text())["generation"] == generation
@@ -314,12 +322,21 @@ def serve(store, name, generation, interval):
 
         write(location / "status.json", row)
         diagnostic("Observer started")
+        from .discussion_worker import serve as serve_discussion
+
+        shared_stop = Stop()
+        feedback = threading.Thread(
+            target=serve_discussion, args=(store, name, shared_stop), daemon=True
+        )
+        feedback.start()
         try:
-            watch(store, name, interval, Stop(), PublishedActivity())
+            watch(store, name, interval, shared_stop, PublishedActivity())
         except Exception:
             diagnostic("Observer exited unexpectedly; reopen the live view to restart")
             raise
         finally:
+            ending.set()
+            feedback.join(timeout=5)
             row.update(state="stopped", busy=False)
             write(location / "status.json", row)
             diagnostic("Observer stopped")
