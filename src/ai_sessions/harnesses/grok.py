@@ -589,6 +589,18 @@ def inspect_liveness(context, home: Path, sessions) -> dict[str, int]:
     return found
 
 
+def native_executable() -> str:
+    """The grok binary on PATH, or the installer's copy under the Grok home."""
+    for name in ("grok.exe", "grok") if sys.platform == "win32" else ("grok",):
+        candidate = shutil.which(name)
+        if candidate and Path(candidate).is_file():
+            return candidate
+    installed = grok_home() / "bin" / ("grok.exe" if sys.platform == "win32" else "grok")
+    if installed.is_file():
+        return str(installed)
+    raise OSError("Native Grok executable unavailable")
+
+
 def current_session(pid: int, started: float) -> NativeRef | None:
     del started
     for row in _active_rows():
@@ -877,6 +889,7 @@ ADAPTER = HarnessAdapter(
     plan_delete=plan_delete,
     execute_delete=execute_delete,
     current_session=current_session,
+    native_executable=native_executable,
     restart_discard_options=("--resume", "--session-id", "--fork-session"),
     messaging=MessagingHooks(
         send=message_send,

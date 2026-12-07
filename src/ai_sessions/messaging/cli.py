@@ -310,6 +310,10 @@ def _remote_statuses():
 
 
 def main(argv: list[str]) -> int:
+    if argv and argv[0] == "thread":
+        from .threads import main as thread_main
+
+        return thread_main(argv[1:])
     parser = argparse.ArgumentParser(prog="sessions")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("send", "reply"):

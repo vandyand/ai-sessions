@@ -624,6 +624,17 @@ Agents can reply with `sessions reply <message-id> --message "Received"`.
 Codex steering reaches an active turn without canceling its tools; idle threads
 start a turn. Claude uses its native authenticated inbox and Windows DevSecrets.
 A successful send reports runtime acceptance or pipe submission, not completion.
+Shared threads retain an append-only conversation for a group of sessions:
+`sessions thread create review --members planner worker reviewer`, then
+`sessions thread post review --from worker --message "Ready for review"`.
+Use `sessions thread list` / `sessions thread read review` to read history,
+`members add review another-worker` to add someone, or
+`members leave review --from worker` to leave (both under `sessions thread`).
+Offline messages stay available for explicit reading; sessions are never woken or
+sent a backlog automatically. Membership survives restarting the same native
+session/home. Posts report delivery separately for each recipient; optional
+`--post-id UUID` prevents duplicate posts and notification resends on repeated calls.
+
 See [the messaging guide](docs/SESSION_MESSAGING.md) for setup, replies, delivery
 states, home selection, and current Windows/desktop/private-server limits.
 
