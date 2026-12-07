@@ -19,8 +19,10 @@ from pathlib import Path
 
 from . import claude_cloud, store
 
-READY_PROMPT = ("You are a cloudwork worker session. Your task will arrive in the next message. "
-                "Reply with exactly READY and stop. Do not run any tools yet.")
+READY_PROMPT = (
+    "You are a cloudwork worker session. Your task will arrive in the next message. "
+    "Reply with exactly READY and stop. Do not run any tools yet."
+)
 DEFAULT_ENV = "env_012tcA3ajBuEGMZ88zYurQPf"  # account's "Default" anthropic_cloud environment
 FAR_FUTURE = "2099-01-01T00:00:00Z"  # routines need a schedule; this one never fires on its own
 TRIGGER = re.compile(r"\btrig_[A-Za-z0-9]{10,}\b")
@@ -64,23 +66,51 @@ def create_body(repo: str, model: str = "claude-sonnet-5-5", env_id: str = DEFAU
         "run_once_at": FAR_FUTURE,
         "enabled": True,
         "clear_mcp_connections": True,  # workers get no Gmail/Docs connectors
-        "job_config": {"ccr": {
-            "environment_id": env_id,
-            "session_context": {"model": model, "sources": [{"git_repository": {"url": repo}}],
-                                "allowed_tools": ["Bash", "Read", "Write", "Edit", "Glob", "Grep"]},
-            "events": [{"data": {"uuid": str(uuid.uuid4()), "session_id": "", "type": "user",
-                                 "parent_tool_use_id": None,
-                                 "message": {"role": "user", "content": READY_PROMPT}}}],
-        }},
+        "job_config": {
+            "ccr": {
+                "environment_id": env_id,
+                "session_context": {
+                    "model": model,
+                    "sources": [{"git_repository": {"url": repo}}],
+                    "allowed_tools": ["Bash", "Read", "Write", "Edit", "Glob", "Grep"],
+                },
+                "events": [
+                    {
+                        "data": {
+                            "uuid": str(uuid.uuid4()),
+                            "session_id": "",
+                            "type": "user",
+                            "parent_tool_use_id": None,
+                            "message": {"role": "user", "content": READY_PROMPT},
+                        }
+                    }
+                ],
+            }
+        },
     }
 
 
 def relay(instruction: str, cwd: str, run=subprocess.run) -> str:
     """One RemoteTrigger call through a haiku relay; returns its stdout."""
-    result = run([claude_cloud.claude_exe(), "-p", instruction, "--model", "haiku",
-                  "--allowedTools", "RemoteTrigger", "--output-format", "text"],
-                 cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=300,
-                 env=claude_cloud.clean_env())
+    result = run(
+        [
+            claude_cloud.claude_exe(),
+            "-p",
+            instruction,
+            "--model",
+            "haiku",
+            "--allowedTools",
+            "RemoteTrigger",
+            "--output-format",
+            "text",
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        env=claude_cloud.clean_env(),
+    )
     out = result.stdout or ""
     if result.returncode != 0 or "HTTP 200" not in out:
         raise RuntimeError(f"routine call failed: {out[-400:]} {(result.stderr or '')[-300:]}")
@@ -93,8 +123,12 @@ def ensure_routine(repo: str, cwd: str, run=subprocess.run) -> str:
     if known:
         return known
     body = json.dumps(create_body(repo))
-    out = relay("Call the RemoteTrigger tool with action create and exactly this JSON as body, unchanged: "
-                f"{body}\nThen output the tool result verbatim and nothing else.", cwd, run)
+    out = relay(
+        "Call the RemoteTrigger tool with action create and exactly this JSON as body, unchanged: "
+        f"{body}\nThen output the tool result verbatim and nothing else.",
+        cwd,
+        run,
+    )
     match = TRIGGER.search(out)
     if not match:
         raise RuntimeError(f"no routine id in create result: {out[-400:]}")
@@ -105,8 +139,12 @@ def ensure_routine(repo: str, cwd: str, run=subprocess.run) -> str:
 def start(brief: str, remote: str, cwd: str, run=subprocess.run) -> tuple[str, str]:
     """Run the repo's routine, send the brief, return (session_id, url)."""
     trigger_id = ensure_routine(repo_url(remote), cwd, run)
-    out = relay(f"Call the RemoteTrigger tool with action run and trigger_id {trigger_id}. "
-                "Output the tool result verbatim and nothing else.", cwd, run)
+    out = relay(
+        f"Call the RemoteTrigger tool with action run and trigger_id {trigger_id}. "
+        "Output the tool result verbatim and nothing else.",
+        cwd,
+        run,
+    )
     match = RUN_SESSION.search(out)
     if not match:
         raise RuntimeError(f"no session id in run result: {out[-400:]}")

@@ -42,7 +42,9 @@ def load() -> dict[str, Worker]:
         return {}
     raw = json.loads(path.read_text(encoding="utf-8") or "{}")
     known = {f.name for f in fields(Worker)}
-    return {name: Worker(**{k: v for k, v in rec.items() if k in known}) for name, rec in raw.items()}
+    return {
+        name: Worker(**{k: v for k, v in rec.items() if k in known}) for name, rec in raw.items()
+    }
 
 
 def _write(workers: dict[str, Worker]) -> None:

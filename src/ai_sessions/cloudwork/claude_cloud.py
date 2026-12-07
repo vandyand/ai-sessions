@@ -12,7 +12,9 @@ import threading
 import time
 from pathlib import Path
 
-ANSI = re.compile(r"\x1b\[[0-9;?<>=]*[A-Za-z~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>78]")
+ANSI = re.compile(
+    r"\x1b\[[0-9;?<>=]*[A-Za-z~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>78]"
+)
 # Interactive --cloud launches print session_...; routine runs return cse_... ids. Both steer and log the same way.
 SESSION = re.compile(r"((?:session|cse)_[A-Za-z0-9]{16,})")
 URL = re.compile(r"(https://claude\.ai/code/(?:session|cse)_[A-Za-z0-9]+)")
@@ -27,7 +29,14 @@ def claude_exe() -> str:
     """The native claude.exe behind npm's claude.cmd shim, so arguments never pass through cmd.exe."""
     shim = shutil.which("claude.cmd")
     if shim:
-        native = Path(shim).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+        native = (
+            Path(shim).parent
+            / "node_modules"
+            / "@anthropic-ai"
+            / "claude-code"
+            / "bin"
+            / "claude.exe"
+        )
         if native.exists():
             return str(native)
     exe = shutil.which("claude.exe") or shutil.which("claude")
@@ -112,22 +121,49 @@ def start(brief: str, cwd: str, timeout: float = 120, spawn=None) -> tuple[str, 
 
 
 def steer(session_id: str, message: str, cwd: str, run=subprocess.run) -> None:
-    result = run([claude_exe(), "-p", message, "--cloud", session_id, "--output-format", "json"],
-                 cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=120, env=clean_env())
+    result = run(
+        [claude_exe(), "-p", message, "--cloud", session_id, "--output-format", "json"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+        env=clean_env(),
+    )
     try:
         payload = json.loads((result.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):
         payload = {}
     if not payload.get("ok"):
-        raise RuntimeError(f"steer failed: {(result.stdout or '')[-300:]} {(result.stderr or '')[-300:]}")
+        raise RuntimeError(
+            f"steer failed: {(result.stdout or '')[-300:]} {(result.stderr or '')[-300:]}"
+        )
 
 
 def fetch_log(session_id: str, cwd: str, run=subprocess.run) -> str:
     if not SESSION.fullmatch(session_id):
         raise ValueError(f"not a cloud session id: {session_id!r}")
-    result = run([claude_exe(), "-p", LOG_PROMPT.format(sid=session_id), "--model", "haiku",
-                  "--allowedTools", "RemoteTrigger", "--output-format", "text"],
-                 cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=300, env=clean_env())
+    result = run(
+        [
+            claude_exe(),
+            "-p",
+            LOG_PROMPT.format(sid=session_id),
+            "--model",
+            "haiku",
+            "--allowedTools",
+            "RemoteTrigger",
+            "--output-format",
+            "text",
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        env=clean_env(),
+    )
     if result.returncode != 0 or "HTTP 200" not in (result.stdout or ""):
-        raise RuntimeError(f"log fetch failed: {(result.stdout or '')[-300:]} {(result.stderr or '')[-300:]}")
+        raise RuntimeError(
+            f"log fetch failed: {(result.stdout or '')[-300:]} {(result.stderr or '')[-300:]}"
+        )
     return result.stdout

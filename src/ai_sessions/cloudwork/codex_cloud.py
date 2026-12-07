@@ -34,13 +34,21 @@ def tool_exe() -> str:
 
 
 def _call(args: list[str], run=subprocess.run, timeout: int = 180) -> dict | list:
-    result = run([tool_exe(), *args], capture_output=True, text=True, encoding="utf-8", timeout=timeout,
-                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    result = run(
+        [tool_exe(), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=timeout,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     lines = (result.stdout or "").strip().splitlines()
     try:
         payload = json.loads(lines[-1])
     except (ValueError, IndexError):
-        raise RuntimeError(f"codex-cloud {args[0]}: no JSON output: {(result.stderr or '')[-400:]}") from None
+        raise RuntimeError(
+            f"codex-cloud {args[0]}: no JSON output: {(result.stderr or '')[-400:]}"
+        ) from None
     if not payload.get("ok"):
         raise RuntimeError(f"codex-cloud {args[0]}: {payload.get('error')}")
     return payload["result"]
@@ -61,10 +69,14 @@ def api(method: str, path: str, body: dict | None = None, run=subprocess.run) ->
     if body is None:
         result = _call(["api", "--method", method, "--path", path], run)
     else:
-        result = _with_text(json.dumps(body), lambda p: _call(["api", "--method", method, "--path", path,
-                                                               "--body-file", p], run))
+        result = _with_text(
+            json.dumps(body),
+            lambda p: _call(["api", "--method", method, "--path", path, "--body-file", p], run),
+        )
     if result.get("status") != "ok":
-        raise RuntimeError(f"{method} {path}: {result.get('status')}: {str(result.get('body'))[:400]}")
+        raise RuntimeError(
+            f"{method} {path}: {result.get('status')}: {str(result.get('body'))[:400]}"
+        )
     return result["body"]
 
 
@@ -100,33 +112,68 @@ def default_install_script(cwd: str, mount: str) -> str:
 NO_SECRETS_SKILL = (
     "# Work on {mount}\n\nThe checkout is /workspace/{mount}. Dependencies were installed by the saved install "
     "script; rerun it if imports fail. Prefer the tests nearest the code you change. This environment has no "
-    "credentials: never try live calls to paid APIs, brokers, databases or cloud accounts. Work from code and tests.\n")
+    "credentials: never try live calls to paid APIs, brokers, databases or cloud accounts. Work from code and tests.\n"
+)
 
 
-def create_environment(name: str, repo: str, ref: str, install_script: str, github_link_id: str = "",
-                       start_skill: str = "", run=subprocess.run) -> dict:
+def create_environment(
+    name: str,
+    repo: str,
+    ref: str,
+    install_script: str,
+    github_link_id: str = "",
+    start_skill: str = "",
+    run=subprocess.run,
+) -> dict:
     """Create a private, secret-free Codex environment for GitHub repo `owner/name` at branch `ref`."""
     if not re.fullmatch(r"[\w.\-]+/[\w.\-]+", repo):
         raise ValueError(f"repo must be owner/name, got {repo!r}")
-    gh = run(["gh", "api", f"repos/{repo}", "--jq", ".id"], capture_output=True, text=True, timeout=60,
-             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    gh = run(
+        ["gh", "api", f"repos/{repo}", "--jq", ".id"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     repo_id = (gh.stdout or "").strip()
     if gh.returncode != 0 or not repo_id.isdigit():
         raise RuntimeError(f"gh could not read {repo}: {(gh.stderr or '').strip()[:300]}")
     if not github_link_id:
-        listing = api("GET", "/v1/environment-configs?scope=user&limit=100", run=run).get("data", [])
-        links = [r["github_link_id"] for env in listing for r in env.get("repositories", []) if r.get("github_link_id")]
+        listing = api("GET", "/v1/environment-configs?scope=user&limit=100", run=run).get(
+            "data", []
+        )
+        links = [
+            r["github_link_id"]
+            for env in listing
+            for r in env.get("repositories", [])
+            if r.get("github_link_id")
+        ]
         if not links:
-            raise RuntimeError("no GitHub link found: create the first environment once at chatgpt.com/codex")
+            raise RuntimeError(
+                "no GitHub link found: create the first environment once at chatgpt.com/codex"
+            )
         github_link_id = links[0]
     mount = repo.split("/")[1]
     body = {
-        "name": name, "provider": "caas", "share_settings": "private", "secrets": [],
-        "repositories": [{"github_link_id": github_link_id, "mount_path": mount, "ref": ref,
-                          "repository_id": f"github-{repo_id}"}],
+        "name": name,
+        "provider": "caas",
+        "share_settings": "private",
+        "secrets": [],
+        "repositories": [
+            {
+                "github_link_id": github_link_id,
+                "mount_path": mount,
+                "ref": ref,
+                "repository_id": f"github-{repo_id}",
+            }
+        ],
         "install_script": install_script,
         "start_skill": start_skill or NO_SECRETS_SKILL.format(mount=mount),
-        "network_policy": {"type": "restricted", "presets": ["package_managers"], "egress_rules": []},
+        "network_policy": {
+            "type": "restricted",
+            "presets": ["package_managers"],
+            "egress_rules": [],
+        },
     }
     created = api("POST", "/v1/environment-configs", body, run=run)
     return {"id": created["id"], "name": created.get("name"), "status": created.get("status")}
@@ -135,8 +182,10 @@ def create_environment(name: str, repo: str, ref: str, install_script: str, gith
 def start(brief: str, env: str, message_id: str | None = None, run=subprocess.run) -> str:
     """Create a thread in saved environment `env`, send the brief, return the thread id."""
     message_id = message_id or str(uuid.uuid4())
-    result = _with_text(brief, lambda p: _call(["start", "--env", env, "--message-id", message_id,
-                                                 "--text-file", p], run))
+    result = _with_text(
+        brief,
+        lambda p: _call(["start", "--env", env, "--message-id", message_id, "--text-file", p], run),
+    )
     return result["thread_id"]
 
 
@@ -145,15 +194,32 @@ def send(thread_id: str, message: str, mode: str = "queue", run=subprocess.run) 
     if not THREAD.match(thread_id):
         raise ValueError(f"not a thread id: {thread_id!r}")
     message_id = str(uuid.uuid4())
-    return _with_text(message, lambda p: _call(["send", "--thread", thread_id, "--message-id", message_id,
-                                                 "--text-file", p, "--mode", mode], run))
+    return _with_text(
+        message,
+        lambda p: _call(
+            [
+                "send",
+                "--thread",
+                thread_id,
+                "--message-id",
+                message_id,
+                "--text-file",
+                p,
+                "--mode",
+                mode,
+            ],
+            run,
+        ),
+    )
 
 
 def turns(thread_id: str, run=subprocess.run) -> list[dict]:
     return _call(["turns", "--thread", thread_id, "--limit", "5"], run)["turns"]
 
 
-def items(thread_id: str, turn_id: str | None = None, limit: int = 40, run=subprocess.run) -> list[dict]:
+def items(
+    thread_id: str, turn_id: str | None = None, limit: int = 40, run=subprocess.run
+) -> list[dict]:
     args = ["items", "--thread", thread_id, "--limit", str(limit)]
     if turn_id:
         args += ["--turn", turn_id]
@@ -172,14 +238,20 @@ def classify(turn_list: list[dict], item_list: list[dict]) -> tuple[str, str]:
         return "error", latest.get("error") or "turn failed"
     if status == "Interrupted":
         return "idle", "turn interrupted"
-    agent = [i["item"] for i in item_list if i.get("turn_id") == latest["id"] and i["item"].get("kind") == "agent"]
+    agent = [
+        i["item"]
+        for i in item_list
+        if i.get("turn_id") == latest["id"] and i["item"].get("kind") == "agent"
+    ]
     text = agent[0].get("text", "") if agent else ""  # items are newest first
     if agent and agent[0].get("questions"):
         return "question", text[:300]
     found = list(MARKER.finditer(text))
     if found:
         word, detail = found[-1].group(1).lower(), found[-1].group(2).strip()
-        return {"done": "done", "question": "question", "blocked": "blocked"}[word], detail[:300] or text[:300]
+        return {"done": "done", "question": "question", "blocked": "blocked"}[word], detail[
+            :300
+        ] or text[:300]
     return "idle", text.strip()[:300] or "turn completed"
 
 

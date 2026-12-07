@@ -8,8 +8,16 @@ from ai_sessions.cloudwork.brief import wrap_task
 
 
 def make(name="w1", **kw):
-    base = dict(name=name, harness="claude", remote_id="session_x", cwd="C:/r", branch="cloudwork/w1",
-                task="t", owner=None, created=1.0)
+    base = dict(
+        name=name,
+        harness="claude",
+        remote_id="session_x",
+        cwd="C:/r",
+        branch="cloudwork/w1",
+        task="t",
+        owner=None,
+        created=1.0,
+    )
     base.update(kw)
     return store.Worker(**base)
 
@@ -55,9 +63,16 @@ class StoreTests(unittest.TestCase):
 class BriefTests(unittest.TestCase):
     def test_brief_has_protocol(self):
         text = wrap_task("add a button", "w1", "cloudwork/w1")
-        for needle in ("cloudwork/w1", "CLOUDWORK: DONE", "CLOUDWORK: QUESTION", "CLOUDWORK: BLOCKED",
-                       "never push to main", "add a button", "git fetch origin",
-                       "git checkout -B cloudwork/w1 origin/HEAD"):
+        for needle in (
+            "cloudwork/w1",
+            "CLOUDWORK: DONE",
+            "CLOUDWORK: QUESTION",
+            "CLOUDWORK: BLOCKED",
+            "never push to main",
+            "add a button",
+            "git fetch origin",
+            "git checkout -B cloudwork/w1 origin/HEAD",
+        ):
             self.assertIn(needle, text)
 
 

@@ -8,7 +8,9 @@ MARKERS = ("DONE", "QUESTION", "BLOCKED")
 def wrap_task(task: str, name: str, branch: str, remote: str = "") -> str:
     remote_line = (
         f"- The GitHub repository is {remote}. If `git remote get-url origin` fails, run "
-        f"`git remote add origin {remote}` before pushing.\n" if remote else ""
+        f"`git remote add origin {remote}` before pushing.\n"
+        if remote
+        else ""
     )
     return f"""You are cloud worker "{name}", run by a supervisor session that is not watching you live.
 

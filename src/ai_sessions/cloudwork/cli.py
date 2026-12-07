@@ -32,12 +32,20 @@ def _text_arg(value: str | None, path: str | None) -> str:
 def github_remote(cwd: str, run=subprocess.run) -> str:
     """The checkout's origin as an https GitHub URL, or "" when it is not on GitHub."""
     try:
-        result = run(["git", "remote", "get-url", "origin"], cwd=cwd, capture_output=True, text=True, timeout=20)
+        result = run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
     except (OSError, subprocess.SubprocessError):
         return ""
     url = (result.stdout or "").strip()
-    match = re.match(r"^(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([\w.\-]+/[\w.\-]+?)(?:\.git)?/?$",
-                     url)
+    match = re.match(
+        r"^(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([\w.\-]+/[\w.\-]+?)(?:\.git)?/?$",
+        url,
+    )
     return f"https://github.com/{match.group(1)}.git" if match else ""
 
 
@@ -70,7 +78,11 @@ def cmd_start(args) -> int:
         if not args.env:
             raise SystemExit("--env is required for codex (`cloudwork envs` lists them)")
         # Best-of-N = N independent threads, each its own worker and branch (name-1, name-2, ...).
-        names = [args.name] if args.attempts <= 1 else [f"{args.name}-{i}" for i in range(1, args.attempts + 1)]
+        names = (
+            [args.name]
+            if args.attempts <= 1
+            else [f"{args.name}-{i}" for i in range(1, args.attempts + 1)]
+        )
         for name in names:
             if name in store.load() and not args.replace:
                 raise SystemExit(f"worker {name!r} exists; pass --replace")
@@ -78,16 +90,39 @@ def cmd_start(args) -> int:
         for name in names:
             branch = f"cloudwork/{name}"
             thread_id = codex_cloud.start(wrap_task(task, name, branch, remote=remote), args.env)
-            worker = store.Worker(name=name, harness="codex", remote_id=thread_id, cwd=cwd, branch=branch,
-                                  task=task, owner=args.owner, created=time.time(), env=args.env,
-                                  url=f"https://chatgpt.com/codex/cloud/{thread_id}")
+            worker = store.Worker(
+                name=name,
+                harness="codex",
+                remote_id=thread_id,
+                cwd=cwd,
+                branch=branch,
+                task=task,
+                owner=args.owner,
+                created=time.time(),
+                env=args.env,
+                url=f"https://chatgpt.com/codex/cloud/{thread_id}",
+            )
             store.save(worker, replace=args.replace)
             started.append(worker)
         for worker in started:
-            print(json.dumps(asdict(worker)) if args.json else f"started {worker.name}: {worker.remote_id}")
+            print(
+                json.dumps(asdict(worker))
+                if args.json
+                else f"started {worker.name}: {worker.remote_id}"
+            )
         return 0
-    worker = store.Worker(name=args.name, harness=args.harness, remote_id=remote_id, cwd=cwd, branch=branch,
-                          task=task, owner=args.owner, created=time.time(), env=args.env, url=url)
+    worker = store.Worker(
+        name=args.name,
+        harness=args.harness,
+        remote_id=remote_id,
+        cwd=cwd,
+        branch=branch,
+        task=task,
+        owner=args.owner,
+        created=time.time(),
+        env=args.env,
+        url=url,
+    )
     store.save(worker, replace=args.replace)
     print(json.dumps(asdict(worker)) if args.json else f"started {args.name}: {remote_id}\n{url}")
     return 0
@@ -160,19 +195,29 @@ def cmd_steer(args) -> int:
 def cmd_pull(args) -> int:
     worker = _pick(args)[0]  # both harnesses push cloudwork/<name>; fetch it
     git = shutil.which("git") or "git"
-    result = subprocess.run([git, "fetch", "origin", f"{worker.branch}:{worker.branch}"], cwd=worker.cwd,
-                            capture_output=True, text=True)
+    result = subprocess.run(
+        [git, "fetch", "origin", f"{worker.branch}:{worker.branch}"],
+        cwd=worker.cwd,
+        capture_output=True,
+        text=True,
+    )
     print((result.stdout + result.stderr).strip() or f"fetched {worker.branch}")
     return result.returncode
 
 
 def _notify(worker: store.Worker, sender: str) -> None:
-    text = (f"cloudwork: worker {worker.name} ({worker.harness}) is now {worker.state.upper()}. "
-            f"{worker.summary} | branch {worker.branch} | {worker.url} | "
-            f"next: cloudwork log {worker.name} / steer / pull")
+    text = (
+        f"cloudwork: worker {worker.name} ({worker.harness}) is now {worker.state.upper()}. "
+        f"{worker.summary} | branch {worker.branch} | {worker.url} | "
+        f"next: cloudwork log {worker.name} / steer / pull"
+    )
     sessions = shutil.which("sessions") or "sessions"
-    subprocess.run([sessions, "send", worker.owner, "--from", sender, "--message", text],
-                   capture_output=True, text=True, timeout=60)
+    subprocess.run(
+        [sessions, "send", worker.owner, "--from", sender, "--message", text],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
 
 
 def watch_once(args, refresh_fn=refresh, notify_fn=_notify) -> list[store.Worker]:
@@ -212,13 +257,27 @@ def cmd_env_create(args) -> int:
     name = args.name or repo.split("/")[1]
     if any(env.get("name") == name for env in codex_cloud.environments()):
         raise SystemExit(f"an environment named {name!r} already exists (`cloudwork envs`)")
-    ref = args.ref or subprocess.run(["gh", "api", f"repos/{repo}", "--jq", ".default_branch"], capture_output=True,
-                                     text=True, timeout=60).stdout.strip()
+    ref = (
+        args.ref
+        or subprocess.run(
+            ["gh", "api", f"repos/{repo}", "--jq", ".default_branch"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout.strip()
+    )
     if not ref:
         raise SystemExit("could not read the default branch; pass --ref")
-    script = (_text_arg(None, args.install_script_file) if args.install_script_file
-              else codex_cloud.default_install_script(cwd, repo.split("/")[1]))
-    print(json.dumps(codex_cloud.create_environment(name, repo, ref, script, args.github_link), indent=2))
+    script = (
+        _text_arg(None, args.install_script_file)
+        if args.install_script_file
+        else codex_cloud.default_install_script(cwd, repo.split("/")[1])
+    )
+    print(
+        json.dumps(
+            codex_cloud.create_environment(name, repo, ref, script, args.github_link), indent=2
+        )
+    )
     return 0
 
 
@@ -230,12 +289,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--harness", choices=("claude", "codex"), required=True)
     p.add_argument("--name", required=True)
     p.add_argument("--cwd", default=".")
-    p.add_argument("--session", help="Claude: adopt a cse_/session_ id from RemoteTrigger run and send it the brief")
-    p.add_argument("--via", choices=("pty", "routine"), default="pty",
-                   help="Claude launch when no --session: pseudo-console (default) or headless routine relay "
-                        "(works only where routine runs are pre-approved)")
+    p.add_argument(
+        "--session",
+        help="Claude: adopt a cse_/session_ id from RemoteTrigger run and send it the brief",
+    )
+    p.add_argument(
+        "--via",
+        choices=("pty", "routine"),
+        default="pty",
+        help="Claude launch when no --session: pseudo-console (default) or headless routine relay "
+        "(works only where routine runs are pre-approved)",
+    )
     p.add_argument("--env", help="Codex cloud environment id")
-    p.add_argument("--attempts", type=int, default=1, help="Codex best-of-N (N workers named NAME-1..N)")
+    p.add_argument(
+        "--attempts", type=int, default=1, help="Codex best-of-N (N workers named NAME-1..N)"
+    )
     p.add_argument("--owner", help="supervisor address (harness:session-id) to notify")
     p.add_argument("--replace", action="store_true")
     p.add_argument("--json", action="store_true")
@@ -246,16 +314,24 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("envs", help="list Codex cloud environments")
     p.set_defaults(func=lambda args: print(json.dumps(codex_cloud.environments(), indent=2)) or 0)
 
-    p = sub.add_parser("env-create", help="create a private, secret-free Codex environment for this repo")
+    p = sub.add_parser(
+        "env-create", help="create a private, secret-free Codex environment for this repo"
+    )
     p.add_argument("--cwd", default=".")
     p.add_argument("--name", help="environment name (default: the repo name)")
     p.add_argument("--ref", help="branch to check out (default: the repo's GitHub default branch)")
-    p.add_argument("--install-script-file", help="setup script (default: guessed from package.json/pyproject)")
-    p.add_argument("--github-link", default="", help="ChatGPT GitHub link id (default: reuse an existing one)")
+    p.add_argument(
+        "--install-script-file", help="setup script (default: guessed from package.json/pyproject)"
+    )
+    p.add_argument(
+        "--github-link", default="", help="ChatGPT GitHub link id (default: reuse an existing one)"
+    )
     p.set_defaults(func=cmd_env_create)
 
-    for name, func, helptext in (("list", cmd_list, "list workers from the store"),
-                                 ("status", cmd_status, "fetch and classify state")):
+    for name, func, helptext in (
+        ("list", cmd_list, "list workers from the store"),
+        ("status", cmd_status, "fetch and classify state"),
+    ):
         p = sub.add_parser(name, help=helptext)
         p.add_argument("name", nargs="?")
         p.add_argument("--owner")

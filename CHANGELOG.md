@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.23.0 — 2026-12-06
+
+- Add `cloudwork`: start, watch, steer and pull Claude Code cloud and Codex cloud worker sessions from a supervisor on this PC.
+- Claude workers start from routines API runs; Codex workers use the bundled `codex-cloud-client` (`tools/codex-cloud`).
+- Workers start from the latest `origin`, not a cached snapshot, and are told the GitHub remote in their brief.
+- Detect workers waiting on a web permission prompt.
+- `cloudwork env-create` creates private, secret-free Codex cloud environments by API.
+
 ## 3.22.10 — 2026-12-06
 
 - `ses --reset` is an alias for `ses --restart`.

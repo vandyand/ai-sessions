@@ -9,12 +9,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-LINE = re.compile(r"^\[(?P<ts>[0-9T:\-\.]+Z?)\]\s+(?P<kind>[a-z_]+(?: prompt)?)(?:\[[^\]]*\])?(?:\s+[\w\-]+)?"
-                  r"(?:\s*ERROR)?:\s?(?P<text>.*)$")
+LINE = re.compile(
+    r"^\[(?P<ts>[0-9T:\-\.]+Z?)\]\s+(?P<kind>[a-z_]+(?: prompt)?)(?:\[[^\]]*\])?(?:\s+[\w\-]+)?"
+    r"(?:\s*ERROR)?:\s?(?P<text>.*)$"
+)
 # The condensed log flattens newlines and truncates long lines ("… [+N chars]"), so the
 # marker is matched anywhere and its detail stops at the next marker or truncation note.
-MARKER = re.compile(r"CLOUDWORK:\s*(DONE|QUESTION|BLOCKED)\b\s*(.*?)(?=CLOUDWORK:|…\s*\[\+\d+ chars\]|$)",
-                    re.DOTALL)
+MARKER = re.compile(
+    r"CLOUDWORK:\s*(DONE|QUESTION|BLOCKED)\b\s*(.*?)(?=CLOUDWORK:|…\s*\[\+\d+ chars\]|$)", re.DOTALL
+)
 KINDS = {"user", "assistant", "result", "env", "init", "tool_use", "tool_result"}
 ALIASES = {"permission prompt": "permission"}
 
@@ -56,7 +59,9 @@ def classify(events: list[Event]) -> tuple[str, str]:
         # A permission prompt with nothing after it means the worker waits for a human in the web UI.
         tail = events[last_user + 1 :]
         prompts = [i for i, e in enumerate(tail) if e.kind == "permission"]
-        if prompts and all(e.kind not in ("tool_result", "assistant") for e in tail[prompts[-1] + 1 :]):
+        if prompts and all(
+            e.kind not in ("tool_result", "assistant") for e in tail[prompts[-1] + 1 :]
+        ):
             return "permission", tail[prompts[-1]].text[:300]
         return "running", ""
     if "is_error=true" in events[last_result].text:

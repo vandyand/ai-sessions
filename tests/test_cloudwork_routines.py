@@ -7,11 +7,17 @@ from unittest.mock import patch
 
 from ai_sessions.cloudwork import claude_cloud, routines
 
-CREATE_OUT = ('HTTP 200\n{"outcome":"CREATE_TRIGGER_OUTCOME_CREATED","trigger":{"id":"trig_01U5gVnUK6L7CPiCBxoWVe82",'
-              '"name":"cloudwork: vandyand/meme-generator"}}\n')
-RUN_OUT = ('HTTP 200\n{"conversation_id":"","session_id":"cse_01QUQt5bYdQaDu3EZsC3DbYs",'
-           '"trigger":{"id":"trig_01U5gVnUK6L7CPiCBxoWVe82"}}\n')
-STEER_OUT = '{"ok":true,"session_id":"cse_01QUQt5bYdQaDu3EZsC3DbYs","url":"https://claude.ai/code/x"}\n'
+CREATE_OUT = (
+    'HTTP 200\n{"outcome":"CREATE_TRIGGER_OUTCOME_CREATED","trigger":{"id":"trig_01U5gVnUK6L7CPiCBxoWVe82",'
+    '"name":"cloudwork: vandyand/meme-generator"}}\n'
+)
+RUN_OUT = (
+    'HTTP 200\n{"conversation_id":"","session_id":"cse_01QUQt5bYdQaDu3EZsC3DbYs",'
+    '"trigger":{"id":"trig_01U5gVnUK6L7CPiCBxoWVe82"}}\n'
+)
+STEER_OUT = (
+    '{"ok":true,"session_id":"cse_01QUQt5bYdQaDu3EZsC3DbYs","url":"https://claude.ai/code/x"}\n'
+)
 
 
 class FakeRun:
@@ -38,8 +44,10 @@ class RoutineTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_repo_url_normalizes_and_rejects(self):
-        self.assertEqual(routines.repo_url("https://github.com/vandyand/brickgen.git"),
-                         "https://github.com/vandyand/brickgen")
+        self.assertEqual(
+            routines.repo_url("https://github.com/vandyand/brickgen.git"),
+            "https://github.com/vandyand/brickgen",
+        )
         with self.assertRaises(ValueError):
             routines.repo_url("")
 
@@ -52,16 +60,24 @@ class RoutineTests(unittest.TestCase):
 
     def test_first_start_creates_routine_runs_it_and_steers_the_brief(self):
         run = FakeRun([CREATE_OUT, RUN_OUT, STEER_OUT])
-        sid, url = routines.start("THE BRIEF", "https://github.com/vandyand/meme-generator.git", ".", run)
+        sid, url = routines.start(
+            "THE BRIEF", "https://github.com/vandyand/meme-generator.git", ".", run
+        )
         self.assertEqual(sid, "cse_01QUQt5bYdQaDu3EZsC3DbYs")
         self.assertEqual(url, "https://claude.ai/code/cse_01QUQt5bYdQaDu3EZsC3DbYs")
         self.assertIn("action create", run.calls[0][2])
         self.assertIn("trig_01U5gVnUK6L7CPiCBxoWVe82", run.calls[1][2])
-        self.assertNotIn("THE BRIEF", run.calls[0][2] + run.calls[1][2])  # the relay never carries the brief
-        self.assertEqual(run.calls[2][1:5], ["-p", "THE BRIEF", "--cloud", "cse_01QUQt5bYdQaDu3EZsC3DbYs"])
+        self.assertNotIn(
+            "THE BRIEF", run.calls[0][2] + run.calls[1][2]
+        )  # the relay never carries the brief
+        self.assertEqual(
+            run.calls[2][1:5], ["-p", "THE BRIEF", "--cloud", "cse_01QUQt5bYdQaDu3EZsC3DbYs"]
+        )
 
     def test_second_start_reuses_saved_routine(self):
-        routines._save_id("https://github.com/vandyand/meme-generator", "trig_01U5gVnUK6L7CPiCBxoWVe82")
+        routines._save_id(
+            "https://github.com/vandyand/meme-generator", "trig_01U5gVnUK6L7CPiCBxoWVe82"
+        )
         run = FakeRun([RUN_OUT, STEER_OUT])
         routines.start("b", "https://github.com/vandyand/meme-generator", ".", run)
         self.assertEqual(len(run.calls), 2)

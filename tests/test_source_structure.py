@@ -4,7 +4,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = ROOT / "src" / "ai_sessions"
-EXCLUDED_SUBPACKAGES = {"harnesses"}
+# cloudwork drives specific cloud products (Claude routines, Codex cloud) by design.
+EXCLUDED_SUBPACKAGES = {"harnesses", "cloudwork"}
 GENERIC_MODULES = tuple(
     sorted(
         path.relative_to(ROOT).as_posix()

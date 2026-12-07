@@ -5,9 +5,11 @@ from unittest.mock import patch
 
 from ai_sessions.cloudwork import claude_cloud, codex_cloud
 
-REAL = ("\x1b]0;claude\x07\x1b7Created cloud session: Cloudwork probe\r\n"
-        "View: https://claude.ai/code/session_01QUQt5XmQVru37LZCxa1w7x?from=cli&m=0\r\n"
-        "Resume with: claude --teleport session_01QUQt5XmQVru37LZCxa1w7x\r\n\x1b(B\x1b[>4m")
+REAL = (
+    "\x1b]0;claude\x07\x1b7Created cloud session: Cloudwork probe\r\n"
+    "View: https://claude.ai/code/session_01QUQt5XmQVru37LZCxa1w7x?from=cli&m=0\r\n"
+    "Resume with: claude --teleport session_01QUQt5XmQVru37LZCxa1w7x\r\n\x1b(B\x1b[>4m"
+)
 
 
 class FakeProc:
@@ -73,16 +75,32 @@ class ClaudeTests(unittest.TestCase):
 
     def test_steer_rejects_not_ok(self):
         with self.assertRaises(RuntimeError):
-            claude_cloud.steer("session_01QUQt5XmQVru37LZCxa1w7x", "hi", "C:/r",
-                               run=lambda *a, **k: done('{"ok":false}'))
-        claude_cloud.steer("session_01QUQt5XmQVru37LZCxa1w7x", "hi", "C:/r",
-                           run=lambda *a, **k: done('{"ok":true,"session_id":"x"}'))
+            claude_cloud.steer(
+                "session_01QUQt5XmQVru37LZCxa1w7x",
+                "hi",
+                "C:/r",
+                run=lambda *a, **k: done('{"ok":false}'),
+            )
+        claude_cloud.steer(
+            "session_01QUQt5XmQVru37LZCxa1w7x",
+            "hi",
+            "C:/r",
+            run=lambda *a, **k: done('{"ok":true,"session_id":"x"}'),
+        )
 
     def test_fetch_log_validates_id(self):
         with self.assertRaises(ValueError):
-            claude_cloud.fetch_log("session_x; rm -rf", "C:/r", run=lambda *a, **k: done("HTTP 200"))
-        self.assertIn("HTTP 200", claude_cloud.fetch_log("session_01QUQt5XmQVru37LZCxa1w7x", "C:/r",
-                                                         run=lambda *a, **k: done("HTTP 200\n...")))
+            claude_cloud.fetch_log(
+                "session_x; rm -rf", "C:/r", run=lambda *a, **k: done("HTTP 200")
+            )
+        self.assertIn(
+            "HTTP 200",
+            claude_cloud.fetch_log(
+                "session_01QUQt5XmQVru37LZCxa1w7x",
+                "C:/r",
+                run=lambda *a, **k: done("HTTP 200\n..."),
+            ),
+        )
 
 
 def ok(result):
@@ -99,8 +117,13 @@ class CodexTests(unittest.TestCase):
             seen["text"] = open(argv[argv.index("--text-file") + 1], encoding="utf-8").read()
             return ok({"thread_id": "thr_abc12345", "admission": {"outcome": "started"}})
 
-        self.assertEqual(codex_cloud.start("THE BRIEF", "asenvcfg_1", "mid-1", run=run), "thr_abc12345")
-        self.assertEqual(seen["argv"][:6], ["codex-cloud", "start", "--env", "asenvcfg_1", "--message-id", "mid-1"])
+        self.assertEqual(
+            codex_cloud.start("THE BRIEF", "asenvcfg_1", "mid-1", run=run), "thr_abc12345"
+        )
+        self.assertEqual(
+            seen["argv"][:6],
+            ["codex-cloud", "start", "--env", "asenvcfg_1", "--message-id", "mid-1"],
+        )
         self.assertEqual(seen["text"], "THE BRIEF")
 
     def test_tool_error_raises(self):
@@ -110,16 +133,28 @@ class CodexTests(unittest.TestCase):
 
     def test_classify(self):
         turn = {"id": "t1", "status": "Completed"}
+
         def agent(text, q=None):
             return {"turn_id": "t1", "item": {"kind": "agent", "text": text, "questions": q}}
+
         self.assertEqual(codex_cloud.classify([], [])[0], "starting")
-        self.assertEqual(codex_cloud.classify([{"id": "t1", "status": "InProgress"}], [])[0], "running")
-        self.assertEqual(codex_cloud.classify([{"id": "t1", "status": "Failed", "error": "boom"}], []),
-                         ("error", "boom"))
-        self.assertEqual(codex_cloud.classify([turn], [agent("work\nCLOUDWORK: DONE tests 3/3")]),
-                         ("done", "tests 3/3"))
-        self.assertEqual(codex_cloud.classify([turn], [agent("CLOUDWORK: QUESTION which db?")])[0], "question")
-        self.assertEqual(codex_cloud.classify([turn], [agent("pick one", [{"title": "a"}])])[0], "question")
+        self.assertEqual(
+            codex_cloud.classify([{"id": "t1", "status": "InProgress"}], [])[0], "running"
+        )
+        self.assertEqual(
+            codex_cloud.classify([{"id": "t1", "status": "Failed", "error": "boom"}], []),
+            ("error", "boom"),
+        )
+        self.assertEqual(
+            codex_cloud.classify([turn], [agent("work\nCLOUDWORK: DONE tests 3/3")]),
+            ("done", "tests 3/3"),
+        )
+        self.assertEqual(
+            codex_cloud.classify([turn], [agent("CLOUDWORK: QUESTION which db?")])[0], "question"
+        )
+        self.assertEqual(
+            codex_cloud.classify([turn], [agent("pick one", [{"title": "a"}])])[0], "question"
+        )
         self.assertEqual(codex_cloud.classify([turn], [agent("just text")])[0], "idle")
 
     def test_create_environment_is_private_and_secret_free(self):
@@ -130,11 +165,31 @@ class CodexTests(unittest.TestCase):
                 return done("1265440789\n")
             path = argv[argv.index("--path") + 1]
             if argv[argv.index("--method") + 1] == "GET":
-                return ok({"status": "ok", "body": {"data": [{"id": "e1", "repositories": [
-                    {"github_link_id": "link_x", "repository_id": "github-1"}]}]}})
+                return ok(
+                    {
+                        "status": "ok",
+                        "body": {
+                            "data": [
+                                {
+                                    "id": "e1",
+                                    "repositories": [
+                                        {"github_link_id": "link_x", "repository_id": "github-1"}
+                                    ],
+                                }
+                            ]
+                        },
+                    }
+                )
             seen["path"] = path
-            seen["body"] = json.loads(open(argv[argv.index("--body-file") + 1], encoding="utf-8").read())
-            return ok({"status": "ok", "body": {"id": "u~asenvcfg_new", "name": "repo", "status": "ready"}})
+            seen["body"] = json.loads(
+                open(argv[argv.index("--body-file") + 1], encoding="utf-8").read()
+            )
+            return ok(
+                {
+                    "status": "ok",
+                    "body": {"id": "u~asenvcfg_new", "name": "repo", "status": "ready"},
+                }
+            )
 
         out = codex_cloud.create_environment("repo", "owner/repo", "main", "#!/bin/bash\n", run=run)
         self.assertEqual(out["id"], "u~asenvcfg_new")
@@ -143,15 +198,24 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(body["secrets"], [])
         self.assertEqual(body["share_settings"], "private")
         self.assertEqual(body["network_policy"]["egress_rules"], [])
-        self.assertEqual(body["repositories"][0], {"github_link_id": "link_x", "mount_path": "repo", "ref": "main",
-                                                   "repository_id": "github-1265440789"})
+        self.assertEqual(
+            body["repositories"][0],
+            {
+                "github_link_id": "link_x",
+                "mount_path": "repo",
+                "ref": "main",
+                "repository_id": "github-1265440789",
+            },
+        )
 
     def test_create_environment_rejects_bad_repo(self):
         with self.assertRaises(ValueError):
             codex_cloud.create_environment("x", "not a repo", "main", "", run=lambda *a, **k: None)
 
     def test_api_error_status_raises(self):
-        bad = ok({"status": "HTTP status client error (400 Bad Request)", "body": {"detail": "nope"}})
+        bad = ok(
+            {"status": "HTTP status client error (400 Bad Request)", "body": {"detail": "nope"}}
+        )
         with self.assertRaisesRegex(RuntimeError, "400"):
             codex_cloud.api("POST", "/v1/environment-configs", {"a": 1}, run=lambda *a, **k: bad)
 
