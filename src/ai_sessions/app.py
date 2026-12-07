@@ -6907,7 +6907,24 @@ def compress_idle(sessions: list[Session], config: LaunchConfig, *, dry_run: boo
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sessions",
-        description="Search, browse, and resume local Claude Code, Codex, OpenCode, and Grok sessions.",
+        usage="sessions [OPTIONS]  |  sessions COMMAND ...  (ses is the same program)",
+        description=textwrap.dedent(
+            """            Search, browse, and resume local Claude Code, Codex, OpenCode, and Grok sessions.
+
+            Start here:
+              ses                                  browse sessions and resume one
+              ses project list                     project handles and their folders
+              ses new claude --project lego        new session in a project (lego-ses-N)
+              ses new codex -p lego --role wrk     new worker in a project (lego-wrk-N)
+              ses list lego                        a project's sessions and handles
+              ses open lego-wrk-2                  resume one by handle
+              ses recent NAME                      recently launched sessions
+
+            Commands (each has --help): new, list, open, recent, project, handle,
+            whoami, identify, send, reply, thread, messaging, desk, workspace,
+            delete, restart/reset. Separate tool: cloudwork --help.
+            """
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=textwrap.dedent(
             """

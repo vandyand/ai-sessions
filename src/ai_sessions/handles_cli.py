@@ -4,10 +4,39 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections import Counter
 from pathlib import Path
+
+
+def project_directory(project: dict) -> str:
+    return str(project.get("directory") or project.get("root") or "")
+
+
+def is_scratch_project(project: dict) -> bool:
+    """Temporary and internal folders that became projects only because a session ran there."""
+    import tempfile
+
+    from .paths import APP_CACHE_DIR, APP_CONFIG_DIR
+
+    directory = os.path.normcase(os.path.abspath(project_directory(project) or "."))
+    for root in (tempfile.gettempdir(), str(APP_CONFIG_DIR), str(APP_CACHE_DIR)):
+        root = os.path.normcase(os.path.abspath(root))
+        if directory == root or directory.startswith(root + os.sep):
+            return True
+    return False
+
+
+def find_project(store, handle: str) -> dict:
+    for project in store.projects():
+        if str(project["handle"]).casefold() == handle.casefold():
+            return project
+    raise ValueError(
+        f"No project with handle {handle!r}. See `ses project list`, or register a folder "
+        f"with `ses project add {handle} --directory PATH`."
+    )
 
 
 def catalog():
@@ -49,10 +78,15 @@ def main(argv=None):
     opening.add_argument("--dry-run", action="store_true")
     projects = commands.add_parser("project")
     actions = projects.add_subparsers(dest="operation", required=True)
-    actions.add_parser("list")
-    add = actions.add_parser("add")
-    add.add_argument("handle")
-    add.add_argument("--directory", required=True, type=Path)
+    project_listing = actions.add_parser(
+        "list", help="Show project handles, their folders and session counts"
+    )
+    project_listing.add_argument(
+        "--all", action="store_true", help="Also show temporary and internal folders"
+    )
+    add = actions.add_parser("add", help="Give a project folder a handle")
+    add.add_argument("handle", help="1-5 letters or digits, such as lego")
+    add.add_argument("--directory", required=True, type=Path, help="The project's folder")
     rename = actions.add_parser("set")
     rename.add_argument("old")
     rename.add_argument("new")
@@ -146,9 +180,16 @@ def main(argv=None):
         store = state.handles if hasattr(state, "handles") else HandleStore()
         if args.action == "project":
             if args.operation == "list":
-                for project in store.projects():
+                projects = store.projects()
+                shown = [p for p in projects if args.all or not is_scratch_project(p)]
+                for project in shown:
+                    count = int(project.get("session_count") or 0)
+                    print(f"{project['handle']:<8} {count:>4}  {project_directory(project)}")
+                hidden = len(projects) - len(shown)
+                if hidden:
                     print(
-                        f"{project['handle']:<8} {project.get('directory', project.get('root', ''))}"
+                        f"({hidden} temporary or internal folders hidden; ses project list --all)",
+                        file=sys.stderr,
                     )
             elif args.operation == "add":
                 store.add_project(args.handle, str(args.directory.resolve()))

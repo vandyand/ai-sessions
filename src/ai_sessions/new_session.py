@@ -90,10 +90,31 @@ def _started(pid):
     return process_started(pid)
 
 
+# Set by `sessions new --project`: (project handle, role, session IDs already assigned).
+_assignment: tuple[str, str | None, set[str]] | None = None
+
+
 def _remember(item, tool, pid, started, restart_error):
     from .detached import remember
 
+    _assign(item)
     remember(item, tool, pid, started, restart_error=restart_error, new_launcher=True)
+
+
+def _assign(item):
+    """File a newly identified session under the project it was started for."""
+    if _assignment is None:
+        return
+    project, role, done = _assignment
+    if item.session_id in done:
+        return
+    done.add(item.session_id)
+    from .handles import HandleStore
+
+    try:
+        HandleStore().assign(item, project, role=role)
+    except (OSError, ValueError) as error:
+        print(f"sessions: could not file the session under {project}: {error}", file=sys.stderr)
 
 
 def _closed(pid):
@@ -481,6 +502,19 @@ def run(tool, arguments):
         seeded = current
 
 
+NEW_EXAMPLES = """\
+examples:
+  ses project list                         see project handles and their folders
+  ses new claude --project lego            new Claude session in lego's folder (lego-ses-N)
+  ses new codex -p lego --role wrk         new Codex worker (lego-wrk-N)
+  ses new grok -p lego -- --permission-mode bypassPermissions
+  ses project add lego --directory C:\\projects\\lego   register a folder first
+
+Without --project the session starts in the current folder and joins that
+folder's project (its Git repository). Native options go after --.
+"""
+
+
 def main(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
     native = []
@@ -489,7 +523,12 @@ def main(argv=None):
         raw, native = raw[:split], raw[split + 1 :]
     parser = argparse.ArgumentParser(
         prog="sessions new",
-        description="Start a native session with sesres support; native CLI arguments follow --.",
+        description=(
+            "Start a native session with sesres support, optionally in a project. "
+            "Native CLI arguments follow --."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=NEW_EXAMPLES,
     )
     parser.add_argument(
         "tool",
@@ -497,8 +536,35 @@ def main(argv=None):
             adapter.name for adapter in REGISTRY.adapters() if callable(adapter.current_session)
         ],
     )
+    parser.add_argument(
+        "--project",
+        "-p",
+        metavar="HANDLE",
+        help="start in this project's folder and file the session under it (see ses project list)",
+    )
+    parser.add_argument(
+        "--role",
+        choices=("sup", "mgr", "wrk", "ses"),
+        help="team role for the session's handle, such as wrk for lego-wrk-2 (default: ses)",
+    )
     args = parser.parse_args(raw)
+    global _assignment
     try:
+        if args.role and not args.project:
+            raise ValueError("--role needs --project.")
+        if args.project:
+            from .handles import HandleStore
+            from .handles_cli import find_project, project_directory
+
+            project = find_project(HandleStore(), args.project)
+            directory = project_directory(project)
+            if not directory or not os.path.isdir(directory):
+                raise ValueError(
+                    f"Project {project['handle']}'s folder {directory!r} does not exist."
+                )
+            os.chdir(directory)
+            _assignment = (str(project["handle"]), args.role, set())
+            print(f"sessions: starting in {project['handle']} ({directory})", file=sys.stderr)
         return run(args.tool, native)
     except (OSError, ValueError) as error:
         print(f"sessions: {error}", file=sys.stderr)
