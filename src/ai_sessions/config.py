@@ -199,11 +199,16 @@ class LaunchConfig:
 
         if not isinstance(adapter.interactive_command, Unsupported):
             result = adapter.interactive_command(result)
-        if self.mode == "dangerous":
-            result.extend(adapter.dangerous_args)
-        elif self.mode == "custom":
-            result.extend(profile.custom_args)
+        result.extend(self.mode_args(provider, adapter=adapter, profile=profile))
         return result
+
+    def mode_args(self, provider: str, *, adapter: Any = None, profile: Any = None) -> list[str]:
+        """Native arguments the current launch mode adds for a provider."""
+        if self.mode == "dangerous":
+            return list((adapter or REGISTRY.get(provider)).dangerous_args)
+        if self.mode == "custom":
+            return list((profile or self._profile(provider)).custom_args)
+        return []
 
     def provider_command(self, provider: str) -> list[str]:
         """Configured maintenance-safe command argv without launch-mode flags."""

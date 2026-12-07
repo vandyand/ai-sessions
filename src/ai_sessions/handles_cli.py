@@ -53,14 +53,33 @@ def _clip(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
-def print_projects(projects, items, *, show_all=False):
-    """Projects by latest activity, each with its newest session title."""
+def is_home_folder(folder: str) -> bool:
+    home = os.path.normcase(os.path.abspath(os.path.expanduser("~")))
+    return os.path.normcase(os.path.abspath(folder or ".")) == home
+
+
+def home_relative(folder: str) -> str:
+    """Show a folder under the home directory as ``~`` plus the rest of its path."""
+    home = os.path.abspath(os.path.expanduser("~"))
+    if not folder or folder.startswith("\\\\"):
+        return folder
+    full = os.path.abspath(folder)
+    if os.path.normcase(full).startswith(os.path.normcase(home) + os.sep):
+        return "~" + full[len(home) :]
+    return folder
+
+
+def project_summaries(projects, items, *, show_all=False):
+    """Projects newest-first as ``(updated, project, newest session)``, and how many were hidden.
+
+    Temporary and internal folders are hidden unless ``show_all``; the newest
+    session is ``None`` for a project with no indexed sessions.
+    """
     latest = {}
     for item in items:
         key = (item.project_handle or "").casefold()
         if key and (key not in latest or item.updated > latest[key].updated):
             latest[key] = item
-    home = os.path.normcase(os.path.abspath(os.path.expanduser("~")))
     rows = []
     hidden = 0
     for project in projects:
@@ -68,17 +87,32 @@ def print_projects(projects, items, *, show_all=False):
             hidden += 1
             continue
         newest = latest.get(str(project["handle"]).casefold())
-        folder = project_directory(project)
-        if os.path.normcase(os.path.abspath(folder or ".")) == home:
-            folder += "  (home folder: sessions started there)"
-        rows.append((newest.updated if newest else 0, project, newest, folder))
+        rows.append((newest.updated if newest else 0, project, newest))
     rows.sort(key=lambda row: row[0], reverse=True)
+    return rows, hidden
+
+
+def print_projects(projects, items, *, show_all=False):
+    """Projects by latest activity, each with its newest session title."""
+    import shutil
+
+    summaries, hidden = project_summaries(projects, items, show_all=show_all)
+    # Stay one column short of the terminal so nothing wraps under the columns.
+    room = max(20, shutil.get_terminal_size((100, 24)).columns - 36)
+    rows = []
+    for updated, project, newest in summaries:
+        folder = project_directory(project)
+        if is_home_folder(folder):
+            folder = "~  (home folder: sessions started there)"
+        else:
+            folder = home_relative(folder)
+        rows.append((updated, project, newest, folder))
     print(f"{'PROJECT':<12} {'SESSIONS':>8}  {'LAST USED':<10}  LATEST SESSION / FOLDER")
     for updated, project, newest, folder in rows:
         count = int(project.get("session_count") or 0)
-        title = _clip(newest.title, 70) if newest else "(no sessions)"
+        title = _clip(newest.title, room) if newest else "(no sessions)"
         print(f"{project['handle']:<12} {count:>8}  {_when(updated):<10}  {title}")
-        print(f"{'':<34}{folder}")
+        print(f"{'':<34}{_clip(folder, room)}")
     if hidden:
         print(
             f"({hidden} temporary or internal folders hidden; ses project list --all). "

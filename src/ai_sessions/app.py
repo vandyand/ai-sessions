@@ -70,6 +70,7 @@ from .paths import (
     IS_WINDOWS,
     STATE_FILE,
 )
+from .projects_view import PROJECT_HELP, ProjectsView
 from .registry import REGISTRY
 from .retention import acquire_lock, note_opened, release_lock, run_sweep, start_background_sweep
 
@@ -3666,7 +3667,7 @@ _NAVIGATION_KEYS = frozenset(
 )
 
 
-class Browser:
+class Browser(ProjectsView):
     def __init__(
         self,
         screen: Any,
@@ -3708,6 +3709,7 @@ class Browser:
         self.expanded: set[str] = set()
         self.project_focus = ""
         self.searching = False
+        self._projects_init()
         self.message = (
             "Loading sessions…"
             if refresh is not None and not sessions
@@ -3791,6 +3793,7 @@ class Browser:
         stamp = _file_stamp(self.state.slugs.path)
         if stamp == self._handle_stamp:
             return False
+        self._project_list = None
         from .references import native_key
 
         previous = self.selected_id()
@@ -4115,6 +4118,9 @@ class Browser:
         )
 
     def keep_selection(self, previous_id: str = "", *, fallback_id: str = "") -> None:
+        if self.view == "projects":
+            self.keep_project_selection(previous_id)
+            return
         items = self.view_rows()
         if previous_id:
             member_parent = previous_id.split("/member:", 1)[0] if "/member:" in previous_id else ""
@@ -4146,7 +4152,7 @@ class Browser:
             self.selected = min(self.selected, max(0, len(items) - 1))
 
     def selected_id(self) -> str:
-        items = self.view_rows()
+        items = self.project_rows() if self.view == "projects" else self.view_rows()
         if items and 0 <= self.selected < len(items):
             return items[self.selected].row_id
         return ""
@@ -4171,6 +4177,9 @@ class Browser:
         return True
 
     def draw(self) -> None:
+        if self.view == "projects":
+            self.draw_projects()
+            return
         self.screen.erase()
         height, width = self.screen.getmaxyx()
         rows = self.view_rows()
@@ -4490,7 +4499,7 @@ class Browser:
 
         footer = self.message or (
             "Enter open  m messages  t tools  i details  f focus  Space/Right expand  Left collapse  "
-            "Ctrl-F search  r rename  R rules  h hide  Z compress  q quit  ? help"
+            "Ctrl-F search  r rename  R rules  h hide  Z compress  P projects  q quit  ? help"
         )
         if not self.message and len(footer) > width - 2:
             footer = "Enter open  m messages  / search  t tools  R rules  q quit  ? help"
@@ -5351,6 +5360,7 @@ class Browser:
             ("i", "Details", "Show project, status, activity, lineage, native IDs, and storage"),
             ("m", "Messages", "Preview messages from the selected session"),
             ("f", "Project", "Focus the selected project; press again to show all projects"),
+            *PROJECT_HELP,
             ("↑/↓ or j/k", "Move", "Move through sessions"),
             ("PgUp/PgDn", "Jump", "Move by a page; Home/End jump"),
             ("ACTIVITY", "Activity", "xt yc zp = turns, compactions, semantic user prompts"),
@@ -5398,6 +5408,8 @@ class Browser:
             ("y / other", "Confirmation", "Press y to confirm; any other key cancels"),
             ("q", "Quit", "Quit"),
         ]
+        if getattr(self, "view", "sessions") == "projects":
+            lines = [*PROJECT_HELP, *(line for line in lines if line not in PROJECT_HELP)]
         offset = 0
         while True:
             height, width = self.screen.getmaxyx()
@@ -5558,6 +5570,56 @@ class Browser:
             return None
         return replace(item, is_open=False, open_pid=0)
 
+    def open_view_row(self, chosen_row: ViewRow) -> Session | None:
+        """Carry out Enter on one session row; return the session to launch, if any."""
+        chosen = chosen_row.target
+        if chosen is None:
+            if chosen_row.expandable:
+                self.expanded.add(chosen_row.row_id)
+                self.keep_selection(chosen_row.row_id)
+                self.message = "Group expanded; choose a native session."
+                return None
+            elif (
+                chosen_row.representative.conversation_blocker or chosen_row.representative.diverged
+            ) and len(chosen_row.members) == 1:
+                chosen = self.confirm_recovery(chosen_row)
+                if chosen is None:
+                    return None
+            else:
+                self.message = blocked_row_message(chosen_row)
+                return None
+        chosen = self.restore_to_open(chosen_row, chosen)
+        if chosen is None:
+            return None
+        if chosen.is_open and IS_WINDOWS:
+            # Windows Terminal cannot be asked to raise one tab, so
+            # resume here instead, once the running copy has stopped:
+            # two writers on one session interleave its history.
+            chosen = self.confirm_take_over(chosen)
+            detect_open_sessions(self.sessions)
+            if chosen is None:
+                return None
+        elif chosen.is_open:
+            focused, message = focus_open_session(chosen, self.launch_config)
+            if focused:
+                # The desktop focus moves away from this browser, but
+                # keep it alive so returning to its terminal preserves
+                # the current query, filters, and selection.
+                self.message = message
+                detect_open_sessions(self.sessions)
+                return None
+            self.message = message
+            detect_open_sessions(self.sessions)
+            return None
+        if chosen.cwd and not Path(chosen.cwd).is_dir():
+            chosen = self.confirm_missing(chosen)
+        if chosen:
+            self.exact_native_selection = (
+                len(chosen_row.all_members) == 1 and active_launch_tool(chosen) == chosen.tool
+            )
+            return chosen
+        return None
+
     def run(self) -> Session | None:
         self._set_input_timeout(100 if self.refresh is not None else 1000)
         rows_changed = True
@@ -5587,7 +5649,7 @@ class Browser:
             if not self._keeps_rows(key):
                 self._rows_memo = False
                 rows_changed = True
-            rows = self.view_rows()
+            rows = self._current_rows()
             page = max(1, self.screen.getmaxyx()[0] - 12)
 
             if key in (curses.KEY_UP, "\x10") or (not self.searching and key == "k"):
@@ -5602,6 +5664,12 @@ class Browser:
                 self.selected = 0
             elif key == curses.KEY_END or (not self.searching and key == "G"):
                 self.selected = max(0, len(rows) - 1)
+            elif not self.searching and key == "P":
+                self.toggle_view()
+            elif self.handles_project_key(key):
+                outcome = self.project_key(key)
+                if outcome is not None:
+                    return outcome
             elif not self.searching and key in (" ", curses.KEY_RIGHT):
                 if not self.toggle_expansion():
                     self.message = (
@@ -5634,54 +5702,8 @@ class Browser:
                         self.finish_refresh()
                 rows = self.view_rows()
                 if rows:
-                    chosen_row = rows[self.selected]
-                    chosen = chosen_row.target
-                    if chosen is None:
-                        if chosen_row.expandable:
-                            self.expanded.add(chosen_row.row_id)
-                            self.keep_selection(chosen_row.row_id)
-                            self.message = "Group expanded; choose a native session."
-                            continue
-                        elif (
-                            chosen_row.representative.conversation_blocker
-                            or chosen_row.representative.diverged
-                        ) and len(chosen_row.members) == 1:
-                            chosen = self.confirm_recovery(chosen_row)
-                            if chosen is None:
-                                continue
-                        else:
-                            self.message = blocked_row_message(chosen_row)
-                            continue
-                    chosen = self.restore_to_open(chosen_row, chosen)
-                    if chosen is None:
-                        continue
-                    if chosen.is_open and IS_WINDOWS:
-                        # Windows Terminal cannot be asked to raise one tab, so
-                        # resume here instead, once the running copy has stopped:
-                        # two writers on one session interleave its history.
-                        chosen = self.confirm_take_over(chosen)
-                        detect_open_sessions(self.sessions)
-                        if chosen is None:
-                            continue
-                    elif chosen.is_open:
-                        focused, message = focus_open_session(chosen, self.launch_config)
-                        if focused:
-                            # The desktop focus moves away from this browser, but
-                            # keep it alive so returning to its terminal preserves
-                            # the current query, filters, and selection.
-                            self.message = message
-                            detect_open_sessions(self.sessions)
-                            continue
-                        self.message = message
-                        detect_open_sessions(self.sessions)
-                        continue
-                    if chosen.cwd and not Path(chosen.cwd).is_dir():
-                        chosen = self.confirm_missing(chosen)
-                    if chosen:
-                        self.exact_native_selection = (
-                            len(chosen_row.all_members) == 1
-                            and active_launch_tool(chosen) == chosen.tool
-                        )
+                    chosen = self.open_view_row(rows[self.selected])
+                    if chosen is not None:
                         return chosen
             elif key == "\t":
                 self.cycle_tool()
@@ -7517,6 +7539,10 @@ def _main(argv: list[str] | None = None) -> int:
             action, selected = selected
             if action == "supervise":
                 return supervise_session(selected, launch_config, state, "", args.dry_run)
+            if action == "new":
+                from .projects_view import start_project_session
+
+                return start_project_session(*selected, launch_config, args.dry_run)
         if not selected:
             return 0
         if unfinished is None:

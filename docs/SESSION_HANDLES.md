@@ -55,6 +55,28 @@ ses handle set NATIVE_ID my-review
 
 Choose project handles with 1–12 ASCII letters or digits.
 
+## Projects view in the browser
+
+Press `P` in `sessions` to switch to the Projects view, and `P` again to return.
+It lists the same projects as `ses project list` (newest first, temporary and
+internal folders hidden) with each project's session count, last-used date and
+newest session title; the details below the list show its folder. `/` searches
+project handles, folders and session titles.
+
+- `Enter`, `Space` or `Right` shows a project's sessions, one per handle, with
+  harness, open state (`●`) and title, like `ses list HANDLE`. `Left` collapses.
+  `Enter` on a session resumes it exactly as the Sessions view does.
+- `n` starts a new session in the project: choose a harness (the project's most
+  recent one is the default) and a role. It runs `ses new TOOL --project HANDLE
+  [--role ROLE]`, adding the harness's dangerous or custom options when the
+  browser's launch mode (`p`) says so.
+- `r` renames the project handle (`ses project rename`); on a session row it
+  renames the session as `r` does in the Sessions view.
+- `a` adds a project: type a handle, then its folder (the current folder is
+  prefilled).
+- `m` on a session row moves it to another project (`ses project move`), keeping
+  its role unless you choose another.
+
 `ses project list` shows projects by last use, each with its newest session title and folder. `ses project find TEXT` shows which project and handle a session has, by title or folder. Sessions started in your home folder land in its project; move them with `ses project move SESSION... --to HANDLE [--role ROLE]`. A project may point at a WSL folder such as `\\wsl.localhost\Ubuntu\home\me\repo`; `ses new -p` then starts in the current folder and files the session under the project.
 
 Session handles allow

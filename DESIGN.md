@@ -96,6 +96,23 @@ tokens:
   so the next `S` starts fresh.
 - **Evidence:** `tests/test_supervisor_browser.py`.
 
+### Find And Manage A Project
+
+- **Entry:** Press `P` in the browser; `P` returns to the Sessions view. The header reads
+  `AI PROJECTS` and each view keeps its own search and selection.
+- **Actions and decisions:** One row per project handle, newest first, with session count,
+  last-used date and newest session title (temporary and internal folders hidden, as in
+  `ses project list`). Enter/Space/Right shows its sessions; Left collapses. `/` matches handles,
+  folders and session titles. `n` new session (harness, then role pickers), `r` rename, `a` add,
+  `m` move a session.
+- **System feedback:** The status line confirms each change; Sessions-only keys explain that `P`
+  switches back instead of acting on a hidden row.
+- **Completion and next action:** Enter on a session resumes it through the Sessions view's own
+  path; `n` hands the terminal to `ses new TOOL --project HANDLE [--role ROLE]`.
+- **Recovery / exit:** Esc cancels any prompt or picker; failed store edits leave the projects
+  unchanged and say why.
+- **Evidence:** `tests/test_projects_view.py` (rows, search, actions, 40/60/100 columns).
+
 ## Information Architecture And Language
 
 - **Navigation model:** One session list, one detail region, and short modal pickers for filters or
