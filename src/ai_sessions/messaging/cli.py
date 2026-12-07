@@ -104,6 +104,20 @@ def deliver(row: dict, text: str, message_id: str, sender: dict) -> dict:
     return hooks.send(row, text, message_id, sender)
 
 
+def _stock_grok_unavailable(target: str) -> bool:
+    """A grok: address with no live pinned process cannot be delivered.
+
+    Skipping the full session catalog keeps that refusal immediate. A pinned
+    live process still falls through so a registered receiver can be resolved.
+    """
+    if not target.lower().startswith("grok:"):
+        return False
+    session_id = target.split(":", 1)[1].strip()
+    from ..grok_sidecar.interface import session_pid
+
+    return session_pid(session_id) is None
+
+
 def _fresh_receiver(target: str, slugs) -> tuple[dict, list[dict]]:
     """Resolve once from fresh sessions, then require the same verified native home."""
     from ..app import load_sessions

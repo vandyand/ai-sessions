@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.22.9 — 2026-12-06
+
+- Deliver peer messages to running stock Grok 1.0.92 sessions by typing one line into their console; only images matching the pinned 1.0.92 hash are accepted (`grok.exe`, `grok-1.0.92.exe` or `grok-stable-1.0.92.exe`), and there is no automatic retry.
+- Send emoji and other characters outside the Basic Multilingual Plane to Grok intact.
+
 ## 3.22.8 — 2026-12-03
 
 - Add coordinator-authored Desk decisions, clarification, and durable response handoffs.

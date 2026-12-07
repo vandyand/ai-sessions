@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-# grok 1.0.92 (b06756fd6256). grok-1.0.92.exe and grok-stable-1.0.92.exe match.
+# grok 1.0.92 (b06756fd6256). PATH grok.exe is this build too.
+# A file named grok.exe with any other hash is the retired pipe fork.
 PIN_SHA256 = "060E51F93743B540E59C5CF9C81C0CE7B48B61C263F09235D981A6ABABB1C9D7"
-PIN_NAMES = ("grok-1.0.92.exe", "grok-stable-1.0.92.exe")
+PIN_NAMES = ("grok.exe", "grok-1.0.92.exe", "grok-stable-1.0.92.exe")
 
 
 def file_sha256(path: str | Path) -> str:
