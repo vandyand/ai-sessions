@@ -18,11 +18,14 @@ def test_pin_rejects_the_pipe_build(tmp_path):
     assert len(PIN_SHA256) == 64
 
 
-def test_pin_matches_stock_files_and_rejects_path_grok():
+def test_pin_matches_stock_files_and_rejects_a_different_grok_exe(tmp_path):
     root = Path.home() / ".grok" / "bin"
     assert is_pinned_file(root / "grok-1.0.92.exe")
     assert is_pinned_file(root / "grok-stable-1.0.92.exe")
-    assert not is_pinned_file(root / "grok.exe")
+    assert is_pinned_file(root / "grok.exe")
+    fake = tmp_path / "grok.exe"
+    fake.write_bytes(b"retired-pipe-build")
+    assert not is_pinned_file(fake)
 
 
 def test_real_enqueue_refuses_an_unpinned_process():
