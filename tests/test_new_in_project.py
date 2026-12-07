@@ -71,3 +71,40 @@ def test_scratch_projects_are_temp_and_app_folders(tmp_path):
     assert is_scratch_project({"directory": os.path.join(tempfile.gettempdir(), "fixture")})
     assert is_scratch_project({"directory": str(APP_CONFIG_DIR / "supervisors" / "x")})
     assert not is_scratch_project({"directory": str(os.path.expanduser("~/lego"))})
+
+
+def test_project_list_sorts_by_activity_and_names_latest_session(capsys, tmp_path):
+    from ai_sessions.handles_cli import print_projects
+
+    projects = [
+        {"handle": "old", "directory": str(tmp_path / "old"), "session_count": 1},
+        {"handle": "sc2", "directory": str(tmp_path / "sc2"), "session_count": 2},
+    ]
+    items = [
+        SimpleNamespace(project_handle="old", updated=1_000, title="ancient"),
+        SimpleNamespace(project_handle="sc2", updated=2_000_000_000, title="Supervisor: starcraft"),
+        SimpleNamespace(project_handle="sc2", updated=1_900_000_000, title="older"),
+    ]
+    print_projects(projects, items, show_all=True)
+    out = capsys.readouterr().out.splitlines()
+    assert out[1].startswith("sc2") and "Supervisor: starcraft" in out[1]
+    assert out[3].startswith("old")
+
+
+def test_project_handles_allow_up_to_twelve_characters():
+    from ai_sessions.handles import _validate
+
+    assert _validate("starcraft2", True) == "starcraft2"
+    with pytest.raises(ValueError):
+        _validate("thirteenchars", True)
+
+
+def test_wsl_project_folder_starts_here_but_files_the_session(monkeypatch, tmp_path):
+    store = Store([{"handle": "sc2", "directory": r"\\wsl.localhost\Ubuntu\home\me\sc2"}])
+    monkeypatch.setattr("ai_sessions.handles.HandleStore", lambda *a, **k: store)
+    monkeypatch.chdir(tmp_path)
+    with patch.object(new_session, "run", return_value=0):
+        assert new_session.main(["claude", "-p", "sc2"]) == 0
+    assert os.path.samefile(os.getcwd(), tmp_path)
+    assert new_session._assignment[0] == "sc2"
+    new_session._assignment = None

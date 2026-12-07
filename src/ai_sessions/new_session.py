@@ -558,13 +558,22 @@ def main(argv=None):
 
             project = find_project(HandleStore(), args.project)
             directory = project_directory(project)
-            if not directory or not os.path.isdir(directory):
-                raise ValueError(
-                    f"Project {project['handle']}'s folder {directory!r} does not exist."
-                )
-            os.chdir(directory)
             _assignment = (str(project["handle"]), args.role, set())
-            print(f"sessions: starting in {project['handle']} ({directory})", file=sys.stderr)
+            if directory.startswith("\\\\"):
+                # WSL and network folders are not reliable Windows working
+                # directories; start here and file the session explicitly.
+                print(
+                    f"sessions: starting in this folder for {project['handle']} "
+                    f"(its folder {directory} is a WSL or network path)",
+                    file=sys.stderr,
+                )
+            else:
+                if not directory or not os.path.isdir(directory):
+                    raise ValueError(
+                        f"Project {project['handle']}'s folder {directory!r} does not exist."
+                    )
+                os.chdir(directory)
+                print(f"sessions: starting in {project['handle']} ({directory})", file=sys.stderr)
         return run(args.tool, native)
     except (OSError, ValueError) as error:
         print(f"sessions: {error}", file=sys.stderr)
