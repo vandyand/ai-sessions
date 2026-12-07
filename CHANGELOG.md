@@ -10,7 +10,7 @@
 - Resolve a saved Desk to its running linked supervisor copy after a harness switch.
 - Report a growing Grok transcript as changed so the Desk refreshes.
 - Raise the pending-question capacity and add `sessions reset`/`ses reset` and `sessions identity` aliases.
-- Configure shared rule files (default `~/agent-docs/FIRST_PRINCIPLES.md` and `~/agent-docs/MOVE_FAST.md`) for managed Claude, Codex, Grok and OpenCode launches, editable in the browser and reloaded on restart.
+- Optional shared rule files for managed Claude, Codex, Grok and OpenCode launches. None are on by default; add them in the browser or config, and they are reloaded on restart.
 
 ## 3.23.0 — 2026-12-06
 
