@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.24.1 — 2026-12-06
+
+- Grok's dangerous launch mode uses `--permission-mode bypassPermissions` (matching `grbp`) instead of `--always-approve`; restarts still treat `--always-approve` as dangerous.
+
 ## 3.24.0 — 2026-12-06
 
 - Keep every unanswered observer-inferred Desk question while bounding the model working set. Archive closed questions in SQLite and add `ses desk decisions`, `ses desk history` and revision-checked `ses desk dismiss` for that background record.

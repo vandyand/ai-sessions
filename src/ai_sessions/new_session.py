@@ -464,10 +464,9 @@ def run(tool, arguments):
             return 2
         if wanted and wanted != tool:
             from .app import main as sessions_main
+            from .capabilities import launches_dangerous
 
-            mode = (
-                "dangerous" if any(flag in arguments for flag in adapter.dangerous_args) else "safe"
-            )
+            mode = "dangerous" if launches_dangerous(adapter, arguments) else "safe"
             return sessions_main(["--reopen", "--launch-tool", wanted, "--launch-mode", mode])
         print(f"sessions: restarting {current.title!r}…", file=sys.stderr)
         resume = adapter.resume_args(

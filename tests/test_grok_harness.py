@@ -289,3 +289,15 @@ def test_native_executable_uses_path_then_grok_home(monkeypatch, tmp_path):
 def test_grok_supports_managed_new_sessions():
     assert callable(grok.ADAPTER.native_executable)
     assert callable(grok.ADAPTER.current_session)
+
+
+def test_dangerous_mode_uses_bypass_permissions_and_accepts_always_approve():
+    from ai_sessions.capabilities import launches_dangerous
+
+    adapter = grok.ADAPTER
+    assert adapter.dangerous_args == ("--permission-mode", "bypassPermissions")
+    assert launches_dangerous(adapter, ["--permission-mode", "bypassPermissions"])
+    assert launches_dangerous(adapter, ["--permission-mode=bypassPermissions"])
+    assert launches_dangerous(adapter, ["--always-approve"])
+    assert not launches_dangerous(adapter, ["--permission-mode", "plan"])
+    assert not launches_dangerous(adapter, ["--", "--always-approve"])

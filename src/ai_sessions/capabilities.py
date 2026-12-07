@@ -246,6 +246,27 @@ class MessagingHooks:
     unavailable_reason: Callable[[str], str | None] | None = None
 
 
+def launches_dangerous(adapter: "HarnessAdapter", arguments: Sequence[str]) -> bool:
+    """Whether native launch arguments select the harness's dangerous mode."""
+    return any(
+        _contains_flags(arguments, flags)
+        for flags in (adapter.dangerous_args, *adapter.dangerous_aliases)
+    )
+
+
+def _contains_flags(arguments: Sequence[str], flags: tuple[str, ...]) -> bool:
+    """Whether ``flags`` appear in order, also as ``--option=value`` for a pair."""
+    args = list(arguments[: arguments.index("--")] if "--" in arguments else arguments)
+    if not flags:
+        return False
+    for index in range(len(args) - len(flags) + 1):
+        if tuple(args[index : index + len(flags)]) == flags:
+            return True
+    if len(flags) == 2 and flags[0].startswith("--"):
+        return f"{flags[0]}={flags[1]}" in args
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class HarnessAdapter:
     name: str
@@ -264,6 +285,8 @@ class HarnessAdapter:
     checkpoint: CheckpointHook | Unsupported
     change_status: ChangeStatusHook | Unsupported
     budget: BudgetPolicy
+    # Older spellings of dangerous_args that still mean the dangerous launch mode.
+    dangerous_aliases: tuple[tuple[str, ...], ...] = ()
     liveness_source_kinds: frozenset[SourceKind] = frozenset((SourceKind.INTERACTIVE,))
     liveness_executables: frozenset[str] = frozenset()
     scratch_patterns: tuple[Pattern[str], ...] = ()
