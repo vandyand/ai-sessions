@@ -261,13 +261,6 @@ def test_grok_sidecar_ambiguous_submission_is_not_retried(monkeypatch):
     assert len(calls) == 1
 
 
-def test_grok_sidecar_does_not_claim_to_enqueue_when_hook_unavailable(monkeypatch):
-    from ai_sessions.grok_sidecar import hook
-
-    monkeypatch.setattr(hook, "pinned_process", lambda pid: True)
-    assert hook.enqueue_via_prompt_queue(123, "ping") == "unavailable"
-
-
 def test_unavailable_grok_receiver_fails_before_catalog_discovery(monkeypatch):
     from ai_sessions.grok_sidecar import interface
     from ai_sessions.messaging import cli

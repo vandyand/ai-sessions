@@ -1,7 +1,7 @@
-"""Enqueue one prompt on a pinned stock Grok 1.0.92 process's own queue.
+"""Type one peer prompt into a pinned stock Grok 1.0.92 console.
 
-Acceptance is a write into that process's prompt queue. This module does not
-type keystrokes and does not write session files.
+The stock TUI reads that console into its own prompt queue. This module does
+not write session files and does not modify the grok executable.
 """
 
 from __future__ import annotations
@@ -12,7 +12,32 @@ from ctypes import wintypes
 
 from .pin import is_pinned_file
 
-_QUEUE_EXPORT_MARKERS = ("queue_input", "enqueue_prompt")
+ATTACH_PARENT_PROCESS = 0xFFFFFFFF
+KEY_EVENT = 0x0001
+VK_RETURN = 0x0D
+
+
+class _Char(ctypes.Union):
+    _fields_ = [("UnicodeChar", wintypes.WCHAR), ("AsciiChar", wintypes.CHAR)]
+
+
+class _Key(ctypes.Structure):
+    _fields_ = [
+        ("bKeyDown", wintypes.BOOL),
+        ("wRepeatCount", wintypes.WORD),
+        ("wVirtualKeyCode", wintypes.WORD),
+        ("wVirtualScanCode", wintypes.WORD),
+        ("uChar", _Char),
+        ("dwControlKeyState", wintypes.DWORD),
+    ]
+
+
+class _Event(ctypes.Union):
+    _fields_ = [("KeyEvent", _Key)]
+
+
+class _Input(ctypes.Structure):
+    _fields_ = [("EventType", wintypes.WORD), ("Event", _Event)]
 
 
 def image_path(pid: int) -> str | None:
@@ -38,7 +63,7 @@ def image_path(pid: int) -> str | None:
             return None
         return buf.value
     finally:
-        ctypes.WinDLL("kernel32").CloseHandle(handle)
+        kernel.CloseHandle(handle)
 
 
 def pinned_process(pid: int) -> bool:
@@ -46,81 +71,105 @@ def pinned_process(pid: int) -> bool:
     return bool(path) and is_pinned_file(path)
 
 
-def _export_names(path: str) -> list[str]:
-    """Names in the PE export table. Empty when the image has no exports."""
-    try:
-        data = open(path, "rb").read()
-    except OSError:
-        return []
-    if data[:2] != b"MZ" or len(data) < 0x40:
-        return []
-    pe = int.from_bytes(data[0x3C:0x40], "little")
-    if data[pe : pe + 4] != b"PE\0\0":
-        return []
-    section_count = int.from_bytes(data[pe + 6 : pe + 8], "little")
-    optional_size = int.from_bytes(data[pe + 20 : pe + 22], "little")
-    optional = pe + 24
-    magic = int.from_bytes(data[optional : optional + 2], "little")
-    directory = optional + (112 if magic == 0x20B else 96)
-    export_rva = int.from_bytes(data[directory : directory + 4], "little")
-    if export_rva == 0:
-        return []
-    section = optional + optional_size
-
-    def rva_to_off(rva: int) -> int | None:
-        for index in range(section_count):
-            off = section + index * 40
-            virtual = int.from_bytes(data[off + 12 : off + 16], "little")
-            raw_size = int.from_bytes(data[off + 16 : off + 20], "little")
-            raw = int.from_bytes(data[off + 20 : off + 24], "little")
-            span = max(raw_size, int.from_bytes(data[off + 8 : off + 12], "little"))
-            if virtual <= rva < virtual + span:
-                return raw + (rva - virtual)
-        return None
-
-    export_off = rva_to_off(export_rva)
-    if export_off is None:
-        return []
-    name_count = int.from_bytes(data[export_off + 24 : export_off + 28], "little")
-    names_rva = int.from_bytes(data[export_off + 32 : export_off + 36], "little")
-    names_off = rva_to_off(names_rva)
-    if names_off is None:
-        return []
-    names: list[str] = []
-    for index in range(name_count):
-        name_rva = int.from_bytes(data[names_off + index * 4 : names_off + index * 4 + 4], "little")
-        name_off = rva_to_off(name_rva)
-        if name_off is None:
-            continue
-        end = data.find(b"\0", name_off)
-        names.append(data[name_off:end].decode("ascii", "replace"))
-    return names
+def _typed(text: str) -> str:
+    """One composer line. A newline record submits early and drops the rest."""
+    return "".join(
+        " " if char in "\r\n" else char for char in text if char >= " " or char in "\r\n"
+    )
 
 
-def queue_export(path: str) -> str | None:
-    """An exported prompt-queue entry, if this image publishes one."""
-    for name in _export_names(path):
-        lowered = name.lower()
-        if any(marker in lowered for marker in _QUEUE_EXPORT_MARKERS):
-            return name
-    return None
+def _records(text: str) -> list[_Input]:
+    records: list[_Input] = []
+
+    def add(char: str, vk: int, down: bool) -> None:
+        item = _Input()
+        item.EventType = KEY_EVENT
+        item.Event.KeyEvent.bKeyDown = down
+        item.Event.KeyEvent.wRepeatCount = 1
+        item.Event.KeyEvent.wVirtualKeyCode = vk
+        item.Event.KeyEvent.uChar.UnicodeChar = char
+        records.append(item)
+
+    # A console key record holds one UTF-16 unit; send an emoji as its surrogate pair.
+    data = text.encode("utf-16-le", "surrogatepass")
+    for index in range(0, len(data), 2):
+        char = chr(int.from_bytes(data[index : index + 2], "little"))
+        add(char, 0, True)
+        add(char, 0, False)
+    add("\r", VK_RETURN, True)
+    add("\r", VK_RETURN, False)
+    return records
 
 
-# queue_input poll in grok 1.0.92 (b06756fd6256). Async state machine, not a callable export.
-_QUEUE_INPUT_RVA = 0x2AFF4C0
+def _bind(kernel) -> None:
+    kernel.FreeConsole.restype = wintypes.BOOL
+    kernel.AttachConsole.argtypes = [wintypes.DWORD]
+    kernel.AttachConsole.restype = wintypes.BOOL
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.WriteConsoleInputW.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_Input),
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel.WriteConsoleInputW.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+
+
+def _reattach_parent(kernel) -> None:
+    kernel.FreeConsole()
+    kernel.AttachConsole(ATTACH_PARENT_PROCESS)
 
 
 def enqueue_via_prompt_queue(pid: int, text: str) -> str:
-    """Push ``text`` onto ``pid``'s in-process prompt queue.
+    """Type ``text`` and Enter into ``pid``'s console. Returns a status word.
 
-    Returns ``accepted`` only after that process's own ``pending_inputs`` queue
-    has taken the text. Keystrokes are not acceptance. ``queue_input`` at
-    ``_QUEUE_INPUT_RVA`` is an async poll whose prompt command owns tokio
-    oneshot senders, so there is no layout this function can write. Until that
-    call exists, a pinned process is unavailable and nothing is written.
+    ``GetStdHandle(STD_INPUT_HANDLE)`` is not writable on stock 1.0.92.
+    ``CONIN$`` after ``AttachConsole`` is the buffer that TUI reads.
+    The caller's console is restored on the way out.
     """
-    if _QUEUE_INPUT_RVA == 0 or not text.strip():
+    typed = _typed(text)
+    if not typed.strip():
         return "unavailable"
     if not pinned_process(pid):
         return "unavailable"
-    return "unavailable"
+    if sys.platform != "win32":
+        return "unavailable"
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    _bind(kernel)
+    kernel.FreeConsole()
+    if not kernel.AttachConsole(pid):
+        _reattach_parent(kernel)
+        return "unavailable"
+    invalid = wintypes.HANDLE(-1).value
+    conin = wintypes.HANDLE(0).value
+    try:
+        conin = kernel.CreateFileW("CONIN$", 0xC0000000, 3, None, 3, 0, None)
+        if not conin or conin == invalid:
+            return "unavailable"
+        records = _records(typed)
+        offset = 0
+        step = 32
+        while offset < len(records):
+            part = records[offset : offset + step]
+            array = (_Input * len(part))(*part)
+            written = wintypes.DWORD(0)
+            ok = kernel.WriteConsoleInputW(conin, array, len(part), ctypes.byref(written))
+            if not ok or written.value != len(part):
+                return "uncertain" if written.value else "unavailable"
+            offset += len(part)
+        return "accepted"
+    finally:
+        if conin and conin != invalid:
+            kernel.CloseHandle(conin)
+        _reattach_parent(kernel)

@@ -826,6 +826,7 @@ def messaging_unavailable_reason(session_id: str) -> str | None:
 
 
 def message_send(receiver: dict, text: str, message_id: str, sender: dict) -> dict:
+    """Hand one peer message to the sidecar. The sidecar talks to stock 1.0.92."""
     from ..grok_sidecar.interface import deliver_peer
 
     session_id = str(receiver.get("session_id") or "")
