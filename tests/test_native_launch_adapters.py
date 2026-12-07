@@ -179,6 +179,17 @@ class NativeLaunchAdapterTests(unittest.TestCase):
         )
         self.assertEqual(adapter.current_session(self.pid, self.started), expected)
 
+    def test_claude_matches_psutil_rounding_of_native_filetime(self):
+        adapter = self.adapter("claude")
+        started = 1795835872.2290993
+        self.process.create_time.return_value = started
+        self.process.name.return_value = "claude.exe"
+        self.process.cmdline.return_value = ["claude.exe", "--resume", "resumed"]
+        expected = self.claude_ref("resumed")
+        self.claude_claim("resumed", "resumed", 20, procStart="134403094722290991")
+
+        self.assertEqual(adapter.current_session(self.pid, started), expected)
+
     def test_claude_latest_claim_without_session_id_does_not_reuse_old_identity(self):
         adapter = self.adapter("claude")
         self.process.name.return_value = "claude.exe"

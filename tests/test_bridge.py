@@ -820,7 +820,7 @@ class WriteSessionTests(unittest.TestCase):
             self.assertEqual(path.name, f"{session_id}.jsonl")
             records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
             kinds = [record.get("type") for record in records]
-            self.assertEqual(kinds, ["user", "assistant", "custom-title"])
+            self.assertEqual(kinds, ["user", "assistant", "custom-title", "agent-name"])
             self.assertEqual(records[0]["message"]["content"], "hi")
             self.assertEqual(records[1]["message"]["content"][0]["text"], "hello")
             self.assertEqual(records[1]["parentUuid"], records[0]["uuid"])

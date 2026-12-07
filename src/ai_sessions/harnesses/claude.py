@@ -257,6 +257,8 @@ def write_claude_session(
         raise BridgeError(f"could not write {path}: {error}") from error
     if title:
         append_jsonl(path, {"type": "custom-title", "customTitle": title, "sessionId": session_id})
+        # The name Claude shows in its prompt box and tab title, as `claude --name` writes it.
+        append_jsonl(path, {"type": "agent-name", "agentName": title, "sessionId": session_id})
     return session_id, path
 
 
@@ -1027,10 +1029,9 @@ def current_session(pid: int, started: float) -> NativeRef | None:
                 expected = str(record.get("procStart", ""))
                 if not expected:
                     continue
-                # FILETIME carries 100 ns ticks that psutil's epoch float cannot
-                # always represent. Compare births at that float precision, not
-                # the one-second tolerance used by general liveness discovery.
-                claim_started = (int(expected) - WINDOWS_EPOCH_FILETIME) / 10_000_000
+                # Match psutil's Windows conversion: cast the epoch tick delta
+                # to double before dividing. Python int/int can round differently.
+                claim_started = (int(expected) - WINDOWS_EPOCH_FILETIME) / 10_000_000.0
                 if claim_started != started:
                     continue
                 if not _process_start_matches(context, info, expected):
@@ -1150,6 +1151,11 @@ def resume_args(
     return ["--resume", session_id]
 
 
+def resume_name_args(name: str) -> list[str]:
+    # A plain --resume leaves the prompt box and tab title blank; --name fills both.
+    return ["--name", name]
+
+
 def transcript_files(ref: NativeRef) -> tuple[Path, ...]:
     """The main transcript and the subagent logs Claude Code keeps in a folder of its name."""
     main = plain_path(Path(ref.storage))
@@ -1252,6 +1258,7 @@ ADAPTER = HarnessAdapter(
     discover=discover,
     rediscover=rediscover,
     resume_args=resume_args,
+    resume_name_args=resume_name_args,
     new_session_args=new_session_args,
     extra_dir_args=extra_dir_args,
     transcript_files=transcript_files,

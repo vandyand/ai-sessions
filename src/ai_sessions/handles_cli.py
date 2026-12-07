@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -35,6 +36,12 @@ def main(argv=None):
     listing = commands.add_parser("list", help="Show session handles and current project activity")
     listing.add_argument("project", nargs="?")
     listing.add_argument("--json", action="store_true")
+    recent = commands.add_parser(
+        "recent", help="Find recently launched sessions by name or directory"
+    )
+    recent.add_argument("search", help="Text to match against a session title or directory")
+    recent.add_argument("--limit", type=int, default=10, help="Maximum results (default: 10)")
+    recent.add_argument("--tool", help="Show launches from this harness only, such as codex")
     opening = commands.add_parser(
         "open", help="Resume the actual session identified by a handle, slug or ID"
     )
@@ -60,6 +67,73 @@ def main(argv=None):
     assign.add_argument("--role", choices=("sup", "mgr", "wrk", "ses", "session"))
     assign.add_argument("--number", type=int)
     args = parser.parse_args(argv)
+    if args.action == "recent":
+        from datetime import datetime
+
+        from .app import read_launch_log
+        from .desk.time_format import eastern_time
+        from .desk.view import sanitize
+
+        if args.limit < 1:
+            parser.error("--limit must be at least 1")
+        query = args.search.strip().casefold()
+        if not query:
+            parser.error("search text must not be empty")
+        selected = []
+        seen = set()
+        for entry in reversed(read_launch_log(200)):
+            title, cwd = str(entry.get("title") or ""), str(entry.get("cwd") or "")
+            if query not in title.casefold() and query not in cwd.casefold():
+                continue
+            tool = str(entry.get("tool") or "")
+            if args.tool and tool.casefold() != args.tool.casefold():
+                continue
+            ident = str(entry.get("resume_target") or entry.get("selected_id") or "")
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", tool) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]+", ident
+            ):
+                continue
+            reference = f"{tool}:{ident}"
+            if reference in seen:
+                continue
+            seen.add(reference)
+            try:
+                timestamp = datetime.fromisoformat(
+                    str(entry.get("at") or "").replace("Z", "+00:00")
+                )
+                launched = (
+                    eastern_time(timestamp) if timestamp.utcoffset() is not None else "time unknown"
+                )
+            except (ValueError, OverflowError, OSError):
+                launched = "time unknown"
+            selected.append((reference, sanitize(title), launched))
+            if len(selected) >= args.limit:
+                break
+        if not selected:
+            print("No matching launches in the last 200 recorded; try a different search.")
+            return 0
+        try:
+            indexed, _state = catalog()
+        except (OSError, RuntimeError, ValueError, KeyError):
+            indexed = []
+        by_reference = {}
+        slug_owners = {}
+        for item in indexed:
+            if item.slug:
+                slug_key = (item.tool.casefold(), item.slug.casefold())
+                slug_owners.setdefault(slug_key, set()).add(item.session_id)
+                by_reference[item.key] = item
+        print("Recent recorded launches (not a saved pane layout):")
+        for reference, title, launched in selected:
+            item = by_reference.get(reference)
+            if (
+                item is not None
+                and re.fullmatch(r"[A-Za-z0-9_.-]+", item.slug)
+                and len(slug_owners[(item.tool.casefold(), item.slug.casefold())]) == 1
+            ):
+                reference = f"{item.tool}:{item.slug}"
+            print(f"{title or '(untitled)'} · {launched or 'time unknown'}\n  ses -o {reference}")
+        return 0
     if args.action == "open":
         from .app import main as app_main
 

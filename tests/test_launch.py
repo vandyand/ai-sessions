@@ -40,8 +40,18 @@ class LaunchCommandTests(unittest.TestCase):
     def test_safe_claude_resume(self) -> None:
         self.assertEqual(
             command_for(session("claude"), LaunchConfig()),
+            ["claude", "--resume", "session-id", "--name", "Test"],
+        )
+
+    def test_unnamed_claude_resume_sets_no_name(self) -> None:
+        self.assertEqual(
+            command_for(session("claude", named=False), LaunchConfig()),
             ["claude", "--resume", "session-id"],
         )
+
+    def test_reset_is_the_same_as_restart(self) -> None:
+        self.assertTrue(app.build_parser().parse_args(["--reset", "--claude"]).restart)
+        self.assertTrue(app.build_parser().parse_args(["--restart"]).restart)
 
     def test_safe_codex_resume(self) -> None:
         self.assertEqual(
@@ -63,7 +73,9 @@ class LaunchCommandTests(unittest.TestCase):
             launch_targets={"codex": "x-2", "claude": "c-1"},
             launch_tool="claude",
         )
-        self.assertEqual(command_for(item, LaunchConfig()), ["claude", "--resume", "c-1"])
+        self.assertEqual(
+            command_for(item, LaunchConfig()), ["claude", "--resume", "c-1", "--name", "Test"]
+        )
 
     def test_noninteractive_codex_resume(self) -> None:
         self.assertEqual(
@@ -166,7 +178,9 @@ class WindowsShimResolutionTests(unittest.TestCase):
             patch.object(app, "run_harness", lambda _, argv: calls.append(argv) or 0),
         ):
             self.assertEqual(launch(session("claude"), LaunchConfig()), 0)
-        self.assertEqual(calls, [[r"C:\npm\claude.CMD", "--resume", "session-id"]])
+        self.assertEqual(
+            calls, [[r"C:\npm\claude.CMD", "--resume", "session-id", "--name", "Test"]]
+        )
 
     def test_missing_command_reports_instead_of_raising(self) -> None:
         errors = io.StringIO()

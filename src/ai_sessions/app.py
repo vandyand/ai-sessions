@@ -5735,9 +5735,19 @@ def command_for(session: Session, config: LaunchConfig) -> list[str]:
         parent_id=session.parent_id,
         native=native,
     )
+    argv += resume_name_args(session, tool)
     from .messaging.launch import arguments as messaging_arguments
 
     return messaging_arguments(argv, tool, prefix_length=provider_prefix_length)
+
+
+def resume_name_args(session: Session, tool: str) -> list[str]:
+    """Launch arguments that keep a named session's name visible after it resumes."""
+    title = _clean_title(session.title)
+    if not session.named or not title or session.source == "subagent":
+        return []
+    hook = REGISTRY.get(tool).resume_name_args
+    return [] if isinstance(hook, Unsupported) else hook(title)
 
 
 def compressed_message(session: Session) -> str:
@@ -6825,7 +6835,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="rebuild provider metadata without discovery caches",
     )
     parser.add_argument(
-        "--resume", metavar="ID_OR_SLUG", help="resume an exact session ID, slug or named session"
+        "-o",
+        "--resume",
+        metavar="ID_OR_SLUG",
+        help="resume an exact session ID, slug or named session",
     )
     parser.add_argument(
         "--reattach",
@@ -6845,6 +6858,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--restart",
+        "--reset",
+        dest="restart",
         action="store_true",
         help=(
             "Windows, typed inside a session as `! sessions --restart`: close it and reopen it "
@@ -6992,7 +7007,7 @@ def _main(argv: list[str] | None = None) -> int:
         from .handle_lookup import identify
 
         return identify(raw[1:])
-    if raw and raw[0] in ("list", "open", "project", "handle", "whoami"):
+    if raw and raw[0] in ("list", "open", "project", "handle", "whoami", "recent"):
         from .handles_cli import main as handles_main
 
         return handles_main(raw)

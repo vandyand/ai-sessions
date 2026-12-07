@@ -148,6 +148,12 @@ class ResumeArgsHook(Protocol):
     ) -> list[str]: ...
 
 
+class ResumeNameArgsHook(Protocol):
+    """Arguments, after the resume arguments, that show a named session's name on resume."""
+
+    def __call__(self, name: str) -> list[str]: ...
+
+
 class NewSessionArgsHook(Protocol):
     """Arguments that start a brand-new session, after the launch prefix.
 
@@ -264,6 +270,9 @@ class HarnessAdapter:
     rediscover: RediscoverHook | Unsupported = Unsupported("rereading one session is not supported")
     messaging: MessagingHooks | None = None
     resume_args: ResumeArgsHook | Unsupported = Unsupported("resume is not installed")
+    resume_name_args: ResumeNameArgsHook | Unsupported = Unsupported(
+        "the harness shows a resumed session's name without launch arguments"
+    )
     publish_name: PublishNameHook | Unsupported = Unsupported("rename is not supported")
     inspect_liveness: LivenessHook | Unsupported = Unsupported("liveness is not installed")
     prepare_target: PrepareTargetHook | Unsupported = Unsupported(
@@ -394,6 +403,7 @@ class HarnessAdapter:
             self.discover,
             self.rediscover,
             self.resume_args,
+            self.resume_name_args,
             self.publish_name,
             self.inspect_liveness,
             self.prepare_target,

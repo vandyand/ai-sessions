@@ -1696,6 +1696,8 @@ def inspect_liveness(
 
 PAGINATED_HISTORY_MODE = "paginated"
 MIGRATE_TIMEOUT_SECONDS = 300.0
+MIGRATE_BUSY_WAIT_SECONDS = 70.0
+MIGRATE_BUSY_RETRY_SECONDS = 2.0
 MAX_META_LINE_BYTES = 1 << 20
 MAX_ANCHOR_RECORD_BYTES = 64 << 20
 
@@ -1867,25 +1869,52 @@ def upgrade_storage(
         return StorageUpgrade()
     report(f"updating Codex storage for {session_id} so it can be rewound")
     argv = [executable, *command[1:], "migrate-rollouts", "--apply", "--thread", session_id]
-    try:
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=MIGRATE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        return StorageUpgrade((f"could not update Codex storage for {session_id}: {error}",))
-    if _history_mode(storage) != PAGINATED_HISTORY_MODE:
+    deadline = time.monotonic() + MIGRATE_BUSY_WAIT_SECONDS
+    waiting = False
+    while True:
+        try:
+            completed = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                timeout=MIGRATE_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            return StorageUpgrade((f"could not update Codex storage for {session_id}: {error}",))
+        if _history_mode(storage) == PAGINATED_HISTORY_MODE:
+            break
         output = " ".join(part for part in (completed.stdout, completed.stderr) if part)
         if "active writer" in output:
-            return StorageUpgrade(
-                (
-                    f"{session_id} is open in another Codex process, so it stays on the "
-                    "legacy format and cannot be rewound until that one is closed.",
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return StorageUpgrade(
+                    (
+                        f"{session_id} is open in another Codex process or still held by the "
+                        "shared server, so it cannot be rewound until released and reopened.",
+                    )
                 )
-            )
+            if not waiting:
+                report(
+                    "waiting for the Codex server to release this session before enabling rewind"
+                )
+                waiting = True
+            time.sleep(min(MIGRATE_BUSY_RETRY_SECONDS, remaining))
+            if plan:
+                for label, (_, before) in plan.items():
+                    checkpoint = checkpoints[label]
+                    if isinstance(checkpoint, str):
+                        checkpoint = locate_checkpoint(
+                            ref, checkpoint, _codex_checkpoint_identity(checkpoint)
+                        )
+                    if (
+                        not isinstance(checkpoint, int)
+                        or _codex_change_status(ref, checkpoint) != before
+                    ):
+                        return StorageUpgrade(
+                            _left_legacy(session_id, "its tracked position changed while waiting")
+                        )
+            continue
         return StorageUpgrade(
             (
                 f"Codex did not migrate {session_id} to paginated history, so rewinding it "

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import threading
 import time
@@ -298,6 +299,51 @@ def resolve_desk_name(store, reference, *, update=False, create=False):
     return record["name"]
 
 
+def desk_conversation_updated(tool: str, binding: dict) -> float | None:
+    from ..capabilities import Unsupported
+    from ..discovery import HarnessContext
+    from ..references import native_key
+    from ..registry import REGISTRY
+
+    try:
+        session_id = binding["session_id"]
+        home = binding["home"]
+        if (
+            not session_id
+            or not home
+            or native_key(tool, session_id, home) != native_key(tool, session_id)
+        ):
+            return None
+        adapter = REGISTRY.get(tool)
+        if isinstance(adapter.rediscover, Unsupported):
+            return None
+        ref = adapter.resolve(session_id)
+        if ref is None:
+            return None
+        matches = adapter.rediscover(HarnessContext.create(), [ref])
+        matches = [item for item in matches if item.tool == tool and item.session_id == session_id]
+        if len(matches) != 1:
+            return None
+        updated = float(matches[0].updated)
+        return updated if math.isfinite(updated) and updated > 0 else None
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        return None
+
+
+def default_desk_tool(record: dict, fallback: str) -> str:
+    agents = record.get("agents", {})
+    if not agents:
+        return fallback
+    if len(agents) == 1:
+        return next(iter(agents))
+    updates = {tool: desk_conversation_updated(tool, binding) for tool, binding in agents.items()}
+    if any(updated is None for updated in updates.values()):
+        raise ValueError(
+            "Cannot determine the most recent saved Desk conversation; select --claude, --codex, or --grok"
+        )
+    return max(updates, key=lambda tool: (updates[tool], tool == fallback, tool))
+
+
 def open_target(argv) -> int:
     from ..handles_cli import catalog
     from ..references import resolve_session
@@ -320,13 +366,14 @@ def open_target(argv) -> int:
         matches = target_desks(store, item, state)
         existing = next(iter(matches), None)
         name = existing["name"] if existing else item.handle or item.slug or item.session_id
+        chosen_tool = args.tool or default_desk_tool(existing or {}, item.tool)
         if args.dry_run and existing is None:
             print(
                 json.dumps(
                     {
                         "desk": name,
                         "target": item.key,
-                        "tool": args.tool or item.tool,
+                        "tool": chosen_tool,
                         "create": True,
                     },
                     ensure_ascii=False,
@@ -340,7 +387,7 @@ def open_target(argv) -> int:
                 f"Observer running. Status: ses desk status {args.target}; stop: ses desk stop {args.target}"
             )
         print(f"Briefing pane: ses desk view {args.target}")
-        return open_agent(store, name, args.tool or item.tool, dry_run=args.dry_run)
+        return open_agent(store, name, chosen_tool, dry_run=args.dry_run)
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         print(f"ses desk: {error}", file=sys.stderr)
         return 2
