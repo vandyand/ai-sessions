@@ -2,6 +2,7 @@
 
 ## 3.23.0 — 2026-12-06
 
+- `sessions new grok` (and the `grbp` shortcut) start managed Grok sessions with `sesres` support; Grok previously reported that managed new sessions were unsupported.
 - Add shared session threads: `sessions thread create NAME --members A B C`, `thread post`, `thread read`, `thread list`, and `thread members add/leave`. Threads are append-only; each post notifies every other member once, offline members read history explicitly, and `--post-id` makes reposting idempotent.
 - Add `cloudwork`: start, watch, steer and pull Claude Code cloud and Codex cloud worker sessions from a supervisor on this PC.
 - Claude workers start from routines API runs; Codex workers use the bundled `codex-cloud-client` (`tools/codex-cloud`).

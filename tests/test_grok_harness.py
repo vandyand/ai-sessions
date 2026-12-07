@@ -273,3 +273,19 @@ def test_unavailable_grok_receiver_fails_before_catalog_discovery(monkeypatch):
     )
     with pytest.raises(ValueError, match="not a live pinned"):
         cli.send_message("grok:fixture", "ping", None)
+
+
+def test_native_executable_uses_path_then_grok_home(monkeypatch, tmp_path):
+    monkeypatch.setattr(grok.shutil, "which", lambda name: None)
+    monkeypatch.setenv("GROK_HOME", str(tmp_path))
+    with pytest.raises(OSError):
+        grok.native_executable()
+    binary = tmp_path / "bin" / ("grok.exe" if grok.sys.platform == "win32" else "grok")
+    binary.parent.mkdir()
+    binary.write_bytes(b"")
+    assert grok.native_executable() == str(binary)
+
+
+def test_grok_supports_managed_new_sessions():
+    assert callable(grok.ADAPTER.native_executable)
+    assert callable(grok.ADAPTER.current_session)
