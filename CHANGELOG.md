@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.22.10 — 2026-12-06
+
+- `ses --reset` is an alias for `ses --restart`.
+- Resumed and newly converted Claude sessions show their name in Claude's prompt box and tab title.
+- `ses whoami` recognizes Claude sessions again (matches Claude's native start-time rounding).
+- `ses desk SUPERVISOR` resumes the most recently updated Desk conversation without a harness flag; a new Desk defaults to the supervisor's harness.
+- `ses -o` is short for `--resume`, and `ses recent SEARCH` lists recent launches with their open commands.
+- Opening a recently closed legacy Codex session waits up to 70 seconds for the shared server to release it, so it can be upgraded and rewound.
+
 ## 3.22.9 — 2026-12-06
 
 - Deliver peer messages to running stock Grok 1.0.92 sessions by typing one line into their console; only images matching the pinned 1.0.92 hash are accepted (`grok.exe`, `grok-1.0.92.exe` or `grok-stable-1.0.92.exe`), and there is no automatic retry.

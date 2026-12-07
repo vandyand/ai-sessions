@@ -164,9 +164,65 @@ class UpgradeStorageTests(unittest.TestCase):
                     argv, 0, "skipped busy\tthread already has an active writer", ""
                 )
 
-            result = self.upgrade(str(path), run)
+            with patch.object(codex, "MIGRATE_BUSY_WAIT_SECONDS", 0):
+                result = self.upgrade(str(path), run)
             self.assertEqual(codex._history_mode(str(path)), "legacy")
         self.assertIn("open in another Codex process", result.notices[0])
+
+    def test_busy_thread_is_retried_until_server_releases_it(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            path = rollout(Path(root), history_mode="legacy")
+            attempts = []
+
+            def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                attempts.append(argv)
+                if len(attempts) == 1:
+                    return subprocess.CompletedProcess(argv, 0, "already has an active writer", "")
+                return self.migrating(path)(argv, **kwargs)
+
+            with patch.object(codex.time, "sleep"):
+                result = self.upgrade(str(path), run)
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(codex._history_mode(str(path)), "paginated")
+            self.assertIn("can be rewound now", result.notices[0])
+            self.assertTrue(any("wait" in message.lower() for message in self.reported))
+
+    def test_busy_thread_wait_is_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            path = rollout(Path(root), history_mode="legacy")
+            attempts = []
+
+            def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                attempts.append(argv)
+                return subprocess.CompletedProcess(argv, 0, "already has an active writer", "")
+
+            with (
+                patch.object(codex, "MIGRATE_BUSY_WAIT_SECONDS", 2),
+                patch.object(codex.time, "monotonic", side_effect=[0, 0, 2]),
+                patch.object(codex.time, "sleep"),
+            ):
+                result = self.upgrade(str(path), run)
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(codex._history_mode(str(path)), "legacy")
+            self.assertIn("cannot be rewound", result.notices[0])
+
+    def test_tracked_position_changing_during_wait_prevents_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            path = rollout(Path(root), history_mode="legacy")
+            attempts = []
+
+            def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                attempts.append(argv)
+                return subprocess.CompletedProcess(argv, 0, "already has an active writer", "")
+
+            with (
+                patch.object(codex.time, "sleep"),
+                patch.object(codex, "_codex_change_status", side_effect=["unchanged", "changed"]),
+            ):
+                result = self.upgrade(str(path), run, {"conversation": path.stat().st_size})
+            self.assertEqual(len(attempts), 1)
+            self.assertIn("tracked position changed", result.notices[0])
+            self.assertEqual(codex._history_mode(str(path)), "legacy")
 
     def test_a_refused_migration_says_rewind_stays_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as root:

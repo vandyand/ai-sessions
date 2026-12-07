@@ -19,8 +19,11 @@ ses desk view elev-sup
 ```
 
 Either command can be first: each initializes the Desk and starts or attaches to
-one background observer. The conversation uses the target's harness; the briefing
-uses Haiku independently. The first briefing prepares in parallel, so opening the
+one background observer. An existing Desk resumes its most recently updated saved
+conversation, regardless of the supervisor's harness. A new Desk uses the target's
+harness. Use `--claude`, `--codex`, or `--grok` to choose a different conversation;
+if recency cannot be determined, specify one explicitly. The briefing uses Haiku
+independently. The first briefing prepares in parallel, so opening the
 conversation does not wait for a model response. Closing either pane leaves the
 observer running. Add `--no-watch` to read an existing saved briefing without
 starting observation. Existing saved names such as `elevate` also work.

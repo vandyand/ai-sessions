@@ -17,6 +17,11 @@ sessions, `ses open elev-mgr` to resume its first manager, or `ses desk elev-sup
 to open the quiet project conversation using the supervisor's current harness.
 `elev-mgr` and `elev-mgr-1` mean the same session. The menu includes a Handle column.
 
+To find recently launched sessions by title or directory, run `ses recent top-lego`
+or `ses recent top-lego --tool codex`. Each result shows a command such as
+`ses -o codex:session-slug` to open that exact copy. This searches only the last
+200 recorded launches, not every session or the layout of a previous Terminal tab.
+
 Inside an agent session, run `! ses whoami` or `! ses handle` to print that
 session's handle and title. Add `--short` for just the handle, or `--json` for
 structured output. Lookup uses native thread or verified harness ancestry.
@@ -324,8 +329,9 @@ Only three actions write to provider storage:
   native resume, and only when that harness asks for it. Codex rejects rewind and prompt editing
   on a session recorded before its paginated thread history, so resuming one first runs Codex's
   own `migrate-rollouts --apply` for that single session and reports what happened. A session
-  another process is writing is reported and left alone, never forced, and a failed upgrade never
-  blocks the resume.
+  still held by the shared server is retried for up to 70 seconds while the server releases it.
+  A session another process continues writing is reported and left alone, never forced; a failed
+  upgrade still permits resume but rewind remains unavailable until migration succeeds.
 - **Bridging** creates a *new* native target session. Claude and Codex receive new session files;
   OpenCode receives export JSON through its official `import` command. The source remains read-only.
 

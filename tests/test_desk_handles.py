@@ -16,6 +16,67 @@ class OfflineDeskCase(unittest.TestCase):
 
 
 class DeskHandleTests(OfflineDeskCase):
+    def test_default_desk_uses_saved_conversation_not_supervisor_harness(self):
+        self.assertEqual(
+            cli.default_desk_tool(
+                {"agents": {"claude": {"session_id": "c", "home": "h"}}}, "codex"
+            ),
+            "claude",
+        )
+
+    def test_default_desk_uses_freshest_saved_conversation(self):
+        saved = {
+            "agents": {
+                "claude": {"session_id": "c", "home": "h"},
+                "codex": {"session_id": "x", "home": "h"},
+            }
+        }
+        with patch.object(
+            cli,
+            "desk_conversation_updated",
+            side_effect=lambda tool, binding: {"claude": 50, "codex": 100}[tool],
+        ):
+            self.assertEqual(cli.default_desk_tool(saved, "claude"), "codex")
+
+    def test_default_desk_refuses_to_guess_if_saved_recency_is_unknown(self):
+        saved = {
+            "agents": {
+                "claude": {"session_id": "c", "home": "h"},
+                "codex": {"session_id": "x", "home": "h"},
+            }
+        }
+        with patch.object(
+            cli,
+            "desk_conversation_updated",
+            side_effect=lambda tool, binding: None if tool == "codex" else 50,
+        ):
+            with self.assertRaisesRegex(ValueError, "--claude"):
+                cli.default_desk_tool(saved, "claude")
+
+    def test_new_desk_defaults_to_supervisor_harness(self):
+        self.assertEqual(cli.default_desk_tool({"agents": {}}, "codex"), "codex")
+
+    def test_recency_reads_only_bound_session_in_current_home(self):
+        from types import SimpleNamespace
+
+        adapter = SimpleNamespace(
+            home="home",
+            resolve=lambda session_id: session_id,
+            rediscover=lambda context, refs: [
+                SimpleNamespace(tool="codex", session_id=refs[0], updated=123.0)
+            ],
+        )
+        with (
+            patch("ai_sessions.registry.REGISTRY.get", return_value=adapter),
+            patch("ai_sessions.discovery.HarnessContext.create", return_value=object()),
+        ):
+            self.assertEqual(
+                cli.desk_conversation_updated("codex", {"session_id": "abc", "home": "home"}), 123.0
+            )
+            self.assertIsNone(
+                cli.desk_conversation_updated("codex", {"session_id": "abc", "home": "other"})
+            )
+
     def test_defaults_to_target_harness_and_reuses_existing_desk(self):
         item = Session(
             "codex", "ops", "Operational supervisor", ".", 0, 0, "", True, "fiction.jsonl"
@@ -46,6 +107,38 @@ class DeskHandleTests(OfflineDeskCase):
             ):
                 self.assertEqual(cli.main(["elev-sup"]), 0)
             self.assertEqual(opened.call_args.args[1:3], ("existing", "codex"))
+
+    def test_existing_conversation_resumes_even_when_target_harness_differs(self):
+        from ai_sessions.desk.store import Store
+
+        item = Session("codex", "ops", "Supervisor", ".", 0, 0, "", True, "fiction.jsonl")
+        item.handle = "elev-sup"
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(root)
+            store.create(
+                "desk",
+                [
+                    {
+                        "tool": "codex",
+                        "session_id": "ops",
+                        "storage": item.storage,
+                        "role": "supervisor",
+                    }
+                ],
+                root,
+            )
+            store.bind_agent("desk", "claude", "human", "home")
+            with (
+                patch("ai_sessions.handles_cli.catalog", return_value=([item], object())),
+                patch("ai_sessions.references.resolve_session", return_value=item),
+                patch("ai_sessions.desk.cli.Store", return_value=store),
+                patch("ai_sessions.desk.launch.open_agent", return_value=0) as opened,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(cli.main(["elev-sup"]), 0)
+                self.assertEqual(opened.call_args.args[1:3], ("desk", "claude"))
+                self.assertEqual(cli.main(["elev-sup", "--codex"]), 0)
+                self.assertEqual(opened.call_args.args[1:3], ("desk", "codex"))
 
     def test_explicit_override_changes_human_conversation_not_target(self):
         item = Session("codex", "ops", "Supervisor", ".", 0, 0, "", True, "fiction.jsonl")
@@ -133,7 +226,7 @@ class DeskMembershipTests(OfflineDeskCase):
                     contextlib.redirect_stdout(io.StringIO()),
                 ):
                     self.assertEqual(cli.main([new.handle, *(["--dry-run"] if dry_run else [])]), 0)
-                self.assertEqual(opened.call_args.args[1:3], ("original", new.tool))
+                self.assertEqual(opened.call_args.args[1:3], ("original", "claude"))
                 after = store.get("original")
                 self.assertEqual(after["agents"], before["agents"])
                 self.assertEqual(after["sources"][1:], [team])
