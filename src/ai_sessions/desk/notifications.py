@@ -40,7 +40,9 @@ def _same_target(left, right):
         return False
     fields = ("tool", "session_id", "home")
     if any(
-        not isinstance(row.get(k), str) or not row[k].strip() for row in (left, right) for k in fields
+        not isinstance(row.get(k), str) or not row[k].strip()
+        for row in (left, right)
+        for k in fields
     ):
         return False
     try:

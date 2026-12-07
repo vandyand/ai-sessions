@@ -1457,7 +1457,13 @@ def run(store: SnapshotStore, name: str, *, activity: dict | None = None) -> Non
                 state = replace(state, request_notice="")
             explicit = _explicit(snapshot)
             previous_editor = state.editor
-            if key == "u" and state.tab == 3 and not explicit and not state.editor and not state.help:
+            if (
+                key == "u"
+                and state.tab == 3
+                and not explicit
+                and not state.editor
+                and not state.help
+            ):
                 from .discussion import completed
 
                 entry = _feedback(snapshot, state) or completed(snapshot or {}).get(
@@ -1483,7 +1489,13 @@ def run(store: SnapshotStore, name: str, *, activity: dict | None = None) -> Non
                             notice=(state.selected_key, "Could not undo completion. Try again."),
                         )
                 continue
-            if key == "r" and state.tab == 3 and not explicit and not state.editor and not state.help:
+            if (
+                key == "r"
+                and state.tab == 3
+                and not explicit
+                and not state.editor
+                and not state.help
+            ):
                 from .discussion import retry
 
                 rows = (snapshot or {}).get("decision_discussion", {}).get(state.selected_key, [])

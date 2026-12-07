@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.24.0 — 2026-12-06
+
+- Keep every unanswered observer-inferred Desk question while bounding the model working set. Archive closed questions in SQLite and add `ses desk decisions`, `ses desk history` and revision-checked `ses desk dismiss` for that background record.
+- Add the durable Desk discussion store and bounded read-only clarification worker, with `sessions desk reply` for scoped context requests to the exact bound Desk conversation. Coordinator requests from 3.22.8 remain the only items listed in Decisions; inferred questions stay background and never page the Desk agent.
+- Read Desk snapshots off the input thread so arrow keys, wheel scrolling and tab switches never wait for SQLite, file stats or process checks.
+- Repair a rejected briefing once with explicit valid citation IDs and skip background enrichment after a failed synthesis. Read the exact bound Desk conversation for explicit answers to inferred questions.
+- Give Desk rendering semantic roles (bold questions, accent headings, focused actions, subdued metadata) that honor NO_COLOR.
+- Resolve a saved Desk to its running linked supervisor copy after a harness switch.
+- Report a growing Grok transcript as changed so the Desk refreshes.
+- Raise the pending-question capacity and add `sessions reset`/`ses reset` and `sessions identity` aliases.
+- Configure shared rule files (default `~/agent-docs/FIRST_PRINCIPLES.md` and `~/agent-docs/MOVE_FAST.md`) for managed Claude, Codex, Grok and OpenCode launches, editable in the browser and reloaded on restart.
+
 ## 3.23.0 — 2026-12-06
 
 - `sessions new grok` (and the `grbp` shortcut) start managed Grok sessions with `sesres` support; Grok previously reported that managed new sessions were unsupported.

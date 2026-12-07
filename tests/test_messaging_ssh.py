@@ -21,7 +21,9 @@ def test_local_config_applies_codex_executable_for_sender_discovery(tmp_path, mo
     from ai_sessions.messaging import ssh_transport as ssh
 
     monkeypatch.setattr(store, "ROOT", tmp_path)
-    monkeypatch.delenv("AI_SESSIONS_CODEX_RPC_EXECUTABLE", raising=False)
+    # Record the variable so the value config() sets is removed after the test.
+    monkeypatch.setenv("AI_SESSIONS_CODEX_RPC_EXECUTABLE", "unset")
+    monkeypatch.delenv("AI_SESSIONS_CODEX_RPC_EXECUTABLE")
     (tmp_path / "ssh.json").write_text(
         json.dumps({"machine": "alpha", "hosts": {}, "codex_rpc_executable": "/opt/codex"})
     )
@@ -37,7 +39,9 @@ def test_local_config_selects_ssh_client(tmp_path, monkeypatch):
     from ai_sessions.messaging import ssh_transport as ssh
 
     monkeypatch.setattr(store, "ROOT", tmp_path)
-    monkeypatch.delenv("AI_SESSIONS_SSH_EXECUTABLE", raising=False)
+    # Record the variable so the value config() sets is removed after the test.
+    monkeypatch.setenv("AI_SESSIONS_SSH_EXECUTABLE", "unset")
+    monkeypatch.delenv("AI_SESSIONS_SSH_EXECUTABLE")
     (tmp_path / "ssh.json").write_text(
         json.dumps(
             {"machine": "alpha", "hosts": {}, "ssh_executable": "C:/Program Files/Git/ssh.exe"}
