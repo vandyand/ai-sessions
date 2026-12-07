@@ -118,7 +118,11 @@ class KillOnCloseJob:
 
     @classmethod
     def start(
-        cls, argv: list[str], *, cwd: str | None = None
+        cls,
+        argv: list[str],
+        *,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
     ) -> tuple[subprocess.Popen[bytes], "KillOnCloseJob | None"]:
         """Start ``argv`` suspended, place it in a job, then let it run.
 
@@ -126,9 +130,10 @@ class KillOnCloseJob:
         before the job exists.  Every failure still resumes the process: an
         uncontained harness is better than one that never starts.
         """
-        process = subprocess.Popen(
-            argv, creationflags=CREATE_SUSPENDED, **({"cwd": cwd} if cwd is not None else {})
-        )
+        kwargs = {"cwd": cwd} if cwd is not None else {}
+        if env is not None:
+            kwargs["env"] = env
+        process = subprocess.Popen(argv, creationflags=CREATE_SUSPENDED, **kwargs)
         job: KillOnCloseJob | None = None
         try:
             job = cls._assign(int(process._handle))  # type: ignore[attr-defined]

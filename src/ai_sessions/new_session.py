@@ -13,8 +13,10 @@ from functools import lru_cache
 from pathlib import Path
 
 from .capabilities import Unsupported
+from .config import LaunchConfig
 from .model import Session, SourceKind
 from .registry import REGISTRY
+from .session_rules import apply_rules, attach_rules
 
 
 def option_specs(help_text):
@@ -386,17 +388,26 @@ def run(tool, arguments):
         # Re-resolve after a restart so installing/disabling a renderer affects
         # the next client without ever changing the shared daemon executable.
         command[0] = _interactive_executable(adapter)
-        if adapter.contain_launch and os.name == "nt":
-            from .platforms.windows import KillOnCloseJob
+        config = LaunchConfig.load()
+        try:
+            argv = apply_rules(config, adapter, command, cwd=cwd)
+        except (OSError, ValueError) as error:
+            print(f"sessions: {error}", file=sys.stderr)
+            return 2
+        env = config.rules_environment(adapter)
+        kwargs = {"env": env} if env is not None else {}
+        with ExitStack() as rule_resources, ExitStack() as resources:
+            attach_rules(adapter, argv, seeded, rule_resources)
+            if adapter.contain_launch and os.name == "nt":
+                from .platforms.windows import KillOnCloseJob
 
-            process, job = KillOnCloseJob.start(command, cwd=cwd)
-        else:
-            process, job = subprocess.Popen(command, cwd=cwd), None
-        started = _started(process.pid)
-        current = seeded
-        remembered_at = time.monotonic()
-        completed = False
-        with ExitStack() as resources:
+                process, job = KillOnCloseJob.start(argv, cwd=cwd, **kwargs)
+            else:
+                process, job = subprocess.Popen(argv, cwd=cwd, **kwargs), None
+            started = _started(process.pid)
+            current = seeded
+            remembered_at = time.monotonic()
+            completed = False
             try:
                 if current is not None:
                     resources.enter_context(_workspace_context(current, tool))

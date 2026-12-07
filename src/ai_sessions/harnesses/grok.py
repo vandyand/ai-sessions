@@ -32,6 +32,7 @@ from ..model import (
     Transcript,
     Turn,
 )
+from .rule_arguments import grok_arguments
 
 UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -858,6 +859,7 @@ def message_send(receiver: dict, text: str, message_id: str, sender: dict) -> di
 
 
 ADAPTER = HarnessAdapter(
+    rule_arguments=grok_arguments,
     name="grok",
     label="Grok",
     short_label="Grok",
@@ -890,7 +892,7 @@ ADAPTER = HarnessAdapter(
     execute_delete=execute_delete,
     current_session=current_session,
     native_executable=native_executable,
-    restart_discard_options=("--resume", "--session-id", "--fork-session"),
+    restart_discard_options=("--resume", "-r", "--session-id", "-s", "--fork-session"),
     messaging=MessagingHooks(
         send=message_send,
         register=messaging_register,

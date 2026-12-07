@@ -79,12 +79,14 @@ from ..model import (
     NativeWrite,
     PreparedTarget,
     ReadSnapshot,
+    Session,
     SourceKind,
     Transcript,
     Turn,
 )
 from ..paths import APP_CACHE_DIR, HOME, env_path
 from ..registry import REGISTRY
+from .rule_arguments import codex_arguments, codex_developer_override
 
 CODEX_CLI_VERSION = "0.147.0"
 CODEX_HOME = env_path("CODEX_HOME", HOME / ".codex")
@@ -2060,6 +2062,61 @@ def extra_dir_args(directory: str) -> list[str]:
     return [f"--add-dir={directory}"]
 
 
+def _remote_endpoint(command: list[str]) -> str | None:
+    end = command.index("--") if "--" in command else len(command)
+    endpoint = None
+    for index, arg in enumerate(command[:end]):
+        if arg == "--remote":
+            endpoint = command[index + 1] if index + 1 < end else ""
+        elif arg.startswith("--remote="):
+            endpoint = arg.partition("=")[2]
+    return endpoint
+
+
+def attach_rules(command: list[str], session: Session, resources: ExitStack) -> bool:
+    if _remote_endpoint(command) != "unix://":
+        return False
+    _, instructions = codex_developer_override(command)
+    if not instructions:
+        return False
+    target = (
+        session.resume_target
+        if session.tool == "codex" and session.source == SourceKind.SUBAGENT
+        else session.launch_target("codex")
+    )
+    end = command.index("--") if "--" in command else len(command)
+    native = command[:end]
+    if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", target):
+        return False
+    if not any(
+        native[index + 1 : index + 2] == [target]
+        or native[index + 1 : index + 3] == ["--include-non-interactive", target]
+        for index, arg in enumerate(native)
+        if arg == "resume"
+    ):
+        return False
+
+    from .messaging_codex import ensure_runtime
+    from .messaging_rpc import CodexRPC, RPCError
+
+    home = REGISTRY.get("codex").home
+    try:
+        with ExitStack() as attachment:
+            if ensure_runtime(home).get("status") not in ("running", "started"):
+                raise OSError("daemon unavailable")
+            client = attachment.enter_context(CodexRPC(home))
+            client.call(
+                "thread/resume",
+                {"threadId": target, "excludeTurns": True, "developerInstructions": instructions},
+            )
+            client.drain_notifications()
+            resources.enter_context(attachment.pop_all())
+    except (OSError, RPCError, ValueError):
+        print("sessions: could not apply rules to the local Codex attachment.", file=sys.stderr)
+        return False
+    return True
+
+
 def supervisor_launch(
     command: list[str],
     *,
@@ -2076,12 +2133,7 @@ def supervisor_launch(
     Explicit launch-mode flags apply only to this idle thread. Without them its
     sandbox and approval settings are retained; daemon defaults and cwd never change.
     """
-    endpoint = None
-    for index, arg in enumerate(command):
-        if arg == "--remote":
-            endpoint = command[index + 1] if index + 1 < len(command) else ""
-        elif arg.startswith("--remote="):
-            endpoint = arg.partition("=")[2]
+    endpoint = _remote_endpoint(command)
     if endpoint is None:
         return [*command, *extra_dir_args(directory)]
     if endpoint != "unix://":
@@ -2156,7 +2208,13 @@ def supervisor_launch(
     try:
         client = resources.enter_context(CodexRPC(home))
         params = {"threadId": session_id, "excludeTurns": True}
-        current = client.call("thread/resume", params)
+        initial = dict(params)
+        # This call can load the thread before the TUI attaches, so it must carry
+        # the rules. The server retains existing instructions on an already-loaded thread.
+        _, developer_instructions = codex_developer_override(command)
+        if developer_instructions:
+            initial["developerInstructions"] = developer_instructions
+        current = client.call("thread/resume", initial)
         if not same_path(current["cwd"], cwd):
             raise BridgeError("the stored supervisor project differs from its launch directory")
         policy = current["sandbox"]
@@ -2256,6 +2314,8 @@ def interactive_command(argv: list[str]) -> list[str]:
 
 
 ADAPTER = HarnessAdapter(
+    rule_arguments=codex_arguments,
+    attach_rules=attach_rules,
     interactive_command=interactive_command,
     plan_delete=plan_delete,
     execute_delete=execute_delete,

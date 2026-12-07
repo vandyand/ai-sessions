@@ -78,6 +78,7 @@ from ..model import (
 )
 from ..paths import APP_CACHE_DIR, HOME, env_path
 from ..registry import REGISTRY
+from .rule_arguments import claude_arguments
 
 CLAUDE_VERSION = "2.1.227"
 # The model a copied reply is credited to.  Claude Code resumes a session on the model
@@ -1203,6 +1204,7 @@ def plan_delete(ref: NativeRef):
 
 
 ADAPTER = HarnessAdapter(
+    rule_arguments=claude_arguments,
     plan_delete=plan_delete,
     name="claude",
     native_executable=native_executable,

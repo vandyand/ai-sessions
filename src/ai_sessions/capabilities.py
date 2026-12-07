@@ -22,6 +22,7 @@ from .model import (
     NativeWrite,
     PreparedTarget,
     ReadSnapshot,
+    Session,
     SourceKind,
     Turn,
 )
@@ -324,6 +325,15 @@ class HarnessAdapter:
     interactive_command: Callable[[list[str]], list[str]] | Unsupported = Unsupported(
         "interactive launches use the configured command"
     )
+    rule_arguments: Callable[[list[str], str, int, Path, str], None] | Unsupported = Unsupported(
+        "launch rule arguments are not supported"
+    )
+    rule_environment: Callable[[list[Path]], dict[str, str] | None] | Unsupported = Unsupported(
+        "launch rules need no environment override"
+    )
+    attach_rules: Callable[[list[str], Session, ExitStack], bool] | Unsupported = Unsupported(
+        "launch rules need no pre-attachment"
+    )
     # Returns a structured, immutable plan; planning must never mutate native storage.
     plan_delete: DeletePlanHook | Unsupported = Unsupported(
         "permanent native deletion is not supported"
@@ -419,6 +429,9 @@ class HarnessAdapter:
             self.native_executable,
             self.current_session,
             self.interactive_command,
+            self.rule_arguments,
+            self.rule_environment,
+            self.attach_rules,
         )
         if not all(callable(hook) or isinstance(hook, Unsupported) for hook in required + optional):
             raise ValueError("harness capabilities must be callable or Unsupported")

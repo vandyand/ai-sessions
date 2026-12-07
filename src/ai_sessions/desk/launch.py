@@ -56,7 +56,9 @@ requests from the coordinator, not questions inferred by the observer. The user 
 answer or ask for clarification in that view; those responses are queued for the
 coordinator. If the coordinator does not know how to publish a decision, direct it
 to `ses desk request guide`; don't assume an empty list means no help is needed.
-Do not send a second copy of a response already recorded there. Internal
+Do not send a second copy of a response already recorded there. The observer also
+reads this exact bound conversation; do not treat a copied briefing, agent suggestion
+or transport receipt as a human answer. Internal
 request keys are for correlation, not vocabulary the human must use. If the user says
 "that question", identify it from the current briefing or clarify naturally.
 """

@@ -19,6 +19,9 @@ _MESSAGING.mkdir(parents=True, exist_ok=True)
 os.environ["AI_SESSIONS_MESSAGING_DIR"] = str(_MESSAGING)
 os.environ["AI_SESSIONS_CODEX_TUI_MANIFEST"] = str(_ISOLATED / "tui.json")
 os.environ.setdefault("AI_SESSIONS_CONFIG_FILE", str(_ISOLATED / "config.toml"))
+# The default shared rule files live in the real home; launches under test must
+# never read them. Tests that exercise rules use their own config file.
+(_ISOLATED / "config.toml").write_text("[launch]\nrules = []\n", encoding="utf-8")
 os.environ.setdefault("AI_SESSIONS_STATE_FILE", str(_ISOLATED / "state.json"))
 os.environ.setdefault("AI_SESSIONS_CACHE_DIR", str(_ISOLATED / "cache"))
 

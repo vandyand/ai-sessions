@@ -32,6 +32,48 @@ def create_tables(db):
     db.execute("UPDATE desk_notification_events SET status='canceled' WHERE status='queued'")
 
 
+def _same_target(left, right):
+    """Compare a complete native identity using the platform's home-path semantics."""
+    from ..references import NativeKey
+
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    fields = ("tool", "session_id", "home")
+    if any(
+        not isinstance(row.get(k), str) or not row[k].strip()
+        for row in (left, right)
+        for k in fields
+    ):
+        return False
+    try:
+        return NativeKey(*(left[k] for k in fields)) == NativeKey(*(right[k] for k in fields))
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+
+def _targets(snapshot):
+    """Explicitly bound human-facing Desk conversations, never operational sources."""
+    from ..harnesses.desk_support import TOOLS
+
+    targets = []
+    for tool, binding in snapshot.get("agents", {}).items():
+        if tool not in TOOLS or not isinstance(binding, dict):
+            continue
+        if any(
+            not isinstance(binding.get(k), str) or not binding[k].strip()
+            for k in ("session_id", "home")
+        ):
+            continue
+        # Even a mistaken binding must never interrupt an operational source.
+        if any(
+            s.get("tool") == tool and s.get("session_id") == binding["session_id"]
+            for s in snapshot.get("sources", [])
+        ):
+            continue
+        targets.append({"tool": tool, "session_id": binding["session_id"], "home": binding["home"]})
+    return targets
+
+
 def record_publication(db, before, decisions, all_keys):
     """Cancel pending legacy alerts without sending inferred requests."""
     db.execute(

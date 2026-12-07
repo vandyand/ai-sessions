@@ -28,7 +28,7 @@ import threading
 import time
 import uuid
 from collections.abc import Mapping
-from contextlib import redirect_stderr
+from contextlib import ExitStack, redirect_stderr
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -37,7 +37,7 @@ from . import __version__ as VERSION
 from . import fastjson
 from .capabilities import HarnessAdapter, Unsupported
 from .compression import CompressionError
-from .config import LAUNCH_MODES, LaunchConfig
+from .config import LAUNCH_MODES, LaunchConfig, RuleFile
 from .conversion import (
     BridgeError,
     base_title,
@@ -2548,6 +2548,8 @@ def record_launch(
     which one was requested.  Logging is best effort: a launch never fails
     because its own audit trail could not be written.
     """
+    from .session_rules import redacted_command
+
     path = LAUNCH_LOG_FILE if path is None else path
     tool = active_launch_tool(session)
     entry = {
@@ -2559,7 +2561,7 @@ def record_launch(
         "cwd": strip_extended_prefix(session.cwd),
         "storage": strip_extended_prefix(session.storage),
         "executable": executable,
-        "argv": list(argv),
+        "argv": redacted_command(list(argv)),
     }
     line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
     try:
@@ -4488,14 +4490,14 @@ class Browser:
 
         footer = self.message or (
             "Enter open  m messages  t tools  i details  f focus  Space/Right expand  Left collapse  "
-            "Ctrl-F search  r rename  h hide  Z compress  q quit  ? help"
+            "Ctrl-F search  r rename  R rules  h hide  Z compress  q quit  ? help"
         )
         if not self.message and len(footer) > width - 2:
-            footer = "Enter open  m messages  / search  t tools  i details  q quit  ? help"
+            footer = "Enter open  m messages  / search  t tools  R rules  q quit  ? help"
             if len(footer) > width - 2:
-                footer = "Enter open  m messages  t tools  ? help  q quit"
+                footer = "Enter open  m messages  t tools  R rules  ? help  q quit"
             if len(footer) > width - 2:
-                footer = "Enter open m msgs t tools ? help q quit"
+                footer = "Enter open m msgs t tools R rules ? help q quit"
         self.add(footer_row, 1, footer, self.style("accent", curses.A_BOLD), width - 2)
         if self.searching:
             try:
@@ -4521,6 +4523,114 @@ class Browser:
         ):
             self.directory = ""
         self.keep_selection(previous)
+
+    def rules_picker(self) -> None:
+        rules = list(self.launch_config.rules)
+        selected = 0
+        path_input: str | None = None
+        notice = ""
+        enter = ("\n", "\r", curses.KEY_ENTER)
+        while True:
+            self.screen.erase()
+            height, width = self.screen.getmaxyx()
+            available = max(1, width - 4)
+            visible = max(1, height - 8)
+            offset = max(0, selected - visible + 1)
+            self.add(1, 2, "Session rules", self.style("accent", curses.A_BOLD), available)
+            help_text = "↑↓ select · Space toggle · a add · d remove · Enter save · Esc cancel"
+            if path_input is not None:
+                help_text = "Paste a Markdown file path · Enter add · Esc cancel"
+            self.add(2, 2, help_text, self.style("muted"), available)
+            if path_input is not None:
+                self.add(4, 2, "Path › " + path_input[-max(1, available - 7) :], width=available)
+            elif not rules:
+                self.add(
+                    4, 2, "No rules configured. Press a to add a Markdown file.", width=available
+                )
+            else:
+                for index in range(offset, min(offset + visible, len(rules))):
+                    rule = rules[index]
+                    enabled = "On" if rule.enabled else "Off"
+                    path = self.launch_config.rule_path(rule.path)
+                    status = "" if path.is_file() else " · file missing"
+                    line = f"{enabled}{status}  {rule.path}"
+                    self.add(
+                        4 + index - offset,
+                        2,
+                        line,
+                        self.style("primary", selected=index == selected),
+                        available,
+                    )
+            self.add(
+                height - 2,
+                2,
+                notice or "Rules apply when Sessions launches a conversation.",
+                self.style("warning" if notice else "muted"),
+                available,
+            )
+            try:
+                curses.curs_set(int(path_input is not None))
+                if path_input is not None:
+                    self.screen.move(4, min(max(0, width - 2), 9 + len(path_input)))
+            except (AttributeError, curses.error):
+                pass
+            self.screen.refresh()
+            key = self.screen.get_wch()
+            notice = ""
+            if path_input is not None:
+                if key == "\x1b":
+                    path_input = None
+                elif key in enter:
+                    value = path_input.strip().strip('"')
+                    try:
+                        path = self.launch_config.rule_path(value)
+                        existing = any(
+                            self.launch_config.rule_path(rule.path) == path for rule in rules
+                        )
+                        if path.suffix.lower() not in {".md", ".markdown"} or not path.is_file():
+                            notice = (
+                                "File unavailable. Enter the path to an existing Markdown file."
+                            )
+                        elif existing:
+                            notice = "That file is already in the list."
+                        else:
+                            rules.append(RuleFile(str(path)))
+                            selected = len(rules) - 1
+                            path_input = None
+                    except (OSError, ValueError, RuntimeError):
+                        notice = "File unavailable. Check the path and try again."
+                elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                    path_input = path_input[:-1]
+                elif key == "\x15":
+                    path_input = ""
+                elif isinstance(key, str) and key.isprintable():
+                    path_input += key
+            elif key == "\x1b":
+                return
+            elif key in enter:
+                try:
+                    saved = LaunchConfig.load(self.launch_config.path)
+                    saved.rules = rules
+                    saved.save()
+                except (OSError, ValueError):
+                    notice = (
+                        "Could not save rules. Check access to the Sessions config and try again."
+                    )
+                    continue
+                self.launch_config.rules = rules
+                self.message = "Session rules saved."
+                return
+            elif key in (curses.KEY_UP, "k"):
+                selected = max(0, selected - 1)
+            elif key in (curses.KEY_DOWN, "j"):
+                selected = min(max(0, len(rules) - 1), selected + 1)
+            elif key == "a":
+                path_input = ""
+            elif key == " " and rules:
+                rules[selected] = replace(rules[selected], enabled=not rules[selected].enabled)
+            elif key == "d" and rules:
+                rules.pop(selected)
+                selected = min(selected, max(0, len(rules) - 1))
 
     def tool_picker(self) -> None:
         adapters = list(REGISTRY.adapters())
@@ -5280,6 +5390,7 @@ class Browser:
             ("d", "Directory", "Choose a directory from a searchable list"),
             ("s", "Sort", "Sort by recent, title, directory, messages ↓, or open first"),
             ("p", "Launch mode", "Cycle Safe → Dangerous → Custom launch mode"),
+            ("R", "Rules", "Add, toggle, or remove rule files for session launches"),
             ("Ctrl-R", "Refresh", "Refresh the session index"),
             ("x", "Harness", "Cycle launch harness; the other one gets a bridged copy"),
             ("Esc", "Clear search", "Leave search mode, then clear an active search"),
@@ -5611,6 +5722,8 @@ class Browser:
                 self.cycle_sort()
             elif not self.searching and key == "p":
                 self.cycle_launch_mode()
+            elif not self.searching and key == "R":
+                self.run_modal(self.rules_picker)
             elif not self.searching and key == "o":
                 self.cycle_origin()
             elif not self.searching and key == "v":
@@ -5737,8 +5850,10 @@ def command_for(session: Session, config: LaunchConfig) -> list[str]:
     )
     argv += resume_name_args(session, tool)
     from .messaging.launch import arguments as messaging_arguments
+    from .session_rules import apply_rules
 
-    return messaging_arguments(argv, tool, prefix_length=provider_prefix_length)
+    argv = messaging_arguments(argv, tool, prefix_length=provider_prefix_length)
+    return apply_rules(config, tool, argv, prefix_length=provider_prefix_length, cwd=session.cwd)
 
 
 def resume_name_args(session: Session, tool: str) -> list[str]:
@@ -6010,18 +6125,18 @@ def make_room(session: Session, others: Iterable[Session]) -> bool:
     return True
 
 
-def run_harness(session: Session, command: list[str]) -> int:
+def run_harness(session: Session, command: list[str], *, env: dict[str, str] | None = None) -> int:
     from .workspaces.launch import launch_slot
 
     try:
         with launch_slot(session, active_launch_tool(session)):
-            return _run_harness(session, command)
+            return _run_harness(session, command, **({"env": env} if env is not None else {}))
     except ValueError as error:
         print(f"sessions: {error}", file=sys.stderr)
         return 2
 
 
-def _run_harness(session: Session, command: list[str]) -> int:
+def _run_harness(session: Session, command: list[str], *, env: dict[str, str] | None = None) -> int:
     """Run the harness here and remember that this tab runs ``session``.
 
     A harness that declares ``contain_launch`` runs inside a kill-on-close
@@ -6035,10 +6150,11 @@ def _run_harness(session: Session, command: list[str]) -> int:
     from .messaging.launch import prepare as prepare_messaging
 
     prepare_messaging(command, tool)
+    kwargs = {"env": env} if env is not None else {}
     if REGISTRY.get(tool).contain_launch:
-        process, job = KillOnCloseJob.start(command)
+        process, job = KillOnCloseJob.start(command, **kwargs)
     else:
-        process, job = subprocess.Popen(command), None  # noqa: S603
+        process, job = subprocess.Popen(command, **kwargs), None  # noqa: S603
     remember(session, tool, process.pid, process_started(process.pid))
     try:
         while True:
@@ -6194,6 +6310,36 @@ def tidy_launched_title(session: Session) -> None:
         session.title = tidy
 
 
+def launch_preview(
+    cwd: str, argv: list[str], *, rule_environment: tuple[Path, str] | None = None
+) -> str:
+    if rule_environment is not None:
+        config_path, tool = rule_environment
+        # Rebuild the environment on replay without printing existing environment values.
+        code = (
+            "import shutil, subprocess, sys; from pathlib import Path; "
+            "from ai_sessions.config import LaunchConfig; "
+            "env = LaunchConfig.load(Path(sys.argv[1])).rules_environment(sys.argv[2]); "
+            "executable = shutil.which(sys.argv[3]) or sys.argv[3]; "
+            "raise SystemExit(subprocess.call([executable, *sys.argv[4:]], env=env))"
+        )
+        argv = [sys.executable, "-c", code, str(config_path.resolve()), tool, *argv]
+
+    if not IS_WINDOWS:
+        return f"cd -- {shlex.quote(cwd)} && " + shlex.join(argv)
+    from .session_rules import redacted_command
+
+    if rule_environment is not None or redacted_command(argv) != argv:
+
+        def quoted(arg: str) -> str:
+            return "'" + arg.replace("'", "''") + "'"
+
+        return f"Set-Location -LiteralPath {quoted(cwd)}; & " + " ".join(map(quoted, argv))
+    return f"Set-Location -LiteralPath {subprocess.list2cmdline([cwd])}; " + (
+        subprocess.list2cmdline(argv)
+    )
+
+
 def launch(
     session: Session,
     config: LaunchConfig,
@@ -6233,31 +6379,40 @@ def launch(
         print(f"sessions: {error}", file=sys.stderr)
         return 2
     cwd = strip_extended_prefix(session.cwd) or str(HOME)
-    if config.custom_args_missing(active_launch_tool(session)):
-        print(custom_mode_notice(config, active_launch_tool(session)), file=sys.stderr)
+    tool = active_launch_tool(session)
+    env = config.rules_environment(tool)
+    if config.custom_args_missing(tool):
+        print(custom_mode_notice(config, tool), file=sys.stderr)
     if dry_run:
-        if IS_WINDOWS:
-            rendered = subprocess.list2cmdline(argv)
-            print(f"Set-Location -LiteralPath {subprocess.list2cmdline([cwd])}; {rendered}")
-        else:
-            print(f"cd -- {shlex.quote(cwd)} && " + shlex.join(argv))
+        rule_environment = (config.path, tool) if env is not None else None
+        print(launch_preview(cwd, argv, rule_environment=rule_environment))
         return 0
+    from .session_rules import attach_rules
+
     try:
         os.chdir(cwd)
-        if IS_WINDOWS:
-            # npm ships claude/codex as .cmd shims, and CreateProcess only ever
-            # appends .exe when searching PATH -- it does not honour PATHEXT.
-            # Resolve the shim the way the shell would before handing it over,
-            # or the launch fails with WinError 2 for a command that plainly
-            # works when typed.
-            executable = shutil.which(argv[0])
-            if executable is None:
-                print(f"sessions: {argv[0]!r} is not on PATH", file=sys.stderr)
-                return 127
-            record_launch(session, argv, executable)
-            return run_harness(session, [executable, *argv[1:]])
-        record_launch(session, argv, shutil.which(argv[0]) or "")
-        os.execvp(argv[0], argv)
+        with ExitStack() as resources:
+            if IS_WINDOWS:
+                # npm ships claude/codex as .cmd shims, and CreateProcess only ever
+                # appends .exe when searching PATH -- it does not honour PATHEXT.
+                # Resolve the shim the way the shell would before handing it over,
+                # or the launch fails with WinError 2 for a command that plainly
+                # works when typed.
+                executable = shutil.which(argv[0])
+                if executable is None:
+                    print(f"sessions: {argv[0]!r} is not on PATH", file=sys.stderr)
+                    return 127
+                attach_rules(REGISTRY.get(tool), argv, session, resources)
+                record_launch(session, argv, executable)
+                kwargs = {"env": env} if env is not None else {}
+                return run_harness(session, [executable, *argv[1:]], **kwargs)
+            record_launch(session, argv, shutil.which(argv[0]) or "")
+            if attach_rules(REGISTRY.get(tool), argv, session, resources):
+                return run_harness(session, argv, env=env)
+            if env is not None:
+                os.execvpe(argv[0], argv, env)
+            else:
+                os.execvp(argv[0], argv)
     except OSError as error:
         print(f"sessions: could not launch {argv[0]!r}: {error}", file=sys.stderr)
         return 127
@@ -6406,8 +6561,15 @@ def launch_supervisor(
             state.save()
         argv = config.provider_prefix(tool) + args
         from .messaging.launch import arguments as messaging_arguments
+        from .session_rules import apply_rules
 
-        argv = messaging_arguments(argv, tool, prefix_length=len(config.provider_command(tool)))
+        prefix_length = len(config.provider_command(tool))
+        argv = messaging_arguments(argv, tool, prefix_length=prefix_length)
+        try:
+            argv = apply_rules(config, tool, argv, prefix_length=prefix_length, cwd=cwd)
+        except (OSError, ValueError) as error:
+            print(f"sessions: {error}", file=sys.stderr)
+            return 2
     else:
         if not dry_run and record.get("published_title") != title:
             # Supervisors made before names were published carry a generated title.
@@ -6419,13 +6581,11 @@ def launch_supervisor(
                 state.save()
         try:
             argv = command_for(session, config)
-        except BridgeError as error:
+        except (BridgeError, OSError, ValueError) as error:
             print(f"sessions: {error}", file=sys.stderr)
             return 2
     # Providers may need per-thread preparation instead of extra CLI directories.
     # The supervisor reads its briefs and writes its ledger outside the project.
-    from contextlib import ExitStack
-
     folder = str(supervisor_folder(record_id, root))
     with ExitStack() as resources:
         try:
@@ -6446,11 +6606,7 @@ def launch_supervisor(
         if config.custom_args_missing(tool):
             print(custom_mode_notice(config, tool), file=sys.stderr)
         if dry_run:
-            if IS_WINDOWS:
-                rendered = subprocess.list2cmdline(argv)
-                print(f"Set-Location -LiteralPath {subprocess.list2cmdline([cwd])}; {rendered}")
-            else:
-                print(f"cd -- {shlex.quote(cwd)} && " + shlex.join(argv))
+            print(launch_preview(cwd, argv))
             return 0
         os.environ[ENV_VAR] = record_id
         try:
@@ -6765,7 +6921,8 @@ def build_parser() -> argparse.ArgumentParser:
               sesres  (shorthand for sessions --restart)
               sesres --grok  (restart this session in Grok, from any harness)
               ses whoami  (or ses handle: show this session's handle)
-              sessions identify  (show the session recorded for this terminal)
+              sessions identify / sessions identity  (show this terminal's recorded session)
+              sessions restart / sessions reset  (same as --restart / --reset)
 
             New native sessions:
               sessions new codex
@@ -6987,6 +7144,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def _main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else argv
+    if raw and raw[0] in ("restart", "reset"):
+        raw = ["--restart", *raw[1:]]
+        argv = raw
     if IS_WINDOWS:
         # Windows PowerShell and SSH sessions may still expose a legacy code
         # page even though Windows Terminal itself is Unicode-capable.
@@ -7005,7 +7165,7 @@ def _main(argv: list[str] | None = None) -> int:
         from .desk.cli import main as desk_main
 
         return desk_main(raw[1:])
-    if raw and raw[0] == "identify":
+    if raw and raw[0] in ("identify", "identity"):
         from .handle_lookup import identify
 
         return identify(raw[1:])

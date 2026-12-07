@@ -15,11 +15,20 @@ from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
+from .capabilities import HarnessAdapter
 from .model import LEGACY_DEFAULT_MAX_CHARS
 from .paths import CONFIG_FILE
 from .registry import REGISTRY
 
 LAUNCH_MODES = ("safe", "dangerous", "custom")
+# Shared rules are opt-in: nothing is injected until rule files are listed in the config.
+DEFAULT_RULE_PATHS: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RuleFile:
+    path: str
+    enabled: bool = True
 
 
 @dataclass(slots=True)
@@ -60,10 +69,11 @@ class LaunchConfig:
     terminal_command: list[str] = field(default_factory=list)
     # Sessions idle this many days are compressed; 0 turns that off.
     compress_after_days: int = 30
+    rules: list[RuleFile] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path = CONFIG_FILE) -> "LaunchConfig":
-        result = cls(path=path)
+        result = cls(path=path, rules=[RuleFile(value) for value in DEFAULT_RULE_PATHS])
         try:
             payload = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError):
@@ -95,6 +105,16 @@ class LaunchConfig:
                 if custom_args is not None:
                     extra.pop("custom_args", None)
                 result.providers[name] = ProviderProfile(command, custom_args or [], extra)
+        rules = launch.get("rules")
+        if isinstance(rules, list):
+            result.rules = [
+                RuleFile(row["path"], row.get("enabled", True))
+                for row in rules
+                if isinstance(row, dict)
+                and isinstance(row.get("path"), str)
+                and row["path"].strip()
+                and isinstance(row.get("enabled", True), bool)
+            ]
         bridge = payload.get("bridge", {})
         if isinstance(bridge, dict):
             max_tokens = bridge.get("max_tokens")
@@ -200,6 +220,19 @@ class LaunchConfig:
         # follow the same provider-neutral path as commands and custom args.
         return copy.deepcopy(self._profile(provider).extra)
 
+    def rule_path(self, value: str) -> Path:
+        return Path(os.path.abspath(self.path.parent / os.path.expanduser(value)))
+
+    def enabled_rule_paths(self) -> list[Path]:
+        return list(dict.fromkeys(self.rule_path(rule.path) for rule in self.rules if rule.enabled))
+
+    def rules_environment(self, provider: str | HarnessAdapter) -> dict[str, str] | None:
+        adapter = REGISTRY.get(provider) if isinstance(provider, str) else provider
+        prepare = getattr(adapter, "rule_environment", None)
+        if callable(prepare):
+            return prepare(self.enabled_rule_paths())
+        return None
+
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(f".tmp-{os.getpid()}")
@@ -243,7 +276,8 @@ class LaunchConfig:
             "[launch]\n"
             f"mode = {_toml_string(self.mode)}\n"
             f"claude_command = {_toml_array(self.claude_command)}\n"
-            f"codex_command = {_toml_array(self.codex_command)}\n\n"
+            f"codex_command = {_toml_array(self.codex_command)}\n"
+            f"rules = {_toml_value([{'path': rule.path, 'enabled': rule.enabled} for rule in self.rules])}\n\n"
             "[launch.custom]\n"
             f"claude_args = {_toml_array(self.custom_claude_args)}\n"
             f"codex_args = {_toml_array(self.custom_codex_args)}\n\n"
