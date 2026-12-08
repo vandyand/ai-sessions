@@ -100,11 +100,14 @@ tokens:
 
 - **Entry:** Press `P` in the browser; `P` returns to the Sessions view. The header reads
   `AI PROJECTS` and each view keeps its own search and selection.
-- **Actions and decisions:** One row per project handle, newest first, with session count,
-  last-used date and newest session title (temporary and internal folders hidden, as in
-  `ses project list`). Enter/Space/Right shows its sessions; Left collapses. `/` matches handles,
-  folders and session titles. `n` new session (harness, then role pickers), `r` rename, `a` add,
-  `m` move a session.
+- **Actions and decisions:** One row per project handle, newest first, with its human-facing
+  session count (`+N` agent sessions), last-used date and newest session title; an Unfiled row
+  (sessions that match no single project) comes last. Agent sessions, agent-only projects and
+  temporary or internal folders are hidden, as in `ses project list`; `A` shows them. The details
+  list the project's folders. Enter/Space/Right shows its sessions; Left collapses. `/` matches
+  handles, folders and session titles. `n` new session (harness, then role pickers), `r` rename,
+  `a` add a folder to the selected or a new project, `m` move a session (which files an Unfiled
+  one). Unfiled cannot be renamed or started in, and says so.
 - **System feedback:** The status line confirms each change; Sessions-only keys explain that `P`
   switches back instead of acting on a hidden row.
 - **Completion and next action:** Enter on a session resumes it through the Sessions view's own

@@ -6,9 +6,12 @@ from ai_sessions.handles import HandleStore
 from ai_sessions.model import Session
 from ai_sessions.references import NativeKey, SlugStore
 
+# A Git repository, so sessions there get a project of their own (set per test).
+ELEVATOR = {"cwd": "/projects/elevator"}
+
 
 def item(ident, title="Worker", **kwargs):
-    return Session("test", ident, title, "/projects/elevator", 1, 1, "", True, "", **kwargs)
+    return Session("test", ident, title, ELEVATOR["cwd"], 1, 1, "", True, "", **kwargs)
 
 
 @pytest.fixture
@@ -16,6 +19,9 @@ def store(tmp_path, monkeypatch):
     import ai_sessions.handles as handles
 
     monkeypatch.setattr(handles, "native_key", lambda tool, ident: NativeKey(tool, ident, tmp_path))
+    repo = tmp_path / "projects" / "elevator"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setitem(ELEVATOR, "cwd", str(repo))
     return HandleStore(tmp_path / "registry.sqlite3")
 
 
@@ -46,8 +52,10 @@ def test_rename_edits_and_reservations(store):
     assert store.claimed("CHOSEN-1")
     assert store.reserved_names()["chosen"] == set(store.lookup_members("chosen"))
     assert store.project_for(a)["handle"] == "el"
+    added = store.add_project("EL", "/other")
+    assert not added["created"] and added["added"] and len(added["folders"]) == 2
     with pytest.raises(ValueError):
-        store.add_project("EL", "/other")
+        store.add_project("elev", "/other")  # A retired project name stays reserved.
 
 
 def test_shared_slug_and_native_namespace(store):
@@ -126,14 +134,15 @@ def test_git_worktrees_share_project(store, tmp_path):
     a.cwd, b.cwd, c.cwd = str(root), str(first), str(second)
     store.ensure([a, b, c])
     assert {x.project_handle for x in (a, b, c)} == {"elev"}
-    assert len(store.projects()) == 1
+    assert [p["handle"] for p in store.projects() if not p["unfiled"]] == ["elev"]
 
 
 def test_non_git_directories_distinct_and_override(store, tmp_path):
     a, b = item("a"), item("b")
     a.cwd, b.cwd = str(tmp_path / "alpha"), str(tmp_path / "alpine")
     store.ensure([a, b])
-    assert a.project_handle != b.project_handle
+    # Folders outside Git with no project of their own are unfiled.
+    assert a.project_handle == b.project_handle == "unf"
     store.add_project("Q", tmp_path / "explicit")
     store.assign(a, "q", role="mgr", number=12)
     a.cwd = b.cwd
@@ -468,6 +477,7 @@ def test_known_conversation_uses_latest_named_role_on_first_allocation(store, tm
     b = item("b", "Manager 1", conversation_id="known")
     b.updated = 10
     b.cwd = str(tmp_path / "elevator")
+    (tmp_path / "elevator" / ".git").mkdir(parents=True)
     a.cwd = str(tmp_path / "other")
     store.ensure([a, b])
     assert a.handle == b.handle == "elev-mgr-1"
@@ -595,7 +605,7 @@ def test_inherit_legacy_defaults_and_custom_handles(store, tmp_path):
     reopened.inherit_projects([(sup, target), (custom, target)])
     assert sup.handle == "elev-sup-2"
     assert custom.handle == "chosen"
-    assert custom.project_handle == "uuid"
+    assert custom.project_handle == "unf"
     # Migration must persist a safe classification for future calls.
     with sqlite3.connect(store.path) as connection:
         assert connection.execute(
@@ -634,6 +644,7 @@ def test_inherit_unchanged_is_readonly_and_restores_annotations(store, tmp_path,
 def test_inherit_new_fallback_project_and_follow_target_until_manual_override(store, tmp_path):
     sup = item("sup", supervises="missing")
     store.ensure([sup])
+    (tmp_path / "fallback" / ".git").mkdir(parents=True)
     store.inherit_projects([(sup, str(tmp_path / "fallback"))])
     assert sup.handle == "fall-sup-1"
     target = item("target")
@@ -742,7 +753,7 @@ def test_generic_role_uses_ses_for_assign_rename_and_inherit(store, tmp_path):
     generic, target = item("generic", "ordinary title"), item("target")
     generic.cwd = str(tmp_path / "uuid")
     store.ensure([generic, target])
-    assert generic.handle == "uuid-ses-1"
+    assert generic.handle == "unf-ses-1"
     assert generic.session_role == "session"
     store.inherit_projects([(generic, target)])
     assert generic.handle == "elev-ses-1"
@@ -816,4 +827,8 @@ def test_home_folder_project_does_not_adopt_subfolders(store, tmp_path, monkeypa
     session = item("s")
     session.cwd = str(home / "scratch")
     store.ensure([session])
-    assert session.project_handle == "scra"
+    assert session.project_handle == "unf"
+    home_session = item("h")
+    home_session.cwd = str(home)
+    store.ensure([home_session])
+    assert home_session.project_handle == "vand"

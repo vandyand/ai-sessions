@@ -12,12 +12,16 @@ It runs as `sessions` on Linux and native Windows PowerShell.
 
 ## Start a session in a project
 
-A project is a folder (normally a Git repository) with a short handle such as
-`lego`. Sessions started in that folder belong to the project.
+A project has a short handle such as `lego` and one or more folders (normally Git
+repositories). Sessions started in one of its folders belong to the project.
 
 ```powershell
 ses project list                                   # handles, session counts, folders
-ses project add lego --directory C:\projects\lego   # only if the folder isn't listed yet
+ses project add lego --directory C:\projects\lego   # add a folder (creates lego if new)
+ses project add lego --directory C:\notes\lego      # a second folder for the same project
+ses project folders lego                           # list its folders
+ses project remove-folder lego C:\notes\lego        # stop matching that folder
+ses project dissolve lego --yes                    # move its sessions to Unfiled, remove it
 ses new claude --project lego                      # new Claude session: lego-ses-N
 ses new codex -p lego --role wrk                   # new Codex worker: lego-wrk-N
 ses new grok -p lego -- --permission-mode bypassPermissions   # native options after --
@@ -28,13 +32,24 @@ ses project move vand-sup-3 vand-ses-1 --to sc2    # refile sessions (handles fo
 ses project rename star flower                     # rename a project; its handles follow
 ```
 
-`--project` starts the session in the project's folder from any directory. Without
-it, `ses new` uses the current folder and its project. `--role` is `sup`, `mgr`,
-`wrk` or `ses` (the default). `ses project list` is sorted by last use and shows each project's newest session, and
-hides temporary and internal folders (`--all` shows them). Sessions started in your home
-folder belong to its project until you move them. `ses --help` opens with these commands.
-In the `sessions` browser, `P` shows the same projects; `n`, `r`, `a` and `m` there start,
-rename, add and move without typing these commands.
+`--project` starts the session in the project's folder from any directory: the folder
+holding the current one if there is one, else the folder added first. Without it,
+`ses new` uses the current folder. A new session joins the one project that owns its
+folder (its Git repository, or the nearest registered folder above it). If several
+projects own the folder, or none does and it is not a Git repository, or it is your home
+folder with no project, the session is **Unfiled** (handle `unf`, such as `unf-ses-3`);
+`ses project move SESSION --to HANDLE` files it. A Git repository nobody owns still gets
+a project of its own. `--role` is `sup`, `mgr`, `wrk` or `ses` (the default).
+
+`ses project list` is sorted by last use and shows each project's newest session and its
+folders. It counts human-facing sessions (ones a person typed into) and shows agent
+sessions (subagents, SDK and non-interactive runs) beside them, as `12 (+340 agent)`.
+Projects whose sessions are all agents, and temporary or internal folders, are hidden;
+`--all` shows them. `ses list lego` likewise hides agent sessions unless you add `--all`;
+they keep their handles, and `ses open` and messaging still find them. `ses --help` opens
+with these commands. In the `sessions` browser, `P` shows the same projects; `n`, `r`,
+`a`, `m` and `A` there start, rename, add folders, move and show agent sessions without
+typing these commands.
 
 ## Project and session handles
 
@@ -239,10 +254,12 @@ expand it and then choose the exact thread. No title or directory grouping creat
 | `Ctrl-R` | Refresh |
 | `?` | Show complete help |
 
-The Projects view (`P`) has one row per project, newest first, with its session count, last-used
-date and newest session title; the folder is in the details below the list. Temporary and internal
-folders are hidden as in `ses project list`. Search (`/`) matches project handles, folders and
-session titles, so `starcraft` finds the project whose sessions mention it.
+The Projects view (`P`) has one row per project, newest first, with its session count (human-facing
+sessions, then `+N` agent sessions), last-used date and newest session title; its folders are in the
+details below the list. An **Unfiled** row comes last. Agent sessions, agent-only projects and
+temporary or internal folders are hidden as in `ses project list`; `A` shows them. Search (`/`)
+matches project handles, folders and session titles, so `starcraft` finds the project whose
+sessions mention it.
 
 | Key (Projects view) | Action |
 | --- | --- |
@@ -250,8 +267,9 @@ session titles, so `starcraft` finds the project whose sessions mention it.
 | `Enter` on a session | Resume it, exactly as in the Sessions view |
 | `n` | Start a new session in the project: choose a harness and a role (same as `ses new TOOL -p HANDLE --role ROLE`, in the current launch mode) |
 | `r` | Rename the project handle (`ses project rename`); on a session row, rename the session |
-| `a` | Add a project: a handle and a folder (`ses project add`) |
-| `m` | Move the selected session to another project, optionally with a new role (`ses project move`) |
+| `a` | Add a folder (the current one is prefilled) to the selected project, or type a new handle to create one (`ses project add`) |
+| `m` | Move the selected session to another project, optionally with a new role (`ses project move`); this files an Unfiled session |
+| `A` | Also show agent sessions and agent-only, temporary and internal projects; press again to hide them |
 
 Useful noninteractive forms include:
 

@@ -14,7 +14,16 @@ import shlex
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from .handles_cli import _when, is_home_folder, project_directory, project_summaries
+from .handles_cli import (
+    UNFILED_LABEL,
+    UNFILED_NOTE,
+    _when,
+    is_agent_session,
+    is_home_folder,
+    project_folder_for,
+    project_folders,
+    project_summaries,
+)
 from .model import Session
 
 ROLES = ("ses", "wrk", "mgr", "sup")
@@ -27,7 +36,7 @@ ROLE_LABELS = {
 ENTER_KEYS = ("\n", "\r", curses.KEY_ENTER)
 # Session-view keys that would act on a hidden session row while projects are shown.
 SESSION_ONLY_KEYS = frozenset(
-    ("t", "d", "s", "o", "v", "x", "i", "S", "f", "h", "z", "Z", "A", "H", "R", "\t")
+    ("t", "d", "s", "o", "v", "x", "i", "S", "f", "h", "z", "Z", "H", "R", "\t")
 )
 PROJECT_HELP = [
     ("P", "Projects", "Switch between the Sessions view and the Projects view"),
@@ -39,8 +48,17 @@ PROJECT_HELP = [
     ("Projects: Space/Right", "Expand", "Show the project's sessions; Left collapses"),
     ("Projects: n", "New session", "Start a session in the project: choose a harness and a role"),
     ("Projects: r", "Rename", "Rename the project handle; on a session row, rename the session"),
-    ("Projects: a", "Add project", "Give a folder a project handle"),
+    (
+        "Projects: a",
+        "Add folder",
+        "Add a folder to the selected project, or name a new project for it",
+    ),
     ("Projects: m", "Move", "Move the selected session to another project"),
+    (
+        "Projects: A",
+        "Agents",
+        "Also show agent sessions and agent-only, temporary and internal projects",
+    ),
     ("Projects: /", "Search", "Match project handles, folders and session titles"),
 ]
 
@@ -58,6 +76,13 @@ class ProjectRow:
     item: Session | None = None
     expanded: bool = False
     has_sessions: bool = False
+    folders: tuple[str, ...] = ()
+    agents: int = 0
+    unfiled: bool = False
+
+    @property
+    def label(self) -> str:
+        return UNFILED_LABEL if self.unfiled else self.handle
 
     @property
     def is_project(self) -> bool:
@@ -97,24 +122,28 @@ def build_project_rows(
     expanded: Iterable[str] = (),
     show_all: bool = False,
 ) -> tuple[tuple[ProjectRow, ...], int]:
-    """Rows for the Projects view and how many scratch projects were hidden.
+    """Rows for the Projects view and how many projects were hidden.
 
-    A query matches a project by its handle, its folder, or the titles and
-    handles of its sessions; then the row names the newest matching session and
-    expanding it lists only the matching ones.
+    Like ``ses project list``, agent sessions and agent-only, temporary and
+    internal projects are hidden unless ``show_all``. A query matches a project
+    by its handle, its folders, or the titles and handles of its sessions; then
+    the row names the newest matching session and expanding it lists only the
+    matching ones.
     """
     sessions = list(sessions)
     expanded = set(expanded)
     words = tuple(query.casefold().split())
     by_project: dict[str, list[Session]] = {}
     for item in sessions:
-        if item.project_handle:
+        if item.project_handle and (show_all or not is_agent_session(item)):
             by_project.setdefault(item.project_handle.casefold(), []).append(item)
     summaries, hidden = project_summaries(projects, sessions, show_all=show_all)
     rows: list[ProjectRow] = []
-    for updated, project, newest in summaries:
+    for updated, project, newest, people, agents in summaries:
         handle = str(project["handle"])
-        folder = project_directory(project)
+        folders = tuple(project_folders(project))
+        folder = folders[0] if folders else ""
+        unfiled = bool(project.get("unfiled"))
         members = _project_sessions(by_project.get(handle.casefold(), ()))
         shown = members
         if words:
@@ -124,7 +153,14 @@ def build_project_rows(
                 newest = hits[0]
             elif not _matches(
                 words,
-                " ".join([handle, folder, *(f"{item.title} {item.handle}" for item in members)]),
+                " ".join(
+                    [
+                        handle,
+                        UNFILED_LABEL if unfiled else "",
+                        *folders,
+                        *(f"{item.title} {item.handle}" for item in members),
+                    ]
+                ),
             ):
                 continue
         row_id = project_row_id(handle)
@@ -134,11 +170,14 @@ def build_project_rows(
                 row_id=row_id,
                 handle=handle,
                 folder=folder,
-                count=int(project.get("session_count") or 0),
+                count=people,
                 updated=updated,
                 title=newest.title if newest else "",
                 expanded=is_open,
                 has_sessions=bool(shown),
+                folders=folders,
+                agents=agents,
+                unfiled=unfiled,
             )
         )
         if is_open:
@@ -151,6 +190,7 @@ def build_project_rows(
                     updated=item.updated,
                     title=item.title,
                     item=item,
+                    unfiled=unfiled,
                 )
                 for item in shown
             )
@@ -197,6 +237,8 @@ class ProjectsView:
         self._project_list: list[dict[str, Any]] | None = None
         self._project_rows_key: tuple[Any, ...] | None = None
         self._project_rows_value: tuple[tuple[ProjectRow, ...], int] = ((), 0)
+        # ``A`` also shows agent sessions and agent-only or temporary projects.
+        self.project_show_all = False
         # The other view's search, selection and scroll, restored by ``P``.
         self._other_view = ("", 0, 0)
 
@@ -224,10 +266,15 @@ class ProjectsView:
             id(projects),
             self.query,
             frozenset(self.project_expanded),
+            self.project_show_all,
         )
         if key != self._project_rows_key:
             self._project_rows_value = build_project_rows(
-                projects, self.sessions, query=self.query, expanded=self.project_expanded
+                projects,
+                self.sessions,
+                query=self.query,
+                expanded=self.project_expanded,
+                show_all=self.project_show_all,
             )
             self._project_rows_key = key
         return self._project_rows_value
@@ -276,7 +323,7 @@ class ProjectsView:
         if key in ENTER_KEYS or key in ("	", curses.KEY_BTAB):
             return True
         return not self.searching and (
-            key in (" ", curses.KEY_RIGHT, curses.KEY_LEFT, "r", "n", "a", "m")
+            key in (" ", curses.KEY_RIGHT, curses.KEY_LEFT, "r", "n", "a", "m", "A")
             or key in SESSION_ONLY_KEYS
         )
 
@@ -316,6 +363,15 @@ class ProjectsView:
             self.run_modal(self.add_project)
         elif key == "m":
             self.run_modal(self.move_project_session)
+        elif key == "A":
+            previous = row.row_id if row is not None else ""
+            self.project_show_all = not self.project_show_all
+            self.keep_project_selection(previous)
+            self.message = (
+                "Showing agent sessions and agent-only, temporary and internal projects; A hides them."
+                if self.project_show_all
+                else "Agent sessions and agent-only projects hidden; A shows them."
+            )
         elif key in SESSION_ONLY_KEYS or key == curses.KEY_BTAB:
             self.message = "That key works in the Sessions view; P switches to it."
         return None
@@ -369,6 +425,9 @@ class ProjectsView:
         if row is None:
             self.message = "No project selected; a adds one."
             return
+        if row.is_project and row.unfiled:
+            self.message = f"{UNFILED_LABEL} is built in and cannot be renamed."
+            return
         if not row.is_project:
             value = self.name_prompt(row.item)
             if value is None:
@@ -400,13 +459,19 @@ class ProjectsView:
         self.message = f"Renamed project {row.handle} to {new}."
 
     def add_project(self) -> None:
+        row = self.selected_project_row()
+        current = row.handle if row is not None and not row.unfiled else ""
         handle = self.text_prompt(
-            "ADD PROJECT", "Handle", "", "Give a folder a short handle, such as sc2", "Esc cancel"
+            "ADD FOLDER",
+            "Project",
+            current,
+            "Add a folder to this project, or type a new handle (such as sc2) to create one",
+            "Esc cancel",
         )
         if not handle:
             return
         directory = self.text_prompt(
-            "ADD PROJECT",
+            "ADD FOLDER",
             "Folder",
             os.getcwd(),
             f"Folder for {handle}",
@@ -427,8 +492,20 @@ class ProjectsView:
             return
         self.query = ""
         self.reload_projects()
-        self.keep_project_selection(project_row_id(str(project.get("handle") or handle)))
-        self.message = f"Project {project.get('handle') or handle}: {project_directory(project)}"
+        name = str(project.get("handle") or handle)
+        self.keep_project_selection(project_row_id(name))
+        folder = project.get("folder") or directory
+        if project.get("created", True):
+            self.message = f"Project {name} created for {folder}."
+        elif project.get("added", True):
+            self.message = f"Added {folder} to {name}."
+        else:
+            self.message = f"{folder} is already a folder of {name}."
+        if project.get("shared"):
+            self.message += (
+                f" It also belongs to {', '.join(project['shared'])}:"
+                " new sessions there are Unfiled."
+            )
 
     def move_project_session(self) -> None:
         row = self.selected_project_row()
@@ -476,7 +553,13 @@ class ProjectsView:
         if row is None:
             self.message = "No project selected; a adds one."
             return None
-        folder = row.folder
+        if row.unfiled:
+            self.message = f"{UNFILED_LABEL} has no folder; choose a project to start a session in."
+            return None
+        folder = project_folder_for({"folders": list(row.folders)}, os.getcwd())
+        if not folder:
+            self.message = f"{row.handle} has no folder; a adds one."
+            return None
         if not folder.startswith("\\\\") and not os.path.isdir(folder):
             self.message = f"{row.handle}'s folder {folder!r} does not exist."
             return None
@@ -647,8 +730,14 @@ class ProjectsView:
         refresh_text = " · refreshing" if self.refresh is not None else ""
         count_room = width - 34
         count_text = f"{project_count} projects{refresh_text}"
-        if hidden and len(count_text) + len(f" · {hidden} temporary hidden") <= count_room:
-            count_text += f" · {hidden} temporary hidden"
+        if self.project_show_all:
+            extra = " · all shown (A hides agents)"
+        elif hidden:
+            extra = f" · {hidden} hidden (A shows)"
+        else:
+            extra = ""
+        if extra and len(count_text) + len(extra) <= count_room:
+            count_text += extra
         count_text = ellipsize(count_text, count_room)
         self.add(0, width - len(count_text) - 2, count_text, self.style("muted"))
         self.add(
@@ -677,7 +766,7 @@ class ProjectsView:
 
         longest = max(
             (
-                len(row.handle if row.is_project else "↳ " + _session_handle(row.item))
+                len(row.label if row.is_project else "↳ " + _session_handle(row.item))
                 for row in rows
             ),
             default=7,
@@ -725,8 +814,9 @@ class ProjectsView:
             if row.is_project:
                 expander = "▾" if row.expanded else ("▸" if row.has_sessions else " ")
                 segment(f"{marker}{expander} ", "primary", curses.A_BOLD)
-                segment(column_cell(row.handle, handle_width), "accent", curses.A_BOLD)
-                segment(column_cell(str(row.count), count_width), "muted")
+                segment(column_cell(row.label, handle_width), "accent", curses.A_BOLD)
+                count = f"{row.count}+{row.agents}" if row.agents else str(row.count)
+                segment(column_cell(count, count_width), "muted")
                 segment(column_cell(_when(row.updated) or "never", date_width), "timestamp")
                 title = row.title or "(no sessions yet)"
                 segment(column_cell(" ".join(title.split()), title_width), "primary", curses.A_BOLD)
@@ -749,35 +839,46 @@ class ProjectsView:
         inner = width - 4
         if row is not None and row.is_project:
             sessions = f"{row.count} session" + ("" if row.count == 1 else "s")
+            if row.agents:
+                sessions += f" (+{row.agents} agent)"
             used = f"last used {updated_age(row.updated)}" if row.updated else "no sessions yet"
+            name = f"{UNFILED_LABEL} ({row.handle})" if row.unfiled else f"Project {row.handle}"
             self.add(
                 detail_top + 1,
                 2,
-                f"Project {row.handle} · {sessions} · {used}",
+                f"{name} · {sessions} · {used}",
                 self.style("accent", curses.A_BOLD),
                 inner,
             )
-            missing = not row.folder.startswith("\\\\") and not os.path.isdir(row.folder)
-            note = (
-                "  [folder missing]"
-                if missing
-                else (
-                    "  (home folder: sessions started there)" if is_home_folder(row.folder) else ""
-                )
-            )
-            self.add(
-                detail_top + 2,
-                2,
-                "Folder     " + short_path(row.folder) + note,
-                self.style("warning" if missing else "primary"),
-                inner,
-            )
+            missing = [
+                folder
+                for folder in row.folders
+                if not folder.startswith("\\\\") and not os.path.isdir(folder)
+            ]
+            if row.unfiled:
+                label, style = UNFILED_NOTE, "muted"
+            elif not row.folders:
+                label, style = "(none: a adds one)", "warning"
+            else:
+                shown = []
+                for folder in row.folders:
+                    text = short_path(folder)
+                    if folder in missing:
+                        text += " [missing]"
+                    elif is_home_folder(folder):
+                        text += " (home folder)"
+                    shown.append(text)
+                label, style = " · ".join(shown), "warning" if missing else "primary"
+            heading = "Folders    " if len(row.folders) > 1 else "Folder     "
+            self.add(detail_top + 2, 2, heading + label, self.style(style), inner)
             if row.title:
                 self.add(detail_top + 3, 2, "Newest     " + row.title, self.style("primary"), inner)
             self.add(
                 detail_top + 4,
                 2,
-                "Enter sessions · n new session here · r rename",
+                "Enter sessions · m files a session into a project"
+                if row.unfiled
+                else "Enter sessions · n new session here · a add folder · r rename",
                 self.style("muted"),
                 inner,
             )
@@ -788,7 +889,7 @@ class ProjectsView:
                 detail_top + 1,
                 2,
                 f"Session {_session_handle(item)} · {tool_label(item.tool)} · {state} · "
-                f"project {row.handle}",
+                f"project {row.label}",
                 self.style(item.origin, curses.A_BOLD),
                 inner,
             )
@@ -818,7 +919,7 @@ class ProjectsView:
             )
 
         footer = self.message or (
-            "Enter expand/open  n new  r rename  a add  m move  P sessions  / search  q quit  ? help"
+            "Enter expand/open  n new  r rename  a add  m move  A agents  P sessions  / search  ? help"
         )
         if not self.message and len(footer) > width - 2:
             footer = "Enter open  n new  r rename  a add  m move  P sessions  ? help"

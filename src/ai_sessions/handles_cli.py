@@ -9,10 +9,52 @@ import re
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import Any, NamedTuple
+
+UNFILED_LABEL = "Unfiled"
+UNFILED_NOTE = "sessions in no single project; ses project move files them"
 
 
 def project_directory(project: dict) -> str:
-    return str(project.get("directory") or project.get("root") or "")
+    """A project's first folder, or "" for Unfiled and projects without one."""
+    folders = project_folders(project)
+    return folders[0] if folders else ""
+
+
+def project_folders(project: dict) -> list[str]:
+    """All of a project's folders, oldest first."""
+    if project.get("unfiled"):
+        return []
+    folders = [str(folder) for folder in project.get("folders") or () if folder]
+    if not folders and "folders" not in project:
+        folder = str(project.get("directory") or project.get("root") or "")
+        folders = [folder] if folder else []
+    return folders
+
+
+def project_folder_for(project: dict, cwd: str = "") -> str:
+    """The folder a new session in the project starts in.
+
+    The folder holding ``cwd`` (the deepest, if several) when there is one,
+    else the folder added first.
+    """
+    folders = project_folders(project)
+    if cwd and not cwd.startswith("\\\\"):
+        here = os.path.normcase(os.path.abspath(cwd))
+        holding = [
+            folder
+            for folder in folders
+            if not folder.startswith("\\\\")
+            and (
+                here == os.path.normcase(os.path.abspath(folder))
+                or here.startswith(
+                    os.path.normcase(os.path.abspath(folder)).rstrip(os.sep) + os.sep
+                )
+            )
+        ]
+        if holding:
+            return max(holding, key=len)
+    return folders[0] if folders else ""
 
 
 def is_scratch_project(project: dict) -> bool:
@@ -21,12 +63,27 @@ def is_scratch_project(project: dict) -> bool:
 
     from .paths import APP_CACHE_DIR, APP_CONFIG_DIR
 
-    directory = os.path.normcase(os.path.abspath(project_directory(project) or "."))
-    for root in (tempfile.gettempdir(), str(APP_CONFIG_DIR), str(APP_CACHE_DIR)):
-        root = os.path.normcase(os.path.abspath(root))
-        if directory == root or directory.startswith(root + os.sep):
-            return True
-    return False
+    folders = project_folders(project)
+    if not folders:
+        return False
+    roots = [
+        os.path.normcase(os.path.abspath(root))
+        for root in (tempfile.gettempdir(), str(APP_CONFIG_DIR), str(APP_CACHE_DIR))
+    ]
+    for folder in folders:
+        directory = os.path.normcase(os.path.abspath(folder))
+        if not any(directory == root or directory.startswith(root + os.sep) for root in roots):
+            return False
+    return True
+
+
+def is_agent_session(item) -> bool:
+    """Subagents, SDK and non-interactive runs, plus sessions hidden in the browser."""
+    from .model import SourceKind
+
+    return bool(getattr(item, "hidden", False) or getattr(item, "parent_id", "")) or (
+        getattr(item, "source", SourceKind.INTERACTIVE) != SourceKind.INTERACTIVE
+    )
 
 
 def find_project(store, handle: str) -> dict:
@@ -69,27 +126,67 @@ def home_relative(folder: str) -> str:
     return folder
 
 
-def project_summaries(projects, items, *, show_all=False):
-    """Projects newest-first as ``(updated, project, newest session)``, and how many were hidden.
+class ProjectSummary(NamedTuple):
+    updated: float
+    project: dict
+    newest: Any  # the newest shown session, or None
+    people: int  # human-facing session handles
+    agents: int  # agent-only session handles
 
-    Temporary and internal folders are hidden unless ``show_all``; the newest
-    session is ``None`` for a project with no indexed sessions.
+
+def project_summaries(projects, items, *, show_all=False):
+    """Projects newest-first as ``ProjectSummary`` rows, and how many were hidden.
+
+    Counts are of session handles. By default only human-facing sessions count
+    toward the newest session and last use, and temporary or internal folders
+    and projects whose sessions are all agents are hidden; ``show_all`` shows
+    everything. A project with no sessions at all stays listed, and Unfiled
+    comes last.
     """
-    latest = {}
+    people, agents, latest, latest_any = {}, {}, {}, {}
     for item in items:
         key = (item.project_handle or "").casefold()
-        if key and (key not in latest or item.updated > latest[key].updated):
-            latest[key] = item
+        if not key:
+            continue
+        handle = getattr(item, "handle", "") or getattr(item, "key", "") or id(item)
+        if is_agent_session(item):
+            agents.setdefault(key, set()).add(handle)
+        else:
+            people.setdefault(key, set()).add(handle)
+            if key not in latest or item.updated > latest[key].updated:
+                latest[key] = item
+        if key not in latest_any or item.updated > latest_any[key].updated:
+            latest_any[key] = item
     rows = []
     hidden = 0
     for project in projects:
-        if not show_all and is_scratch_project(project):
+        key = str(project["handle"]).casefold()
+        humans = people.get(key, set())
+        machine = agents.get(key, set()) - humans
+        if not show_all and (is_scratch_project(project) or (machine and not humans)):
             hidden += 1
             continue
-        newest = latest.get(str(project["handle"]).casefold())
-        rows.append((newest.updated if newest else 0, project, newest))
-    rows.sort(key=lambda row: row[0], reverse=True)
+        if not show_all and project.get("unfiled") and not humans:
+            continue
+        newest = (latest_any if show_all else latest).get(key)
+        rows.append(
+            ProjectSummary(
+                newest.updated if newest else 0, project, newest, len(humans), len(machine)
+            )
+        )
+    rows.sort(key=lambda row: (bool(row.project.get("unfiled")), -row.updated))
     return rows, hidden
+
+
+def count_text(people: int, agents: int) -> str:
+    """``12`` or ``12 (+340 agent)``."""
+    return f"{people} (+{agents} agent)" if agents else str(people)
+
+
+def folder_text(folder: str) -> str:
+    if is_home_folder(folder):
+        return "~  (home folder: sessions started there)"
+    return home_relative(folder)
 
 
 def print_projects(projects, items, *, show_all=False):
@@ -97,25 +194,35 @@ def print_projects(projects, items, *, show_all=False):
     import shutil
 
     summaries, hidden = project_summaries(projects, items, show_all=show_all)
+    counts = [count_text(row.people, row.agents) for row in summaries]
+    count_width = max([8, *(len(text) for text in counts)])
+    indent = 12 + 1 + count_width + 2 + 10 + 2
     # Stay one column short of the terminal so nothing wraps under the columns.
-    room = max(20, shutil.get_terminal_size((100, 24)).columns - 36)
-    rows = []
-    for updated, project, newest in summaries:
-        folder = project_directory(project)
-        if is_home_folder(folder):
-            folder = "~  (home folder: sessions started there)"
+    room = max(20, shutil.get_terminal_size((100, 24)).columns - indent - 2)
+    print(
+        f"{'PROJECT':<12} {'SESSIONS':>{count_width}}  {'LAST USED':<10}  LATEST SESSION / FOLDER"
+    )
+    for row, count in zip(summaries, counts):
+        project = row.project
+        title = _clip(row.newest.title, room) if row.newest else "(no sessions)"
+        print(f"{project['handle']:<12} {count:>{count_width}}  {_when(row.updated):<10}  {title}")
+        folders = project_folders(project)
+        if project.get("unfiled"):
+            lines = [f"({UNFILED_LABEL}: {UNFILED_NOTE})"]
+        elif not folders:
+            lines = ["(no folder: ses project add HANDLE --directory PATH)"]
         else:
-            folder = home_relative(folder)
-        rows.append((updated, project, newest, folder))
-    print(f"{'PROJECT':<12} {'SESSIONS':>8}  {'LAST USED':<10}  LATEST SESSION / FOLDER")
-    for updated, project, newest, folder in rows:
-        count = int(project.get("session_count") or 0)
-        title = _clip(newest.title, room) if newest else "(no sessions)"
-        print(f"{project['handle']:<12} {count:>8}  {_when(updated):<10}  {title}")
-        print(f"{'':<34}{_clip(folder, room)}")
+            lines = [folder_text(folder) for folder in folders[:3]]
+            if len(folders) > 3:
+                lines.append(f"(+{len(folders) - 3} more: ses project folders {project['handle']})")
+        for line in lines:
+            print(f"{'':<{indent}}{_clip(line, room)}")
+    notes = []
     if hidden:
+        notes.append(f"{hidden} temporary, internal or agent-only projects hidden")
+    if notes:
         print(
-            f"({hidden} temporary or internal folders hidden; ses project list --all). "
+            f"({'; '.join(notes)}; ses project list --all shows them). "
             "Find a session's project with: ses project find TEXT",
             file=sys.stderr,
         )
@@ -147,6 +254,11 @@ def main(argv=None):
     listing = commands.add_parser("list", help="Show session handles and current project activity")
     listing.add_argument("project", nargs="?")
     listing.add_argument("--json", action="store_true")
+    listing.add_argument(
+        "--all",
+        action="store_true",
+        help="with PROJECT, also list agent sessions (subagents, SDK and non-interactive runs)",
+    )
     recent = commands.add_parser(
         "recent", help="Find recently launched sessions by name or directory"
     )
@@ -164,14 +276,32 @@ def main(argv=None):
         "list", help="Show project handles, their folders and session counts"
     )
     project_listing.add_argument(
-        "--all", action="store_true", help="Also show temporary and internal folders"
+        "--all",
+        action="store_true",
+        help="Also count agent sessions and show agent-only, temporary and internal projects",
     )
-    add = actions.add_parser("add", help="Give a project folder a handle")
+    add = actions.add_parser(
+        "add", help="Add a folder to a project, creating the project if the handle is new"
+    )
     add.add_argument("handle", help="1-12 letters or digits, such as lego or sc2")
     add.add_argument(
         "--directory",
         type=Path,
-        help="the project's folder (default: the current folder); a WSL folder such as \\\\wsl.localhost\\Ubuntu\\home\\me\\repo works",
+        help="the folder (default: the current folder); a WSL folder such as \\\\wsl.localhost\\Ubuntu\\home\\me\\repo works",
+    )
+    folders = actions.add_parser("folders", help="Show a project's folders")
+    folders.add_argument("handle")
+    remove_folder = actions.add_parser(
+        "remove-folder", help="Remove a folder from a project; its sessions stay in the project"
+    )
+    remove_folder.add_argument("handle")
+    remove_folder.add_argument("directory", help="the folder, as ses project folders shows it")
+    dissolve = actions.add_parser(
+        "dissolve", help="Move a project's sessions to Unfiled and remove the project"
+    )
+    dissolve.add_argument("handle")
+    dissolve.add_argument(
+        "--yes", action="store_true", help="do it; without --yes, only show what would happen"
     )
     find = actions.add_parser(
         "find", help="Find which project a session belongs to, by title or folder text"
@@ -308,8 +438,74 @@ def main(argv=None):
                     print(f"{old} -> {item.handle}")
             elif args.operation == "add":
                 directory = (args.directory or Path.cwd()).resolve()
-                store.add_project(args.handle, str(directory))
-                print(f"Project handle: {args.handle} ({directory})")
+                result = store.add_project(args.handle, str(directory))
+                handle, folder = result["handle"], result["folder"]
+                if result["created"]:
+                    print(f"Project {handle} created for {folder}")
+                elif result["added"]:
+                    print(
+                        f"Added {folder} to {handle} "
+                        f"({len(result['folders'])} folders; ses project folders {handle})"
+                    )
+                else:
+                    print(f"{folder} is already a folder of {handle}")
+                if result["shared"]:
+                    print(
+                        f"This folder also belongs to {', '.join(result['shared'])}: new sessions "
+                        f"there are Unfiled until one project keeps it "
+                        f"(ses project remove-folder HANDLE {folder}).",
+                        file=sys.stderr,
+                    )
+            elif args.operation == "folders":
+                project = find_project(store, args.handle)
+                folders = project_folders(project)
+                if project.get("unfiled"):
+                    print(f"{project['handle']} ({UNFILED_LABEL}) has no folders: {UNFILED_NOTE}.")
+                elif not folders:
+                    print(
+                        f"{project['handle']} has no folders. "
+                        f"Add one: ses project add {project['handle']} --directory PATH"
+                    )
+                for index, folder in enumerate(folders):
+                    note = "  (new sessions start here by default)" if index == 0 else ""
+                    print(f"{folder}{note}")
+            elif args.operation == "remove-folder":
+                removed = store.remove_folder(args.handle, args.directory)
+                print(f"Removed {removed} from {args.handle}; its sessions stay in the project.")
+            elif args.operation == "dissolve":
+                project = find_project(store, args.handle)
+                if project.get("unfiled"):
+                    raise ValueError(f"{UNFILED_LABEL} ({project['handle']}) cannot be dissolved")
+                members = {
+                    item.handle or item.key: item
+                    for item in items
+                    if (item.project_handle or "").casefold() == args.handle.casefold()
+                }
+                agents = sum(is_agent_session(item) for item in members.values())
+                unfiled = next((row["handle"] for row in store.projects() if row["unfiled"]), "unf")
+                if not args.yes:
+                    print(
+                        f"Would dissolve {project['handle']}: move its "
+                        f"{int(project.get('session_count') or 0)} sessions "
+                        f"({len(members) - agents} human-facing, {agents} agent) to "
+                        f"{UNFILED_LABEL} ({unfiled}) and forget its "
+                        f"{len(project_folders(project))} folders."
+                    )
+                    for folder in project_folders(project):
+                        print(f"  {folder}")
+                    print(
+                        f"Generated handles become {unfiled}-ROLE-N; custom handles stay. "
+                        f"Run again with --yes: ses project dissolve {project['handle']} --yes"
+                    )
+                    return 0
+                moved = store.dissolve(args.handle)
+                for old, new in moved:
+                    if old != new:
+                        print(f"{old} -> {new}")
+                print(
+                    f"Dissolved {project['handle']}: {len(moved)} sessions moved to "
+                    f"{UNFILED_LABEL} ({unfiled})."
+                )
             else:
                 store.set_project(args.old, args.new)
                 print(f"Project handle: {args.new}")
@@ -335,6 +531,11 @@ def main(argv=None):
             raise ValueError(
                 f"No sessions for project handle {args.project!r}; use ses project list"
             )
+        hidden_agents = 0
+        if args.project and not args.all:
+            people = {item.handle for item in selected if not is_agent_session(item)}
+            hidden_agents = len({item.handle for item in selected} - people)
+            selected = [item for item in selected if item.handle in people]
         canonical = store.current_keys({item.handle for item in selected if item.handle})
         counts = Counter(item.handle for item in selected)
         chosen = {}
@@ -375,6 +576,11 @@ def main(argv=None):
                 print(
                     f"{row['handle']:<{width}} {row['tool']:<9} {status:<7} {updated_age(row['updated']):<18} {sanitize(row['title'])}"
                 )
+        if hidden_agents:
+            print(
+                f"({hidden_agents} agent sessions hidden; ses list {args.project} --all shows them)",
+                file=sys.stderr,
+            )
         return 0
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         print(f"ses: {error}", file=sys.stderr)

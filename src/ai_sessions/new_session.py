@@ -510,8 +510,10 @@ examples:
   ses new grok -p lego -- --permission-mode bypassPermissions
   ses project add lego --directory C:\\projects\\lego   register a folder first
 
-Without --project the session starts in the current folder and joins that
-folder's project (its Git repository). Native options go after --.
+Without --project the session starts in the current folder and joins the one
+project that owns it (a new Git repository gets its own); otherwise it is
+Unfiled. A project with several folders starts in the one holding the current
+folder, else its first. Native options go after --.
 """
 
 
@@ -554,10 +556,15 @@ def main(argv=None):
             raise ValueError("--role needs --project.")
         if args.project:
             from .handles import HandleStore
-            from .handles_cli import find_project, project_directory
+            from .handles_cli import find_project, project_folder_for
 
             project = find_project(HandleStore(), args.project)
-            directory = project_directory(project)
+            directory = project_folder_for(project, os.getcwd())
+            if not directory:
+                raise ValueError(
+                    f"Project {project['handle']} has no folder to start in; choose another "
+                    f"project or add one: ses project add {project['handle']} --directory PATH"
+                )
             _assignment = (str(project["handle"]), args.role, set())
             if directory.startswith("\\\\"):
                 # WSL and network folders are not reliable Windows working
