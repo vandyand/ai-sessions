@@ -87,3 +87,11 @@ def test_published_handle_is_not_republished_from_a_stale_catalog(world):
     item.title = "Fix the LEGO viewer"  # a cached catalog still shows the old title
     assert handle_titles.sync_titles(state, [item]) == []
     assert _custom_titles(transcript) == [item.handle]
+
+
+def test_hidden_session_is_still_titled(world):
+    state, item, agent, transcript = world
+    state.set_hidden(item, True)
+    state.apply([item, agent])
+    assert item.hidden
+    assert [entry[0] for entry in handle_titles.sync_titles(state, [item, agent])] == [item]

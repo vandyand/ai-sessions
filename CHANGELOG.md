@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.30.2 — 2026-12-08
+
+- A desk's project conversation now joins the project of the supervisor or project the desk is named after, with a `desk` role (such as `sc2-desk-1`), instead of getting a project of its own from the desk's folder. `ses project move` and `ses handle assign` accept `--role desk` to move existing desk conversations.
+- Hidden sessions are titled with their handle too; only subagents and non-interactive runs keep their titles.
+
 ## 3.30.1 — 2026-12-08
 
 - A handle already published as a session's title is not published again while a cached catalog still shows the harness's old title, so handle commands no longer repeat renames until the catalog is rediscovered. Grok's echo of the new name is no longer reported as a problem.

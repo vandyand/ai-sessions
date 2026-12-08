@@ -27,6 +27,15 @@ def load_descriptions(store) -> None:
     DESCRIPTIONS.update(found)
 
 
+def _is_agent(item) -> bool:
+    """Subagents and SDK or non-interactive runs. Hidden sessions are still people's."""
+    from .model import SourceKind
+
+    return bool(getattr(item, "parent_id", "")) or (
+        getattr(item, "source", SourceKind.INTERACTIVE) != SourceKind.INTERACTIVE
+    )
+
+
 def wants_handle_title(item, state=None) -> bool:
     """Human-facing sessions with a handle whose title is not that handle yet.
 
@@ -34,15 +43,13 @@ def wants_handle_title(item, state=None) -> bool:
     the harness's old title until it is rediscovered, and must not cause a
     rename on every load.
     """
-    from .handles_cli import is_agent_session
-
     if state is not None and state.names.get(state.stable_key(item.key)) == item.handle:
         return False
     return bool(
         item.handle
         and item.title != item.handle
         and not getattr(item, "compressed", False)
-        and not is_agent_session(item)
+        and not _is_agent(item)
     )
 
 

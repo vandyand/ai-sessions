@@ -86,7 +86,26 @@ _ROLES = {
     "wrk": "wrk",
     "session": "session",
     "ses": "session",
+    "desk": "desk",
 }
+
+
+def _desk_name(cwd):
+    """The desk a project-conversation folder belongs to, or ''.
+
+    A desk's conversation runs in ``<desk root>/<desk name>``; the desk is named
+    after its supervisor's handle or its project's handle.
+    """
+    if not cwd:
+        return ""
+    from .desk.store import Store
+
+    try:
+        root = Path(_directory(Store(readonly=True).root))
+        folder = Path(_directory(cwd))
+    except (OSError, ValueError):
+        return ""
+    return folder.name if folder.parent == root else ""
 
 
 def _role(item):
@@ -421,6 +440,24 @@ class HandleStore:
             return self._project(connection, directory) if create else None
         return self._unfiled(connection)
 
+    @staticmethod
+    def _desk_project(connection, cwd):
+        """The project of the desk whose conversation folder is ``cwd``, or None."""
+        name = _desk_name(cwd)
+        if not name:
+            return None
+        row = connection.execute(
+            "SELECT p.* FROM handle_logicals l JOIN handle_projects p ON p.id=l.project_id "
+            "WHERE l.handle=? COLLATE NOCASE",
+            (name,),
+        ).fetchone()
+        return (
+            row
+            or connection.execute(
+                "SELECT * FROM handle_projects WHERE handle=? COLLATE NOCASE", (name,)
+            ).fetchone()
+        )
+
     def _annotate(self, connection, item, owner):
         row = connection.execute(
             "SELECT l.*,p.handle AS project_handle FROM handle_logicals l JOIN handle_projects p ON p.id=l.project_id WHERE l.id=?",
@@ -555,8 +592,12 @@ class HandleStore:
                     )
                     if representative.cwd not in roots:
                         roots[representative.cwd] = _project_root(representative.cwd)
-                    project = self._auto_project(connection, roots[representative.cwd])
-                    role, number = _role(representative)
+                    project = self._desk_project(connection, representative.cwd)
+                    if project is not None:
+                        role, number = "desk", 1
+                    else:
+                        project = self._auto_project(connection, roots[representative.cwd])
+                        role, number = _role(representative)
                     connection.execute(
                         "INSERT INTO handle_logicals (id,project_id,role,number,handle) VALUES (?,?,?,?,?)",
                         (owner, project["id"], role, number, ""),
