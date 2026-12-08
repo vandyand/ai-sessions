@@ -344,3 +344,15 @@ def test_new_session_refuses_a_project_without_folders(monkeypatch, tmp_path, ca
     project = {"handle": "unf", "folders": [], "unfiled": True}
     assert start_in(monkeypatch, project, tmp_path)[0] == 2
     assert "has no folder" in capsys.readouterr().err
+
+
+def test_hidden_sessions_count_as_background():
+    from types import SimpleNamespace
+
+    from ai_sessions.handles_cli import is_agent_session
+    from ai_sessions.model import SourceKind
+
+    person = SimpleNamespace(source=SourceKind.INTERACTIVE, parent_id="", hidden=False)
+    assert not is_agent_session(person)
+    person.hidden = True
+    assert is_agent_session(person)

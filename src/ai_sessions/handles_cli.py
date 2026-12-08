@@ -78,10 +78,10 @@ def is_scratch_project(project: dict) -> bool:
 
 
 def is_agent_session(item) -> bool:
-    """Subagents, SDK and non-interactive runs: sessions no human typed into."""
+    """Subagents, SDK and non-interactive runs, plus sessions hidden in the browser."""
     from .model import SourceKind
 
-    return bool(getattr(item, "parent_id", "")) or (
+    return bool(getattr(item, "hidden", False) or getattr(item, "parent_id", "")) or (
         getattr(item, "source", SourceKind.INTERACTIVE) != SourceKind.INTERACTIVE
     )
 

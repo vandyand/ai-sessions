@@ -2,6 +2,7 @@
 
 ## 3.28.0 — 2026-12-07
 
+- Sessions hidden in the browser (`h`) count with agent sessions: project lists leave them out unless `--all` or `A`.
 - A project can own several folders, and a folder can belong to several projects. `ses project add HANDLE [--directory D]` adds the folder (default: the current one) to an existing project or creates the project; `ses project folders HANDLE` lists them, `ses project remove-folder HANDLE DIR` removes one, and `ses project dissolve HANDLE --yes` moves a project's sessions to Unfiled and removes it (without `--yes` it shows what would happen).
 - New sessions join the one project that owns their Git repository root or folder (or, outside Git, the nearest registered folder above it). When several projects own it, when a non-Git folder has no project, or in the home folder without one, the session goes to the built-in **Unfiled** project (`unf`, such as `unf-ses-3`); `ses project move` files it. A Git repository that no project owns still gets its own project.
 - `ses project list`, `ses list PROJECT` and the browser's Projects view hide agent sessions (subagents, SDK and non-interactive runs) by default: counts show human-facing sessions with agents beside them, as `12 (+340 agent)`, and projects with only agent sessions are hidden. `--all`, or `A` in the Projects view, shows everything. Agent sessions keep their handles and still resolve in `ses open` and messaging.
