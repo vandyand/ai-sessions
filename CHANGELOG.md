@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.27.2 — 2026-12-07
+
+- `ses project add HANDLE` uses the current folder when `--directory` is left out, and prints the folder it registered.
+
 ## 3.27.1 — 2026-12-07
 
 - A session started in a folder that is not a Git repository joins the nearest registered project folder above it, instead of becoming a new project of its own. The home folder's project never adopts subfolders, and a Git repository still gets its own project.

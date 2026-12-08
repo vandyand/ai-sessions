@@ -108,3 +108,18 @@ def test_wsl_project_folder_starts_here_but_files_the_session(monkeypatch, tmp_p
     assert os.path.samefile(os.getcwd(), tmp_path)
     assert new_session._assignment[0] == "sc2"
     new_session._assignment = None
+
+
+def test_project_add_defaults_to_current_folder(tmp_path, monkeypatch, capsys):
+    import ai_sessions.handles_cli as cli
+    from ai_sessions.handles import HandleStore
+
+    store = HandleStore(tmp_path / "registry.sqlite3")
+    monkeypatch.setattr(cli, "catalog", lambda: ([], object()))
+    monkeypatch.setattr("ai_sessions.handles.HandleStore", lambda *a, **k: store)
+    folder = tmp_path / "cueb"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    assert cli.main(["project", "add", "cueb"]) == 0
+    assert "cueb" in capsys.readouterr().out
+    assert any(row["handle"] == "cueb" for row in store.projects())
