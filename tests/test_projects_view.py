@@ -27,7 +27,9 @@ def session(key, project, title, updated, *, handle="", tool="claude", is_open=F
 def folders(tmp_path, monkeypatch):
     """Project folders that exist; tmp_path counts as scratch, so only *tempjunk* is."""
     monkeypatch.setattr(
-        handles_cli, "is_scratch_project", lambda project: project["directory"].endswith("tempjunk")
+        handles_cli,
+        "is_scratch_project",
+        lambda project: project.get("directory", "").endswith("tempjunk"),
     )
     for name in ("sc2", "lego", "quiet", "tempjunk"):
         (tmp_path / name).mkdir()
@@ -59,7 +61,8 @@ def test_rows_sort_by_last_use_and_hide_scratch_projects(folders):
     assert [row.handle for row in rows] == ["sc2", "lego", "quiet"]
     assert hidden == 1
     assert rows[0].title == "Supervisor: starcraft ladder"
-    assert rows[0].count == 3 and rows[0].has_sessions
+    # Counts are session handles: sc2-wrk-1's two copies count once.
+    assert rows[0].count == 2 and rows[0].has_sessions
     assert rows[2].title == "" and not rows[2].has_sessions
 
 
@@ -182,7 +185,7 @@ def test_p_toggles_views_and_keeps_each_views_search(folders, tmp_path):
     frames = browser.screen.frames
     projects = next(frame for frame in frames if "AI PROJECTS" in frame)
     assert "Projects view" in projects and "NEWEST SESSION" in projects
-    assert "1 temporary hidden" in projects
+    assert "1 hidden (A shows)" in projects
     assert "sc2" in projects and "Supervisor: starcraft ladder" in projects
     assert browser.view == "sessions" and browser.query == ""
     assert browser._other_view[0] == "sc2"
@@ -221,14 +224,21 @@ def test_r_renames_the_project(folders, tmp_path):
 
 
 def test_a_adds_a_project_for_a_folder(folders, tmp_path):
-    keys = ["P", "a", *"lab", "\n", "\x15", *str(folders / "lego"), "\n", "q"]
+    keys = ["P", "a", "\x15", *"lab", "\n", "\x15", *str(folders / "lego"), "\n", "q"]
     browser, store = make_browser(tmp_path, folders, keys)
     run(browser)
     assert ("add_project", "lab", str(folders / "lego")) in store.calls
 
 
+def test_a_adds_a_folder_to_the_selected_project(folders, tmp_path):
+    keys = ["P", "a", "\n", "\x15", *str(folders / "quiet"), "\n", "q"]
+    browser, store = make_browser(tmp_path, folders, keys)
+    run(browser)
+    assert ("add_project", "sc2", str(folders / "quiet")) in store.calls
+
+
 def test_a_refuses_a_missing_folder(folders, tmp_path):
-    keys = ["P", "a", *"lab", "\n", "\x15", *str(folders / "nope"), "\n", "q"]
+    keys = ["P", "a", "\x15", *"lab", "\n", "\x15", *str(folders / "nope"), "\n", "q"]
     browser, store = make_browser(tmp_path, folders, keys)
     run(browser)
     assert not [call for call in store.calls if call[0] == "add_project"]
@@ -352,3 +362,28 @@ def test_project_list_keeps_folders_outside_home():
     )
     assert projects_view.project_row_id("SC2") == "project:sc2"
     assert Path(outside).name == "elsewhere"
+
+
+def test_capital_a_shows_agent_sessions_and_agent_only_projects(folders, tmp_path):
+    browser, store = make_browser(tmp_path, folders, ["P", "A", "q"])
+    (folders / "bots").mkdir()
+    store.rows.append({"handle": "bots", "directory": str(folders / "bots")})
+    helper = session("z", "bots", "explore subagent", 2_300_000_000)
+    helper.parent_id = "a"
+    browser.sessions.append(helper)
+    assert "bots" not in [row.handle for row in browser.project_rows()]
+    run(browser)
+    assert browser.project_show_all
+    assert browser.project_rows()[0].handle == "bots"
+    assert "Showing agent sessions" in browser.screen.frames[-1]
+
+
+def test_unfiled_row_is_last_and_cannot_be_renamed_or_started_in(folders, tmp_path):
+    browser, store = make_browser(tmp_path, folders, ["P", "G", "r", "n", "q"])
+    store.rows.append({"handle": "unf", "folders": [], "unfiled": True})
+    browser.sessions.append(session("u", "unf", "stray idea", 1_000))
+    run(browser)
+    rows = [row for row in browser.project_rows() if row.is_project]
+    assert rows[-1].label == "Unfiled"
+    assert not [call for call in store.calls if call[0] == "set_project"]
+    assert "Unfiled has no folder" in browser.screen.frames[-1]

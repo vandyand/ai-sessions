@@ -43,6 +43,38 @@ def _project_root(value):
     return str(directory)
 
 
+# The reserved, folder-less project for sessions that match no single project.
+UNFILED_ID = "unfiled"
+UNFILED_LABEL = "Unfiled"
+_UNFILED_HANDLES = ("unf", "unfiled", "unf0")
+
+
+# handle_projects.directory is UNIQUE and NOT NULL, and older releases look
+# projects up by it. It keeps a project's first folder when no other project
+# holds that folder there, else a placeholder that can never be a real path.
+def _placeholder(project_id):
+    return f"<{project_id}>"
+
+
+def _is_git_root(directory):
+    return (Path(directory) / ".git").exists()
+
+
+def _has_table(connection, name):
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _home_or_above(directory):
+    home = Path(_directory(Path.home()))
+    path = Path(directory)
+    return path == home or path in home.parents
+
+
 _ROLES = {
     "supervisor": "sup",
     "sup": "sup",
@@ -130,6 +162,11 @@ class HandleStore:
                 "CREATE TABLE IF NOT EXISTS handle_conversations (conversation_id TEXT NOT NULL, logical_id TEXT NOT NULL, PRIMARY KEY(conversation_id,logical_id))",
                 "CREATE TABLE IF NOT EXISTS handle_activity (tool TEXT NOT NULL, session_id TEXT NOT NULL, home TEXT NOT NULL, updated REAL NOT NULL, superseded INTEGER NOT NULL, PRIMARY KEY(tool,session_id,home))",
                 "CREATE INDEX IF NOT EXISTS handle_members_owner ON handle_members(logical_id)",
+                "CREATE TABLE IF NOT EXISTS handle_project_folders (project_id TEXT NOT NULL, directory TEXT NOT NULL, PRIMARY KEY(project_id,directory))",
+                "CREATE INDEX IF NOT EXISTS handle_project_folders_directory ON handle_project_folders(directory)",
+                # Older releases create projects with only handle_projects.directory.
+                "INSERT OR IGNORE INTO handle_project_folders SELECT id,directory FROM handle_projects "
+                "WHERE substr(directory,1,1)<>'<'",
             ):
                 connection.execute(statement)
             columns = {row[1] for row in connection.execute("PRAGMA table_info(handle_logicals)")}
@@ -152,8 +189,7 @@ class HandleStore:
                         (1 if row["handle"] not in generated else -1, row["id"]),
                     )
             pending = connection.execute(
-                "SELECT l.id,p.directory FROM handle_logicals l "
-                "JOIN handle_projects p ON p.id=l.project_id WHERE l.project_explicit=-1"
+                "SELECT l.id,l.project_id FROM handle_logicals l WHERE l.project_explicit=-1"
             ).fetchall()
             if pending:
                 native_roots = {}
@@ -164,9 +200,18 @@ class HandleStore:
                 for row in pending:
                     roots = native_roots.get(row["id"], set())
                     if roots:
+                        folders = {
+                            folder
+                            for (folder,) in connection.execute(
+                                "SELECT directory FROM handle_project_folders WHERE project_id=?",
+                                (row["project_id"],),
+                            )
+                        }
+                        # Unfiled is only ever an automatic placement.
+                        automatic = row["project_id"] == UNFILED_ID or bool(folders & roots)
                         connection.execute(
                             "UPDATE handle_logicals SET project_explicit=? WHERE id=?",
-                            (int(row["directory"] not in roots), row["id"]),
+                            (int(not automatic), row["id"]),
                         )
             # Older assign writers do not know about project_explicit. Protect
             # their project moves too; automatic inheritance clears it below in
@@ -180,6 +225,7 @@ class HandleStore:
             connection.execute(
                 "INSERT OR IGNORE INTO handle_project_claims SELECT handle,id FROM handle_projects"
             )
+            self._ensure_unfiled(connection)
             yield connection
             connection.commit()
         except (sqlite3.Error, OSError) as error:
@@ -257,14 +303,37 @@ class HandleStore:
             connection.execute("INSERT OR IGNORE INTO handle_claims VALUES (?,?)", (alias, owner))
         connection.execute("UPDATE handle_logicals SET handle=? WHERE id=?", (name, owner))
 
-    def _project(self, connection, directory, handle=None):
-        row = connection.execute(
-            "SELECT * FROM handle_projects WHERE directory=?", (directory,)
+    @staticmethod
+    def _ensure_unfiled(connection):
+        if connection.execute("SELECT 1 FROM handle_projects WHERE id=?", (UNFILED_ID,)).fetchone():
+            return
+        for handle in _UNFILED_HANDLES:
+            if not connection.execute(
+                "SELECT 1 FROM handle_project_claims WHERE name=?", (handle,)
+            ).fetchone():
+                break
+        else:
+            handle = "unf" + uuid.uuid4().hex[:6]
+        connection.execute(
+            "INSERT INTO handle_projects VALUES (?,?,?)",
+            (UNFILED_ID, _placeholder(UNFILED_ID), handle),
+        )
+        connection.execute("INSERT INTO handle_project_claims VALUES (?,?)", (handle, UNFILED_ID))
+
+    @staticmethod
+    def _unfiled(connection):
+        return connection.execute(
+            "SELECT * FROM handle_projects WHERE id=?", (UNFILED_ID,)
         ).fetchone()
-        if row:
-            if handle and row["handle"] != handle:
-                raise ValueError("directory already has a project handle; use set_project")
-            return row
+
+    @staticmethod
+    def _project_by_handle(connection, handle):
+        return connection.execute(
+            "SELECT * FROM handle_projects WHERE handle=? COLLATE NOCASE", (handle,)
+        ).fetchone()
+
+    def _project(self, connection, directory, handle=None):
+        """Create a project owning ``directory``, with ``handle`` or one derived from it."""
         base = handle or (re.sub("[^a-z0-9]", "", Path(directory).name.casefold())[:4] or "proj")
         candidate, suffix = base, 1
         while connection.execute(
@@ -276,35 +345,78 @@ class HandleStore:
             suffix += 1
         ident = uuid.uuid4().hex
         connection.execute(
-            "INSERT INTO handle_projects VALUES (?,?,?)", (ident, directory, candidate)
+            "INSERT INTO handle_projects VALUES (?,?,?)", (ident, _placeholder(ident), candidate)
         )
         connection.execute("INSERT INTO handle_project_claims VALUES (?,?)", (candidate, ident))
+        self._add_folder(connection, ident, directory)
         return connection.execute("SELECT * FROM handle_projects WHERE id=?", (ident,)).fetchone()
 
     @staticmethod
-    def _enclosing_project(connection, directory):
-        """The nearest registered project folder holding a folder that has none.
-
-        A Git repository keeps its own project, and the home folder (or anything
-        above it) never adopts subfolders: it would swallow every untracked one.
-        """
-        if connection.execute(
-            "SELECT 1 FROM handle_projects WHERE directory=?", (directory,)
-        ).fetchone():
-            return None
-        path = Path(directory)
-        if (path / ".git").exists():
-            return None
-        home = Path(_directory(Path.home()))
-        for parent in path.parents:
-            if parent == home or parent in home.parents:
-                return None
-            row = connection.execute(
-                "SELECT * FROM handle_projects WHERE directory=?", (str(parent),)
+    def _sync_legacy_directory(connection, project_id):
+        """Point the legacy column at the first folder, or a placeholder when it is taken."""
+        if project_id == UNFILED_ID:
+            return
+        for (directory,) in connection.execute(
+            "SELECT directory FROM handle_project_folders WHERE project_id=? ORDER BY rowid",
+            (project_id,),
+        ).fetchall():
+            owner = connection.execute(
+                "SELECT id FROM handle_projects WHERE directory=?", (directory,)
             ).fetchone()
-            if row:
-                return row
-        return None
+            if owner is None or owner[0] == project_id:
+                connection.execute(
+                    "UPDATE handle_projects SET directory=? WHERE id=?", (directory, project_id)
+                )
+                return
+        connection.execute(
+            "UPDATE handle_projects SET directory=? WHERE id=?",
+            (_placeholder(project_id), project_id),
+        )
+
+    def _add_folder(self, connection, project_id, directory):
+        added = connection.execute(
+            "INSERT OR IGNORE INTO handle_project_folders VALUES (?,?)", (project_id, directory)
+        ).rowcount
+        self._sync_legacy_directory(connection, project_id)
+        return bool(added)
+
+    @staticmethod
+    def _folder_projects(connection, directory):
+        """Projects owning ``directory``, else (outside Git) the nearest registered ancestor.
+
+        A Git repository root keeps its own project, and the home folder (or
+        anything above it) never adopts subfolders: it would swallow every
+        untracked one.
+        """
+        query = (
+            "SELECT p.* FROM handle_project_folders f JOIN handle_projects p "
+            "ON p.id=f.project_id WHERE f.directory=? ORDER BY p.handle"
+        )
+        rows = connection.execute(query, (directory,)).fetchall()
+        if rows or _is_git_root(directory):
+            return rows
+        for parent in Path(directory).parents:
+            if _home_or_above(parent):
+                return []
+            rows = connection.execute(query, (str(parent),)).fetchall()
+            if rows:
+                return rows
+        return []
+
+    def _auto_project(self, connection, directory, *, create=True):
+        """The project a fresh session in ``directory`` (a Git root or folder) joins.
+
+        Exactly one owning project wins; several are ambiguous and file the
+        session as unfiled. With none, a Git repository root gets a project of
+        its own; any other folder, and the home folder, are unfiled. Returns
+        None instead of creating a project when ``create`` is false.
+        """
+        rows = self._folder_projects(connection, directory)
+        if len(rows) == 1:
+            return rows[0]
+        if not rows and _is_git_root(directory) and not _home_or_above(directory):
+            return self._project(connection, directory) if create else None
+        return self._unfiled(connection)
 
     def _annotate(self, connection, item, owner):
         row = connection.execute(
@@ -440,9 +552,7 @@ class HandleStore:
                     )
                     if representative.cwd not in roots:
                         roots[representative.cwd] = _project_root(representative.cwd)
-                    project = self._enclosing_project(
-                        connection, roots[representative.cwd]
-                    ) or self._project(connection, roots[representative.cwd])
+                    project = self._auto_project(connection, roots[representative.cwd])
                     role, number = _role(representative)
                     connection.execute(
                         "INSERT INTO handle_logicals (id,project_id,role,number,handle) VALUES (?,?,?,?,?)",
@@ -534,10 +644,10 @@ class HandleStore:
                         "ON l.project_id=p.id WHERE l.id=?",
                         (target_owner,),
                     ).fetchone()
+                elif _has_table(connection, "handle_project_folders"):
+                    project = self._auto_project(connection, directory, create=False)
                 else:
-                    project = connection.execute(
-                        "SELECT * FROM handle_projects WHERE directory=?", (directory,)
-                    ).fetchone()
+                    project = None
                 if project is None or project["id"] != row["project_id"]:
                     pending.append((owner, row, project, directory))
             return pending
@@ -558,7 +668,7 @@ class HandleStore:
             names = self._native_names(connection)
             for owner, row, project, directory in inspect(connection):
                 if project is None:
-                    project = self._project(connection, directory)
+                    project = self._auto_project(connection, directory)
                 # Copies may share an owner. Recheck its current project so a
                 # repeated pair cannot allocate another number for that owner.
                 current = connection.execute(
@@ -794,20 +904,163 @@ class HandleStore:
             )
         return matches[0]
 
-    def add_project(self, handle, directory):
-        with self._connection() as connection:
-            return dict(
-                self._project(connection, _project_root(directory), _validate(handle, True))
+    def _user_project(self, connection, handle):
+        """A project a user may edit: known, and not the reserved Unfiled one."""
+        project = self._project_by_handle(connection, handle)
+        if not project:
+            raise ValueError(f"unknown project {handle!r}")
+        if project["id"] == UNFILED_ID:
+            raise ValueError(
+                f"{UNFILED_LABEL} ({project['handle']}) is built in and has no folders"
             )
+        return project
+
+    def add_project(self, handle, directory):
+        """Add a folder (its Git root) to project ``handle``, creating the project if new.
+
+        Returns the project's ``projects()`` entry plus ``created`` (a new
+        project), ``added`` (the folder was new to it), ``folder`` and ``shared``
+        (other projects that also own the folder).
+        """
+        handle = _validate(handle, True)
+        folder = _project_root(directory)
+        with self._connection() as connection:
+            project = self._project_by_handle(connection, handle)
+            created = project is None
+            if created:
+                project = self._project(connection, folder, handle)
+                added = True
+            else:
+                project = self._user_project(connection, handle)
+                added = self._add_folder(connection, project["id"], folder)
+            shared = [
+                row[0]
+                for row in connection.execute(
+                    "SELECT p.handle FROM handle_project_folders f JOIN handle_projects p "
+                    "ON p.id=f.project_id WHERE f.directory=? AND p.id<>? ORDER BY p.handle",
+                    (folder, project["id"]),
+                )
+            ]
+            result = self._describe(connection, project["id"])
+        return dict(result, created=created, added=added, folder=folder, shared=shared)
+
+    def remove_folder(self, handle, directory):
+        """Remove a folder from a project; its sessions stay. Returns the folder removed."""
+        with self._connection() as connection:
+            project = self._user_project(connection, handle)
+            folders = [
+                row[0]
+                for row in connection.execute(
+                    "SELECT directory FROM handle_project_folders WHERE project_id=?",
+                    (project["id"],),
+                )
+            ]
+            for candidate in (_directory(directory), _project_root(directory)):
+                if candidate in folders:
+                    break
+            else:
+                raise ValueError(f"{project['handle']} has no folder {str(directory)!r}")
+            connection.execute(
+                "DELETE FROM handle_project_folders WHERE project_id=? AND directory=?",
+                (project["id"], candidate),
+            )
+            owners = [project["id"]] + [
+                row[0]
+                for row in connection.execute(
+                    "SELECT project_id FROM handle_project_folders WHERE directory=?",
+                    (candidate,),
+                )
+            ]
+            for owner in owners:
+                self._sync_legacy_directory(connection, owner)
+        return candidate
+
+    def dissolve(self, handle):
+        """Move a project's sessions to Unfiled and delete it. Returns (old, new) handles."""
+        with self._connection() as connection:
+            project = self._user_project(connection, handle)
+            unfiled = self._unfiled(connection)
+            names = self._native_names(connection)
+            self._migrate_generic_handles(connection, names)
+            moved = []
+            for row in connection.execute(
+                "SELECT * FROM handle_logicals WHERE project_id=? ORDER BY role,number,handle",
+                (project["id"],),
+            ).fetchall():
+                new = row["handle"]
+                number = row["number"]
+                if row["handle"] == _default_handle(project["handle"], row["role"], number):
+                    number = 1
+                    while not self._available(
+                        connection,
+                        _default_handle(unfiled["handle"], row["role"], number),
+                        row["id"],
+                        names,
+                    ):
+                        number += 1
+                    new = _default_handle(unfiled["handle"], row["role"], number)
+                    self._claim(connection, row["id"], new, names)
+                connection.execute(
+                    "UPDATE handle_logicals SET project_id=?,number=? WHERE id=?",
+                    (UNFILED_ID, number, row["id"]),
+                )
+                moved.append((row["handle"], new))
+            connection.execute(
+                "DELETE FROM handle_project_folders WHERE project_id=?", (project["id"],)
+            )
+            # The handle may be reused; session handles keep their retired claims.
+            connection.execute(
+                "DELETE FROM handle_project_claims WHERE project_id=?", (project["id"],)
+            )
+            connection.execute("DELETE FROM handle_projects WHERE id=?", (project["id"],))
+        return moved
+
+    @staticmethod
+    def _folders(connection):
+        folders = {}
+        if _has_table(connection, "handle_project_folders"):
+            for project_id, directory in connection.execute(
+                "SELECT project_id,directory FROM handle_project_folders ORDER BY rowid"
+            ):
+                folders.setdefault(project_id, []).append(directory)
+        else:
+            for project_id, directory in connection.execute(
+                "SELECT id,directory FROM handle_projects"
+            ):
+                if not directory.startswith("<"):
+                    folders[project_id] = [directory]
+        return folders
+
+    @staticmethod
+    def _entry(row, folders):
+        entry = dict(row)
+        entry["folders"] = list(folders.get(entry["id"], ()))
+        entry["directory"] = entry["folders"][0] if entry["folders"] else ""
+        entry["unfiled"] = entry["id"] == UNFILED_ID
+        return entry
+
+    _PROJECTS_QUERY = (
+        "SELECT p.*,COUNT(l.id) AS session_count FROM handle_projects p "
+        "LEFT JOIN handle_logicals l ON l.project_id=p.id"
+    )
+
+    def _describe(self, connection, project_id):
+        row = connection.execute(
+            self._PROJECTS_QUERY + " WHERE p.id=? GROUP BY p.id", (project_id,)
+        ).fetchone()
+        return self._entry(row, self._folders(connection))
 
     def projects(self):
+        """Every project with ``folders`` (oldest first), ``directory`` (the first
+        folder, or empty), ``unfiled`` and ``session_count``."""
         with self._connection(readonly=True) as connection:
             if connection is None:
                 return []
+            folders = self._folders(connection)
             return [
-                dict(row)
+                self._entry(row, folders)
                 for row in connection.execute(
-                    "SELECT p.*,COUNT(l.id) AS session_count FROM handle_projects p LEFT JOIN handle_logicals l ON l.project_id=p.id GROUP BY p.id ORDER BY p.handle"
+                    self._PROJECTS_QUERY + " GROUP BY p.id ORDER BY p.handle"
                 )
             ]
 
@@ -840,6 +1093,8 @@ class HandleStore:
             ).fetchone()
             if not project:
                 raise ValueError("unknown project")
+            if project["id"] == UNFILED_ID:
+                raise ValueError(f"{UNFILED_LABEL} ({project['handle']}) cannot be renamed")
             if connection.execute(
                 "SELECT 1 FROM handle_project_claims WHERE name=? AND project_id<>?",
                 (new_handle, project["id"]),

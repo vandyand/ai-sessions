@@ -36,11 +36,54 @@ it is never inferred from the working directory. If the session has not been
 indexed, open the sessions menu and let it refresh, then retry. An ordinary
 separate shell has no current agent identity; use `ses -q "session title"` there.
 
+## Projects, folders and Unfiled
+
+A project owns one or more folders, and a folder may belong to several projects.
+Each session belongs to exactly one project. A new session is filed from its Git
+repository root (or its folder outside Git):
+
+- the projects owning that folder, or, outside Git, the nearest registered folder
+  above it (the home folder never adopts subfolders);
+- exactly one match: the session joins it;
+- several matches: the session is **Unfiled**;
+- no match: a Git repository root gets a new project of its own; any other folder,
+  and the home folder itself, is Unfiled.
+
+Unfiled is a built-in project with the handle `unf` (displayed as "Unfiled"; it
+takes `unfiled` if `unf` was already taken). It has no folders and cannot be renamed,
+given folders or dissolved. `ses project move SESSION --to HANDLE` files a session out
+of it, and its handle changes as any move does (`unf-ses-3` becomes `lego-ses-2`).
+
+```powershell
+ses project add lego                          # the current folder; creates lego if new
+ses project add lego --directory C:\notes\lego # another folder for lego
+ses project folders lego                       # oldest first; new sessions start in the first
+ses project remove-folder lego C:\notes\lego   # sessions already filed stay in lego
+ses project dissolve lego                      # dry run: what would move
+ses project dissolve lego --yes                # sessions to Unfiled, then remove lego
+```
+
+`ses new TOOL --project lego` starts in the folder of lego's that holds the current
+folder, if any, else in its first folder; a WSL or network folder still starts in the
+current folder. Dissolving keeps custom session handles and gives generated ones the
+next free `unf-ROLE-N`; the old names stay reserved and report the new ones, and the
+project handle becomes free to reuse.
+
+## Agent sessions are hidden from listings
+
+Subagents, SDK and non-interactive runs are agent sessions; a human-facing session is
+interactive with no parent session. `ses project list`, `ses list PROJECT` and the
+browser's Projects view count and show human-facing sessions, with agent counts beside
+them (`12 (+340 agent)`), and hide projects whose sessions are all agents. `--all` (or
+`A` in the Projects view) shows everything. Only listing changes: agent sessions keep
+their handles, and `ses open`, messaging and every other session reference still
+resolve them.
+
 ## Defaults and editing
 
 Project handles default to the first four alphanumeric characters of the Git
-repository name, or working-directory name outside Git. Conflicts get a numeric
-suffix. Git worktrees share their repository's project. Session roles are inferred
+repository name. Conflicts get a numeric suffix. Git worktrees share their
+repository's project. Session roles are inferred
 from supervisor metadata or explicitly named supervisor/manager/worker/helper
 titles; other sessions use `ses` (an ordinary session with no team role assigned). These labels confer no permissions. Explicit
 worker numbers such as 11 and 12 are preserved when available; collisions advance
@@ -58,10 +101,12 @@ Choose project handles with 1–12 ASCII letters or digits.
 ## Projects view in the browser
 
 Press `P` in `sessions` to switch to the Projects view, and `P` again to return.
-It lists the same projects as `ses project list` (newest first, temporary and
-internal folders hidden) with each project's session count, last-used date and
-newest session title; the details below the list show its folder. `/` searches
-project handles, folders and session titles.
+It lists the same projects as `ses project list` (newest first; agent-only,
+temporary and internal projects hidden; Unfiled last) with each project's
+human-facing session count (`12+340` adds its agent sessions), last-used date and
+newest session title; the details below the list show its folders. `/` searches
+project handles, folders and session titles. `A` also shows agent sessions and the
+hidden projects; press it again to hide them.
 
 - `Enter`, `Space` or `Right` shows a project's sessions, one per handle, with
   harness, open state (`●`) and title, like `ses list HANDLE`. `Left` collapses.
@@ -72,12 +117,12 @@ project handles, folders and session titles.
   browser's launch mode (`p`) says so.
 - `r` renames the project handle (`ses project rename`); on a session row it
   renames the session as `r` does in the Sessions view.
-- `a` adds a project: type a handle, then its folder (the current folder is
-  prefilled).
+- `a` adds a folder: the selected project's handle and the current folder are
+  prefilled; type another handle to create a new project for the folder.
 - `m` on a session row moves it to another project (`ses project move`), keeping
-  its role unless you choose another.
+  its role unless you choose another. This is how an Unfiled session is filed.
 
-`ses project list` shows projects by last use, each with its newest session title and folder. `ses project find TEXT` shows which project and handle a session has, by title or folder. Sessions started in your home folder land in its project; move them with `ses project move SESSION... --to HANDLE [--role ROLE]`. A project may point at a WSL folder such as `\\wsl.localhost\Ubuntu\home\me\repo`; `ses new -p` then starts in the current folder and files the session under the project.
+`ses project list` shows projects by last use, each with its newest session title and its folders. `ses project find TEXT` shows which project and handle a session has, by title or folder. Sessions started in your home folder are Unfiled unless a project owns the home folder; move them with `ses project move SESSION... --to HANDLE [--role ROLE]`. A project may point at a WSL folder such as `\\wsl.localhost\Ubuntu\home\me\repo`; `ses new -p` then starts in the current folder and files the session under the project.
 
 Session handles allow
 ASCII letters and digits separated by single hyphens. They are case-insensitive.
@@ -105,6 +150,16 @@ Assignments live alongside `state.json` in `state.slugs.sqlite3`. SQLite transac
 serialize concurrent allocation and reserve session handles against slug conflicts.
 Older processes can continue reading their existing state/catalog formats; restart
 them to use handles and the new commands.
+
+Project folders live in `handle_project_folders (project_id, directory)`. The first
+writer of 3.28.0 or later copies each existing `handle_projects.directory` into it,
+and every writer repeats that copy idempotently, so projects an older release creates
+are picked up too. `handle_projects.directory` (UNIQUE) keeps each project's first
+folder for older releases; when another project already holds that folder there, or
+for Unfiled and projects without folders, it holds a placeholder such as `<id>` that
+is never a real path. Releases before 3.28.0 only see that first folder: until they
+are restarted, a session they file in another folder of a project may get a project
+of its own.
 
 ## Menu inspection and project defaults
 
