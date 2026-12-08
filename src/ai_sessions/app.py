@@ -6165,7 +6165,7 @@ def _run_harness(session: Session, command: list[str], *, env: dict[str, str] | 
     job so it cannot outlive this launcher; one that may start a daemon
     other windows share is left out, since that daemon must outlive it.
     """
-    from .detached import mark_closed, remember, terminal_id
+    from .detached import mark_closed, remember, terminal_id, was_detached
     from .platforms.windows import KillOnCloseJob, process_started
 
     tool = active_launch_tool(session)
@@ -6196,6 +6196,12 @@ def _run_harness(session: Session, command: list[str], *, env: dict[str, str] | 
         _restart_into = wanted
         where = f" in {tool_label(wanted, short=False)}" if wanted and wanted != tool else ""
         print(f"sessions: restarting {display_title(session)!r}{where}…", file=sys.stderr)
+    elif was_detached(process.pid):
+        print(
+            f"sessions: detached {display_title(session)!r}; "
+            "run `sessions --reattach` to bring it back here, or open it in any terminal.",
+            file=sys.stderr,
+        )
     elif terminal_id():
         print(
             f"sessions: closed {display_title(session)!r}; "
@@ -6310,6 +6316,111 @@ def restart_here(launch_tool: str = "") -> int:
     if problem:
         print(f"sessions: {problem}", file=sys.stderr)
         return 1
+    return 0
+
+
+def detach_main(argv: list[str]) -> int:
+    """Stop a session's harness in whichever terminal runs it, keeping the conversation.
+
+    With no session named, the one this command runs inside is detached
+    (``! ses detach``).  The tab keeps its record, so ``sessions --reattach``
+    brings it back there; ``ses open HANDLE`` resumes it anywhere else.
+    """
+    parser = argparse.ArgumentParser(
+        prog="sessions detach",
+        description=(
+            "Stop a session's harness in the terminal running it. The conversation is kept: "
+            "sessions --reattach brings it back to that terminal, and ses open HANDLE resumes "
+            "it in any other."
+        ),
+    )
+    parser.add_argument(
+        "session",
+        nargs="?",
+        help="handle, slug or ID (default: the session this command runs inside)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="detach even in the middle of a turn; the reply in progress is lost",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="show what would be detached")
+    args = parser.parse_args(argv)
+    if not IS_WINDOWS:
+        print(
+            "sessions: detach is for Windows; elsewhere use your terminal multiplexer.",
+            file=sys.stderr,
+        )
+        return 2
+    from .detached import (
+        _turn_state,
+        cancel_detach,
+        live_entry,
+        request_detach,
+        running_here,
+        stop_for_restart,
+    )
+
+    inside = args.session is None
+    if inside:
+        found = running_here()
+        if found is None:
+            print(
+                "sessions: this shell is not inside a session that `sessions` opened. "
+                "Name one instead, such as: ses detach lego-wrk-1",
+                file=sys.stderr,
+            )
+            return 2
+        key, entry = found
+        name = str(entry.get("title") or entry.get("session_id") or "")
+        reopen = "sessions --reattach"
+    else:
+        from .handle_lookup import catalog
+        from .references import resolve_session
+
+        try:
+            items, state = catalog()
+            item = resolve_session(args.session, items, store=state.slugs)
+        except (OSError, ValueError, KeyError) as error:
+            print(f"sessions: {error}", file=sys.stderr)
+            return 2
+        name = display_title(item)
+        found = live_entry(item.tool, item.session_id)
+        if found is None and item.launch_tool and item.launch_tool != item.tool:
+            found = live_entry(item.launch_tool, item.launch_target(item.launch_tool) or "")
+        if found is None:
+            print(
+                f"sessions: {name!r} is not running in a terminal that `sessions` opened; "
+                "nothing to detach.",
+                file=sys.stderr,
+            )
+            return 1
+        key, entry = found
+        reopen = f"ses open {item.handle}" if item.handle else "sessions --reattach"
+        if not args.force:
+            probe = replace(item, open_pid=int(entry["pid"]), tool=str(entry["tool"]))
+            if _turn_state(probe) == "working":
+                print(
+                    f"sessions: {name!r} is in the middle of a turn; wait for it to finish, "
+                    "or pass --force (the reply in progress is lost).",
+                    file=sys.stderr,
+                )
+                return 1
+    tool = str(entry.get("tool", ""))
+    if args.dry_run:
+        print(f"Would detach {name!r} ({tool_label(tool)}, PID {entry.get('pid')}).")
+        return 0
+    names = REGISTRY.get(tool).liveness_executables if tool in REGISTRY else frozenset()
+    request_detach(key)
+    print(f"sessions: detaching {name!r}…")
+    sys.stdout.flush()
+    problem = stop_for_restart(int(entry["pid"]), float(entry.get("started", 0) or 0), names)
+    if problem:
+        cancel_detach(key)
+        print(f"sessions: {problem}", file=sys.stderr)
+        return 1
+    if not inside:
+        print(f"sessions: detached {name!r}. Bring it back with {reopen}.")
     return 0
 
 
@@ -6943,8 +7054,8 @@ def build_parser() -> argparse.ArgumentParser:
               ses recent NAME                      recently launched sessions
 
             Commands (each has --help): new, list, open, recent, project, handle,
-            whoami, identify, send, reply, thread, messaging, desk, workspace,
-            delete, restart/reset. Separate tool: cloudwork --help.
+            whoami (same as identify), detach, send, reply, thread, messaging, desk,
+            workspace, delete, restart/reset. Separate tool: cloudwork --help.
             """
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -6959,8 +7070,8 @@ def build_parser() -> argparse.ArgumentParser:
               sessions reply <message-id> --message "Received"
               sesres  (shorthand for sessions --restart)
               sesres --grok  (restart this session in Grok, from any harness)
-              ses whoami  (or ses handle: show this session's handle)
-              sessions identify / sessions identity  (show this terminal's recorded session)
+              ses whoami / ses identify  (this session's handle, title, folder and terminal)
+              ses detach [HANDLE]  (stop a session in its terminal; --reattach brings it back)
               sessions restart / sessions reset  (same as --restart / --reset)
 
             New native sessions:
@@ -7208,6 +7319,8 @@ def _main(argv: list[str] | None = None) -> int:
         from .handle_lookup import identify
 
         return identify(raw[1:])
+    if raw and raw[0] == "detach":
+        return detach_main(raw[1:])
     if raw and raw[0] in ("list", "open", "project", "handle", "whoami", "recent"):
         from .handles_cli import main as handles_main
 

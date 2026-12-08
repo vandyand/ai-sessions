@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.29.0 — 2026-12-08
+
+- `ses whoami` and `sessions identify` are now the same command and print the same thing wherever they run: handle, title, project, harness, session ID, folder, terminal and state. Inside an agent session the harness's own identity is used; from a plain shell, the session this Windows Terminal tab last ran (`closed`, `detached` or `lost` say how to bring it back). `--short` prints the handle and `--json` every field.
+- New `sessions detach [HANDLE]` (also `ses detach`) stops a session's harness in whichever terminal runs it and keeps the conversation. With no handle it detaches the session it runs inside (`! ses detach`). `sessions --reattach` in that tab brings it back, and `ses open HANDLE` resumes it anywhere. A session in the middle of a turn is refused unless `--force`; `--dry-run` shows what would be detached.
+
 ## 3.28.0 — 2026-12-07
 
 - Sessions hidden in the browser (`h`) count with agent sessions: project lists leave them out unless `--all` or `A`.
