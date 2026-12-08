@@ -832,3 +832,22 @@ def test_home_folder_project_does_not_adopt_subfolders(store, tmp_path, monkeypa
     home_session.cwd = str(home)
     store.ensure([home_session])
     assert home_session.project_handle == "vand"
+
+
+def test_desk_conversation_joins_its_supervisors_project(store, tmp_path, monkeypatch):
+    desks = tmp_path / "desk"
+    monkeypatch.setenv("AI_SESSIONS_DESK_DIR", str(desks))
+    supervisor = item("sup", "Supervisor")
+    store.ensure([supervisor])
+    assert supervisor.handle == "elev-sup-1"
+    folder = desks / "elev-sup-1"
+    (folder / ".git").mkdir(parents=True)  # Even a Git folder does not get a project of its own.
+    desk = item("desk", "Project conversation")
+    desk.cwd = str(folder)
+    store.ensure([desk])
+    assert (desk.handle, desk.project_handle) == ("elev-desk-1", "elev")
+    other = item("other", "Project conversation")
+    other.cwd = str(desks / "unknown-desk")
+    (desks / "unknown-desk").mkdir()
+    store.ensure([other])
+    assert other.project_handle != "elev"
