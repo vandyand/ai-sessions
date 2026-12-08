@@ -255,8 +255,12 @@ def mark_closed(pid: int, *, path: Path = TERMINALS_FILE) -> str | None:
                 if entry.pop("restart", False):
                     restart = str(entry.get("restart_tool", "") or "")
                 entry.pop("restart_tool", None)
-                entry["closed"] = True
                 entry["at"] = time.time()
+                if entry.pop("detach", False):
+                    # Left open on purpose, so --reattach brings it back.
+                    entry["detached"] = True
+                else:
+                    entry["closed"] = True
         return restart
 
     return _mutate(path, update)
@@ -340,6 +344,44 @@ def request_restart(key: str, tool: str = "", *, path: Path = TERMINALS_FILE) ->
                 document[key].pop("restart_tool", None)
 
     _mutate(path, update)
+
+
+def request_detach(key: str, *, path: Path = TERMINALS_FILE) -> None:
+    """Mark the tab ``key`` so its launcher treats the coming exit as a detach."""
+
+    def update(document):
+        if key in document:
+            document[key]["detach"] = True
+
+    _mutate(path, update)
+
+
+def cancel_detach(key: str, *, path: Path = TERMINALS_FILE) -> None:
+    def update(document):
+        if key in document:
+            document[key].pop("detach", None)
+
+    _mutate(path, update)
+
+
+def was_detached(pid: int, *, path: Path = TERMINALS_FILE) -> bool:
+    """Whether the harness ``pid`` exited because ``sessions detach`` stopped it."""
+    return any(
+        entry.get("pid") == pid and entry.get("detached") and not entry.get("closed")
+        for entry in _read(path).values()
+    )
+
+
+def live_entry(tool: str, session_id: str, *, path: Path = TERMINALS_FILE):
+    """The tab running ``session_id`` in ``tool`` right now, as (key, entry), or None."""
+    for key, entry in _read(path).items():
+        if (
+            entry.get("tool") == tool
+            and entry.get("session_id") == session_id
+            and _live_remembered(entry)
+        ):
+            return key, entry
+    return None
 
 
 def _shared_daemon(process: psutil.Process) -> bool:

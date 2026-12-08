@@ -41,6 +41,7 @@ def sample(tmp_path, monkeypatch):
     monkeypatch.setattr(lookup, "catalog", lambda: (items, state))
     monkeypatch.setattr(lookup, "managed_session", lambda: None)
     monkeypatch.setattr(lookup, "_managed_native_session", lambda: None)
+    monkeypatch.setattr(lookup, "terminal_session", lambda: None)
     for adapter in REGISTRY.adapters():
         if adapter.messaging and adapter.messaging.sender_environment:
             monkeypatch.delenv(adapter.messaging.sender_environment, raising=False)

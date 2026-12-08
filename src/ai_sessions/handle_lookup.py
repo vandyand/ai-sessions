@@ -157,107 +157,131 @@ def current_identity():
     )
 
 
-def _print_terminal(terminal: str, entry: dict, *, json_output: bool) -> None:
-    row = {
-        "terminal": terminal,
-        "state": "closed" if entry.get("closed") else "running",
-        "tool": entry.get("tool") or "",
-        "session_id": entry.get("session_id") or "",
-        "title": entry.get("title") or "",
-        "cwd": entry.get("cwd") or "",
-        "pid": entry.get("pid") or 0,
-    }
-    if json_output:
-        print(json.dumps(row, ensure_ascii=False))
-        return
-    state = (
-        "closed; sessions --reopen opens it here" if entry.get("closed") else "recorded as running"
-    )
-    print(
-        f"Terminal: {terminal}\n"
-        f"State: {state}\n"
-        f"Title: {row['title']}\n"
-        f"Harness: {row['tool']}\n"
-        f"Session: {row['session_id']}\n"
-        f"Directory: {row['cwd']}"
-    )
+def _terminal_state(entry: dict) -> str:
+    """Whether the harness a tab record names still runs, exited, or was lost."""
+    if entry.get("closed"):
+        return "closed"
+    from .detached import _same_process
+
+    if _same_process(int(entry.get("pid", 0) or 0), float(entry.get("started", 0) or 0)):
+        return "running"
+    return "detached" if entry.get("detached") else "lost"
 
 
-def identify(argv=None) -> int:
-    """Show the session this terminal last recorded. Does not scan the catalog."""
-    parser = argparse.ArgumentParser(
-        prog="sessions identify",
-        description="Show the session recorded for this terminal, if any.",
-    )
-    parser.add_argument("--json", action="store_true")
-    args = parser.parse_args(argv)
+_STATE_TEXT = {
+    "running": "running",
+    "closed": "closed; sessions --reopen opens it here",
+    "detached": "detached; sessions --reattach brings it back",
+    "lost": "lost its terminal; sessions --reattach brings it back",
+}
+
+
+def resolve_identity() -> dict:
+    """This session's identity, the same from inside an agent or from its terminal.
+
+    Inside an agent session the harness's own identity wins.  From a plain
+    shell, the session this Windows Terminal tab last ran is used instead.
+    """
     recorded = terminal_session()
-    if recorded is None:
-        print(
-            "sessions: this shell is not in Windows Terminal, so it has no tab record.",
-            file=sys.stderr,
-        )
-        return 2
-    terminal, entry = recorded
-    if entry is None:
-        print(f"sessions: no session is recorded for this terminal ({terminal}).", file=sys.stderr)
-        return 1
-    _print_terminal(terminal, entry, json_output=args.json)
-    return 0
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        prog="ses whoami", description="Show this agent session's handle."
-    )
-    output = parser.add_mutually_exclusive_group()
-    output.add_argument("--short", action="store_true", help="Print only the handle")
-    output.add_argument("--json", action="store_true", help="Print structured identity")
-    args = parser.parse_args(argv)
+    terminal, entry = recorded if recorded is not None else ("", None)
     try:
         tool, ident = current_identity()
-        items, state = catalog()
-        matches = [item for item in items if item.tool == tool and item.session_id == ident]
-        if not matches:
-            matches = register_current(tool, ident, items, state)
-        if not matches:
-            raise ValueError(
-                "This session is not indexed yet and its transcript could not be verified; retry after its first message."
-            )
-        elif len(matches) == 1:
-            item = matches[0]
-        else:
-            raise ValueError(
-                "More than one native home matches this identity; use the sessions menu."
-            )
+        inside = True
+    except ValueError:
+        if not entry:
+            if terminal:
+                raise ValueError(
+                    f"No session is recorded for this terminal ({terminal}), and this shell "
+                    'is not inside an agent session. Find one with ses -q "session title".'
+                ) from None
+            raise
+        tool, ident = str(entry.get("tool") or ""), str(entry.get("session_id") or "")
+        inside = False
+    items, state = catalog()
+    matches = [item for item in items if item.tool == tool and item.session_id == ident]
+    if not matches and inside:
+        matches = register_current(tool, ident, items, state)
+    if len(matches) > 1:
+        raise ValueError("More than one native home matches this identity; use the sessions menu.")
+    if not matches and inside:
+        raise ValueError(
+            "This session is not indexed yet and its transcript could not be verified; retry after its first message."
+        )
+    item = matches[0] if matches else None
+    if item is not None:
         if not item.handle:
             state.handles.ensure([item])
         if not item.title:
             # The cached catalog can predate the harness's generated title.
             item.title = fresh_title(item) or item.title
-        row = {
-            "handle": item.handle,
-            "title": item.title,
-            "project": item.project_handle,
-            "tool": item.tool,
-            "session_id": item.session_id,
-        }
-        from .desk.view import sanitize
+    same = bool(entry) and entry.get("tool") == tool and entry.get("session_id") == ident
+    if inside:
+        status = "running"
+    elif same:
+        status = _terminal_state(entry)
+    else:
+        status = ""
+    return {
+        "handle": item.handle if item else "",
+        "title": (item.title if item else "") or ((entry or {}).get("title", "") if same else ""),
+        "project": item.project_handle if item else "",
+        "tool": tool,
+        "session_id": ident,
+        "cwd": (item.cwd if item else "") or ((entry or {}).get("cwd", "") if same else ""),
+        "terminal": terminal,
+        "state": status,
+        "pid": int((entry or {}).get("pid", 0) or 0) if same else 0,
+    }
 
-        if args.short:
-            print(item.handle)
-        elif args.json:
-            print(json.dumps(row, ensure_ascii=False))
-        else:
-            from .app import ellipsize
 
-            title = ellipsize(
-                sanitize(item.title), max(12, shutil.get_terminal_size((100, 24)).columns - 7)
-            )
-            print(
-                f"Handle: {item.handle}\nTitle: {title}\nProject: {item.project_handle}\nHarness: {REGISTRY.get(tool).label}"
-            )
-        return 0
+def _show(prog: str, description: str, argv) -> int:
+    parser = argparse.ArgumentParser(prog=prog, description=description)
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--short", action="store_true", help="Print only the handle")
+    output.add_argument("--json", action="store_true", help="Print structured identity")
+    args = parser.parse_args(argv)
+    try:
+        row = resolve_identity()
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         print(f"ses: {error}", file=sys.stderr)
         return 2
+    if args.short:
+        print(row["handle"] or row["session_id"])
+        return 0
+    if args.json:
+        print(json.dumps(row, ensure_ascii=False))
+        return 0
+    from .app import ellipsize
+    from .desk.view import sanitize
+
+    width = max(12, shutil.get_terminal_size((100, 24)).columns - 11)
+    tool = row["tool"]
+    lines = [
+        ("Handle", row["handle"] or "(none yet)"),
+        ("Title", ellipsize(sanitize(row["title"]), width)),
+        ("Project", row["project"]),
+        ("Harness", REGISTRY.get(tool).label if tool in REGISTRY else tool),
+        ("Session", row["session_id"]),
+        ("Directory", row["cwd"]),
+        ("Terminal", row["terminal"] or "(not Windows Terminal)"),
+        ("State", _STATE_TEXT.get(row["state"], row["state"])),
+    ]
+    print("\n".join(f"{name + ':':<11}{value}" for name, value in lines if value))
+    return 0
+
+
+def identify(argv=None) -> int:
+    """Same as ``ses whoami``: one identity wherever it runs."""
+    return _show(
+        "sessions identify",
+        "Show this session's handle, title, project, folder and terminal. Same as ses whoami.",
+        argv,
+    )
+
+
+def main(argv=None):
+    return _show(
+        "ses whoami",
+        "Show this session's handle, title, project, folder and terminal. Same as sessions identify.",
+        argv,
+    )
