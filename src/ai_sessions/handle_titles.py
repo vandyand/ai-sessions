@@ -27,10 +27,17 @@ def load_descriptions(store) -> None:
     DESCRIPTIONS.update(found)
 
 
-def wants_handle_title(item) -> bool:
-    """Human-facing sessions with a handle whose title is not that handle yet."""
+def wants_handle_title(item, state=None) -> bool:
+    """Human-facing sessions with a handle whose title is not that handle yet.
+
+    A handle already published is not published again: a cached catalog keeps
+    the harness's old title until it is rediscovered, and must not cause a
+    rename on every load.
+    """
     from .handles_cli import is_agent_session
 
+    if state is not None and state.names.get(state.stable_key(item.key)) == item.handle:
+        return False
     return bool(
         item.handle
         and item.title != item.handle
@@ -50,7 +57,7 @@ def sync_titles(state, items: Iterable, *, dry_run: bool = False) -> list[tuple]
         return []
     changed = []
     for item in list(items):
-        if not wants_handle_title(item):
+        if not wants_handle_title(item, state):
             continue
         old, handle = item.title, item.handle
         if dry_run:
@@ -61,6 +68,8 @@ def sync_titles(state, items: Iterable, *, dry_run: bool = False) -> list[tuple]
             note = rename_session(state, item, handle)
         except (OSError, ValueError) as error:
             note = str(error)
+        # Grok's publisher answers with the name itself; that is not a problem.
+        note = "; ".join(part for part in note.split("; ") if part.rsplit(": ", 1)[-1] != handle)
         for target in [item, *state.conversation_copies(item)]:
             target.title, target.named = handle, True
         changed.append((item, old, note))

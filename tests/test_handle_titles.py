@@ -79,3 +79,11 @@ def test_dry_run_and_switch_change_nothing(world, monkeypatch):
     monkeypatch.setenv("AI_SESSIONS_HANDLE_TITLES", "0")
     assert handle_titles.sync_titles(state, [item]) == []
     assert _custom_titles(transcript) == [] and item.title == "Fix the LEGO viewer"
+
+
+def test_published_handle_is_not_republished_from_a_stale_catalog(world):
+    state, item, _, transcript = world
+    handle_titles.sync_titles(state, [item])
+    item.title = "Fix the LEGO viewer"  # a cached catalog still shows the old title
+    assert handle_titles.sync_titles(state, [item]) == []
+    assert _custom_titles(transcript) == [item.handle]

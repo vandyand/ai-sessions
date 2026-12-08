@@ -37,6 +37,8 @@ def edit_hooks(path: Path, add: bool, tool: str = "") -> None:
     adapter = REGISTRY.get(tool) if tool else None
     if adapter and adapter.messaging and adapter.messaging.register:
         events.extend((("UserPromptSubmit", "ensure"), ("PreToolUse", "ensure")))
+        # A message cannot reach an idle session until it registers.
+        events.extend((event, "ensure") for event in adapter.messaging.idle_events)
     for event, action in events:
         groups = hooks.get(event, [])
         if not isinstance(groups, list):
@@ -70,7 +72,8 @@ def edit_hooks(path: Path, add: bool, tool: str = "") -> None:
                         {
                             "type": "command",
                             "command": f"{program} -m {MARKER} {action} {tool}".rstrip(),
-                            "timeout": 20,
+                            # Sessions restored together queue on the vault helper.
+                            "timeout": 90 if action == "start" else 20,
                         }
                     ]
                 }

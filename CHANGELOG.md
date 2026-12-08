@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.30.1 — 2026-12-08
+
+- A handle already published as a session's title is not published again while a cached catalog still shows the harness's old title, so handle commands no longer repeat renames until the catalog is rediscovered. Grok's echo of the new name is no longer reported as a problem.
+- Claude Code sessions recheck their messaging registration when they go idle and when a turn ends, so a session restored without registering (as after a power cut) becomes reachable without anyone typing `ses messaging register`. The startup hook's limit rises from 20 to 90 seconds, because sessions restored together queue on the vault helper. Run `sessions messaging install` once to update the hooks.
+
 ## 3.30.0 — 2026-12-08
 
 - Every human-facing session is titled with its handle (such as `lego-wrk-1`), so each harness shows the handle in its prompt box and terminal tab. The title it had before, whether generated or chosen, is kept as its **description**: the browser's TITLE column, `ses whoami` (`Description:`) and `--json` (`description`, `title_history`) show it. Agent, hidden and compressed sessions keep their titles.
