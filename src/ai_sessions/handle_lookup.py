@@ -60,6 +60,27 @@ def managed_session():
     return (found[0], found[1].session_id if found[1] else "") if found else None
 
 
+def fresh_title(item) -> str:
+    """Reread one session's title from its harness; empty when unavailable."""
+    from .app import session_from_native
+    from .discovery import HarnessContext
+    from .model import NativeRef
+
+    adapter = REGISTRY.get(item.tool)
+    if isinstance(adapter.rediscover, Unsupported):
+        return ""
+    try:
+        rows = adapter.rediscover(
+            HarnessContext.create(use_cache=False), [NativeRef(item.session_id, item.storage)]
+        )
+    except (OSError, ValueError):
+        return ""
+    for row in rows:
+        if row.session_id == item.session_id:
+            return session_from_native(row).title
+    return ""
+
+
 def register_current(tool, ident, items, state):
     """Reread one process-verified native file; never pick a copy by title or age."""
     from .app import load_session_catalog, save_session_catalog, session_from_native
@@ -211,6 +232,9 @@ def main(argv=None):
             )
         if not item.handle:
             state.handles.ensure([item])
+        if not item.title:
+            # The cached catalog can predate the harness's generated title.
+            item.title = fresh_title(item) or item.title
         row = {
             "handle": item.handle,
             "title": item.title,

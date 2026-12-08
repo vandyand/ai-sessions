@@ -343,6 +343,11 @@ def main(argv=None):
             if key is None or native_key(item.tool, item.session_id) == key:
                 chosen[item.handle] = item
         rows = []
+        from .handle_lookup import fresh_title
+
+        # The cached catalog can predate a new session's generated title; reread a few.
+        for item in [item for item in chosen.values() if not item.title][:10]:
+            item.title = fresh_title(item) or item.title
         for handle, item in sorted(chosen.items()):
             rows.append(
                 {

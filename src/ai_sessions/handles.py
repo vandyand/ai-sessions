@@ -281,6 +281,31 @@ class HandleStore:
         connection.execute("INSERT INTO handle_project_claims VALUES (?,?)", (candidate, ident))
         return connection.execute("SELECT * FROM handle_projects WHERE id=?", (ident,)).fetchone()
 
+    @staticmethod
+    def _enclosing_project(connection, directory):
+        """The nearest registered project folder holding a folder that has none.
+
+        A Git repository keeps its own project, and the home folder (or anything
+        above it) never adopts subfolders: it would swallow every untracked one.
+        """
+        if connection.execute(
+            "SELECT 1 FROM handle_projects WHERE directory=?", (directory,)
+        ).fetchone():
+            return None
+        path = Path(directory)
+        if (path / ".git").exists():
+            return None
+        home = Path(_directory(Path.home()))
+        for parent in path.parents:
+            if parent == home or parent in home.parents:
+                return None
+            row = connection.execute(
+                "SELECT * FROM handle_projects WHERE directory=?", (str(parent),)
+            ).fetchone()
+            if row:
+                return row
+        return None
+
     def _annotate(self, connection, item, owner):
         row = connection.execute(
             "SELECT l.*,p.handle AS project_handle FROM handle_logicals l JOIN handle_projects p ON p.id=l.project_id WHERE l.id=?",
@@ -415,7 +440,9 @@ class HandleStore:
                     )
                     if representative.cwd not in roots:
                         roots[representative.cwd] = _project_root(representative.cwd)
-                    project = self._project(connection, roots[representative.cwd])
+                    project = self._enclosing_project(
+                        connection, roots[representative.cwd]
+                    ) or self._project(connection, roots[representative.cwd])
                     role, number = _role(representative)
                     connection.execute(
                         "INSERT INTO handle_logicals (id,project_id,role,number,handle) VALUES (?,?,?,?,?)",
