@@ -170,9 +170,8 @@ def main(argv=None):
     add.add_argument("handle", help="1-12 letters or digits, such as lego or sc2")
     add.add_argument(
         "--directory",
-        required=True,
         type=Path,
-        help="the project's folder; a WSL folder such as \\\\wsl.localhost\\Ubuntu\\home\\me\\repo works",
+        help="the project's folder (default: the current folder); a WSL folder such as \\\\wsl.localhost\\Ubuntu\\home\\me\\repo works",
     )
     find = actions.add_parser(
         "find", help="Find which project a session belongs to, by title or folder text"
@@ -308,8 +307,9 @@ def main(argv=None):
                     store.ensure([item])
                     print(f"{old} -> {item.handle}")
             elif args.operation == "add":
-                store.add_project(args.handle, str(args.directory.resolve()))
-                print(f"Project handle: {args.handle}")
+                directory = (args.directory or Path.cwd()).resolve()
+                store.add_project(args.handle, str(directory))
+                print(f"Project handle: {args.handle} ({directory})")
             else:
                 store.set_project(args.old, args.new)
                 print(f"Project handle: {args.new}")
