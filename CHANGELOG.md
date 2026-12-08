@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.27.1 — 2026-12-07
+
+- A session started in a folder that is not a Git repository joins the nearest registered project folder above it, instead of becoming a new project of its own. The home folder's project never adopts subfolders, and a Git repository still gets its own project.
+- `ses whoami` and `ses list` reread a new session's title from its harness when the cached catalog predates it, so a Grok session no longer shows an empty title after Grok has named it.
+
 ## 3.27.0 — 2026-12-07
 
 - The session browser has a Projects view: `P` switches between Sessions and Projects. Each project row shows its handle, session count, last-used date and newest session title, sorted by last use, with temporary and internal folders hidden as in `ses project list`. `/` searches project handles, folders and session titles.

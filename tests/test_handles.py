@@ -790,3 +790,30 @@ def test_migrate_generated_long_generic_handles_preserving_custom_and_claims(sto
         reopened.resolve("elev-session-3", [generic])
     with pytest.raises(ValueError, match="reserved"):
         reopened.set_session(custom, "elev-session-3")
+
+
+def test_untracked_subfolder_joins_enclosing_project(store, tmp_path):
+    root = tmp_path / "output"
+    store.add_project("lego", root)
+    worker = item("w")
+    worker.cwd = str(root / "app-ux" / "photo-spread")
+    store.ensure([worker])
+    assert worker.project_handle == "lego"
+    repo = root / "repo"
+    (repo / ".git").mkdir(parents=True)
+    tracked = item("r")
+    tracked.cwd = str(repo / "src")
+    store.ensure([tracked])
+    assert tracked.project_handle != "lego"
+
+
+def test_home_folder_project_does_not_adopt_subfolders(store, tmp_path, monkeypatch):
+    import ai_sessions.handles as handles
+
+    home = tmp_path / "home"
+    monkeypatch.setattr(handles.Path, "home", classmethod(lambda cls: home))
+    store.add_project("vand", home)
+    session = item("s")
+    session.cwd = str(home / "scratch")
+    store.ensure([session])
+    assert session.project_handle == "scra"
