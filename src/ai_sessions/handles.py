@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -164,6 +165,8 @@ class HandleStore:
                 "CREATE INDEX IF NOT EXISTS handle_members_owner ON handle_members(logical_id)",
                 "CREATE TABLE IF NOT EXISTS handle_project_folders (project_id TEXT NOT NULL, directory TEXT NOT NULL, PRIMARY KEY(project_id,directory))",
                 "CREATE INDEX IF NOT EXISTS handle_project_folders_directory ON handle_project_folders(directory)",
+                "CREATE TABLE IF NOT EXISTS handle_title_history (logical_id TEXT NOT NULL, at REAL NOT NULL, old_title TEXT NOT NULL, new_title TEXT NOT NULL)",
+                "CREATE INDEX IF NOT EXISTS handle_title_history_owner ON handle_title_history(logical_id)",
                 # Older releases create projects with only handle_projects.directory.
                 "INSERT OR IGNORE INTO handle_project_folders SELECT id,directory FROM handle_projects "
                 "WHERE substr(directory,1,1)<>'<'",
@@ -869,6 +872,67 @@ class HandleStore:
                     ambiguous.add(address)
                 labels[address] = row["handle"]
         return {key: value for key, value in labels.items() if key not in ambiguous}
+
+    def record_title(self, item, old_title, new_title):
+        """Remember that ``item``'s title changed, so its descriptive title is never lost."""
+        with self._connection() as connection:
+            owner = self._owner(connection, native_key(item.tool, item.session_id))
+            if owner:
+                connection.execute(
+                    "INSERT INTO handle_title_history VALUES (?,?,?,?)",
+                    (owner, time.time(), old_title or "", new_title or ""),
+                )
+
+    def title_history(self, item):
+        """Every recorded title change for ``item``'s logical session, oldest first."""
+        with self._connection(readonly=True) as connection:
+            if (
+                connection is None
+                or not connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='handle_title_history'"
+                ).fetchone()
+            ):
+                return []
+            owner = self._owner(connection, native_key(item.tool, item.session_id))
+            rows = connection.execute(
+                "SELECT at,old_title,new_title FROM handle_title_history "
+                "WHERE logical_id=? ORDER BY at,rowid",
+                (owner,),
+            ).fetchall()
+        return [{"at": row[0], "from": row[1], "to": row[2]} for row in rows]
+
+    def descriptions(self):
+        """(tool, session_id) -> the latest title each session had before a handle replaced it.
+
+        A title the history itself set (an earlier handle) is not descriptive,
+        so renaming a handle never replaces the description.
+        """
+        with self._connection(readonly=True) as connection:
+            if (
+                connection is None
+                or not connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='handle_title_history'"
+                ).fetchone()
+            ):
+                return {}
+            rows = connection.execute(
+                "SELECT logical_id,old_title,new_title FROM handle_title_history ORDER BY at,rowid"
+            ).fetchall()
+            members = connection.execute(
+                "SELECT tool,session_id,logical_id FROM handle_members WHERE logical_id IN "
+                "(SELECT DISTINCT logical_id FROM handle_title_history)"
+            ).fetchall()
+        set_titles: dict[str, set[str]] = {}
+        described: dict[str, str] = {}
+        for owner, old, new in rows:
+            if old and old not in set_titles.get(owner, ()):
+                described[owner] = old
+            set_titles.setdefault(owner, set()).add(new)
+        return {
+            (tool, session_id): described[owner]
+            for tool, session_id, owner in members
+            if owner in described
+        }
 
     def metadata_for(self, keys):
         """Return persisted metadata for exact native keys, omitting unknown memberships."""

@@ -115,6 +115,11 @@ def _assign(item):
         HandleStore().assign(item, project, role=role)
     except (OSError, ValueError) as error:
         print(f"sessions: could not file the session under {project}: {error}", file=sys.stderr)
+        return
+    from .app import UserState
+    from .handle_titles import sync_quietly
+
+    sync_quietly(UserState(), [item])
 
 
 def _closed(pid):

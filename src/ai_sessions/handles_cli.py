@@ -228,6 +228,16 @@ def print_projects(projects, items, *, show_all=False):
         )
 
 
+def _retitle(store, items, state):
+    """Handles just changed: keep each session's title equal to its handle."""
+    from .handle_titles import sync_quietly
+
+    store.ensure(items)
+    note = sync_quietly(state, items)
+    if note:
+        print(f"ses: {note}", file=sys.stderr)
+
+
 def catalog():
     from .app import UserState, load_session_catalog, load_sessions, sessions_are_known
 
@@ -327,6 +337,11 @@ def main(argv=None):
     edit = edits.add_parser("set")
     edit.add_argument("session")
     edit.add_argument("handle")
+    titles = edits.add_parser(
+        "titles",
+        help="Title every human-facing session with its handle; earlier titles are kept as descriptions",
+    )
+    titles.add_argument("--dry-run", action="store_true", help="show what would change")
     assign = edits.add_parser("assign")
     assign.add_argument("session")
     assign.add_argument("--project", required=True)
@@ -509,6 +524,19 @@ def main(argv=None):
             else:
                 store.set_project(args.old, args.new)
                 print(f"Project handle: {args.new}")
+            if args.operation in ("move", "dissolve", "rename", "set"):
+                _retitle(store, items, state)
+            return 0
+        if args.action == "handle" and args.operation == "titles":
+            from .handle_titles import sync_titles
+
+            changed = sync_titles(state, items, dry_run=args.dry_run)
+            for item, old, note in changed:
+                print(f"{item.handle:<18} {_clip(old or '(untitled)', 60)}")
+                if note:
+                    print(f"  {note}")
+            verb = "Would retitle" if args.dry_run else "Retitled"
+            print(f"{verb} {len(changed)} session{'s' if len(changed) != 1 else ''}.")
             return 0
         if args.action == "handle":
             item = resolve_session(args.session, items, store=state.slugs)
@@ -518,6 +546,7 @@ def main(argv=None):
                 store.assign(item, args.project, role=args.role, number=args.number)
             store.ensure([item])
             print(item.handle)
+            _retitle(store, items, state)
             return 0
         from .app import updated_age
         from .desk.view import sanitize
