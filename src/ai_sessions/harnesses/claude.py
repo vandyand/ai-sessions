@@ -1231,6 +1231,7 @@ ADAPTER = HarnessAdapter(
         register=_message_register,
         forget=_message_forget,
         hook_file="settings.json",
+        idle_events=("Notification", "Stop"),
     ),
     label="Claude Code",
     short_label="Claude",

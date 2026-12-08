@@ -16,9 +16,11 @@ def test_installer_adds_and_removes_only_owned_late_claude_hooks(tmp_path):
     install.edit_hooks(path, True, "claude")
     first = path.read_bytes()
     config = json.loads(first)["hooks"]
-    for event in ("UserPromptSubmit", "PreToolUse"):
+    for event in ("UserPromptSubmit", "PreToolUse", "Notification", "Stop"):
         commands = [h["command"] for group in config[event] for h in group["hooks"]]
         assert sum("ai_sessions.messaging.hook ensure claude" in c for c in commands) == 1
+    start = config["SessionStart"][0]["hooks"][0]
+    assert start["timeout"] == 90 and config["Stop"][0]["hooks"][0]["timeout"] == 20
     install.edit_hooks(path, True, "claude")
     assert path.read_bytes() == first
     install.edit_hooks(path, False, "claude")

@@ -241,6 +241,9 @@ class MessagingHooks:
     register: Callable[[dict, Mapping[str, str]], dict | None] | None = None
     forget: Callable[[dict], dict] | None = None
     hook_file: str = ""
+    # Extra hook events that recheck registration, such as an idle notice: an
+    # idle session gets no prompt or tool call to register from.
+    idle_events: tuple[str, ...] = ()
     remote_arg: str = ""
     sender_environment: str = ""
     unavailable_reason: Callable[[str], str | None] | None = None
