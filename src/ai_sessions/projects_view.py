@@ -539,6 +539,9 @@ class ProjectsView:
         try:
             self.state.handles.assign(item, target, role=role or None)
             self.state.handles.ensure([item])
+            from .handle_titles import sync_quietly
+
+            sync_quietly(self.state, [item])
         except (OSError, ValueError) as error:
             self.message = f"Could not move {old}: {error}"
             return

@@ -214,6 +214,12 @@ def resolve_identity() -> dict:
         if not item.title:
             # The cached catalog can predate the harness's generated title.
             item.title = fresh_title(item) or item.title
+        from .handle_titles import description, load_descriptions, sync_quietly
+
+        if inside:
+            sync_quietly(state, [item])
+        load_descriptions(state.handles)
+        history = state.handles.title_history(item)
     same = bool(entry) and entry.get("tool") == tool and entry.get("session_id") == ident
     if inside:
         status = "running"
@@ -223,6 +229,8 @@ def resolve_identity() -> dict:
         status = ""
     return {
         "handle": item.handle if item else "",
+        "description": description(item) if item else "",
+        "title_history": history if item else [],
         "title": (item.title if item else "") or ((entry or {}).get("title", "") if same else ""),
         "project": item.project_handle if item else "",
         "tool": tool,
@@ -254,11 +262,12 @@ def _show(prog: str, description: str, argv) -> int:
     from .app import ellipsize
     from .desk.view import sanitize
 
-    width = max(12, shutil.get_terminal_size((100, 24)).columns - 11)
+    width = max(12, shutil.get_terminal_size((100, 24)).columns - 13)
     tool = row["tool"]
     lines = [
         ("Handle", row["handle"] or "(none yet)"),
         ("Title", ellipsize(sanitize(row["title"]), width)),
+        ("Description", ellipsize(sanitize(row["description"]), width)),
         ("Project", row["project"]),
         ("Harness", REGISTRY.get(tool).label if tool in REGISTRY else tool),
         ("Session", row["session_id"]),
@@ -266,7 +275,7 @@ def _show(prog: str, description: str, argv) -> int:
         ("Terminal", row["terminal"] or "(not Windows Terminal)"),
         ("State", _STATE_TEXT.get(row["state"], row["state"])),
     ]
-    print("\n".join(f"{name + ':':<11}{value}" for name, value in lines if value))
+    print("\n".join(f"{name + ':':<13}{value}" for name, value in lines if value))
     return 0
 
 

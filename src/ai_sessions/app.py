@@ -288,6 +288,8 @@ class UserState:
         self.session_conversations: dict[str, str] = {}
         self.supervisors: dict[str, dict[str, Any]] = {}
         self._sessions_by_key: dict[str, Session] = {}
+        # Set by the browser: title each human-facing session with its handle.
+        self.sync_handle_titles = False
         # A background refresh applies itself to this state while the browser can
         # still change and save it; each of those holds this lock.
         self.lock = threading.RLock()
@@ -1040,6 +1042,12 @@ class UserState:
             assign_sessions(items, self.slugs)
         with trace_stage("state.assign_handles"):
             self.handles.ensure(items)
+        from .handle_titles import load_descriptions, sync_quietly
+
+        with trace_stage("state.handle_titles"):
+            load_descriptions(self.handles)
+            if self.sync_handle_titles:
+                sync_quietly(self, items)
         with trace_stage("state.supervisor_projects"):
             self._inherit_supervisor_projects(items)
         # Capture each conversation's history while older copy names still record it.
@@ -1456,6 +1464,11 @@ _clean_title = functools.lru_cache(maxsize=16_384)(clean_prompt)
 
 def display_title(session: Session) -> str:
     title = _clean_title(session.title)
+    if title and title == getattr(session, "handle", ""):
+        # The handle has its own column; show what the session is about.
+        from .handle_titles import description
+
+        title = _clean_title(description(session)) or title
     if not title:
         title = f"Untitled {tool_label(session.tool)} session"
     return title
@@ -3814,6 +3827,10 @@ class Browser(ProjectsView):
                 if getattr(item, field) != value:
                     setattr(item, field, value)
                     changed = True
+        if changed:
+            from .handle_titles import sync_quietly
+
+            sync_quietly(self.state, self.sessions)
         self._handle_stamp = _file_stamp(self.state.slugs.path)
         if changed:
             self.invalidate_rows()
@@ -7616,6 +7633,12 @@ def _main(argv: list[str] | None = None) -> int:
     loaded: list[Session] = sessions
     unfinished: SessionRefresh | None = None
     exact_native_selection = False
+
+    # Only the interactive browser keeps titles equal to handles as it refreshes.
+    from .handle_titles import sync_quietly
+
+    state.sync_handle_titles = True
+    sync_quietly(state, sessions)
 
     def wrapped(screen: Any) -> Session | None:
         nonlocal loaded, unfinished, exact_native_selection

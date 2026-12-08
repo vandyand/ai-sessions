@@ -24,6 +24,8 @@ os.environ.setdefault("AI_SESSIONS_CONFIG_FILE", str(_ISOLATED / "config.toml"))
 (_ISOLATED / "config.toml").write_text("[launch]\nrules = []\n", encoding="utf-8")
 os.environ.setdefault("AI_SESSIONS_STATE_FILE", str(_ISOLATED / "state.json"))
 os.environ.setdefault("AI_SESSIONS_CACHE_DIR", str(_ISOLATED / "cache"))
+# Handle titles are published into harness homes; only tests that swap those homes turn it on.
+os.environ["AI_SESSIONS_HANDLE_TITLES"] = "0"
 
 from ai_sessions import jsonl_tracking  # noqa: E402
 

@@ -1,0 +1,79 @@
+"""Sessions are titled with their handle, so each harness shows it in its own tab.
+
+The title a session had before (its own generated title, or one a person
+chose) is kept in the handle registry's title history and shown as the
+session's description wherever a list would otherwise show only handles.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable
+
+# (tool, session_id) -> description, filled whenever a catalog is applied.
+DESCRIPTIONS: dict[tuple[str, str], str] = {}
+
+
+def description(item) -> str:
+    return DESCRIPTIONS.get((item.tool, item.session_id), "")
+
+
+def load_descriptions(store) -> None:
+    try:
+        found = store.descriptions()
+    except (OSError, ValueError):
+        return
+    DESCRIPTIONS.clear()
+    DESCRIPTIONS.update(found)
+
+
+def wants_handle_title(item) -> bool:
+    """Human-facing sessions with a handle whose title is not that handle yet."""
+    from .handles_cli import is_agent_session
+
+    return bool(
+        item.handle
+        and item.title != item.handle
+        and not getattr(item, "compressed", False)
+        and not is_agent_session(item)
+    )
+
+
+def sync_titles(state, items: Iterable, *, dry_run: bool = False) -> list[tuple]:
+    """Title every eligible session with its handle; return (item, old, note) per change.
+
+    The old title is recorded first, so a failed rename loses nothing.
+    """
+    from .app import rename_session
+
+    if os.environ.get("AI_SESSIONS_HANDLE_TITLES", "1") == "0":
+        return []
+    changed = []
+    for item in list(items):
+        if not wants_handle_title(item):
+            continue
+        old, handle = item.title, item.handle
+        if dry_run:
+            changed.append((item, old, ""))
+            continue
+        state.handles.record_title(item, old, handle)
+        try:
+            note = rename_session(state, item, handle)
+        except (OSError, ValueError) as error:
+            note = str(error)
+        for target in [item, *state.conversation_copies(item)]:
+            target.title, target.named = handle, True
+        changed.append((item, old, note))
+    if changed and not dry_run:
+        load_descriptions(state.handles)
+    return changed
+
+
+def sync_quietly(state, items: Iterable) -> str:
+    """``sync_titles`` for code paths that must not fail; returns a short note."""
+    try:
+        changed = sync_titles(state, items)
+    except Exception as error:  # noqa: BLE001 - titles are a convenience, never a blocker
+        return f"could not set handle titles: {error}"
+    notes = [note for _, _, note in changed if note]
+    return "; ".join(notes[:3])

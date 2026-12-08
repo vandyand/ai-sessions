@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.30.0 — 2026-12-08
+
+- Every human-facing session is titled with its handle (such as `lego-wrk-1`), so each harness shows the handle in its prompt box and terminal tab. The title it had before, whether generated or chosen, is kept as its **description**: the browser's TITLE column, `ses whoami` (`Description:`) and `--json` (`description`, `title_history`) show it. Agent, hidden and compressed sessions keep their titles.
+- Titles follow handles: `ses project move`, `rename`, `dissolve`, `ses handle set/assign`, a move in the Projects view, `ses new --project`, `ses whoami` and the browser's refresh retitle the sessions whose handle changed, or whose harness gave them a new title. Each change is recorded in a new `handle_title_history` table; a later handle change never replaces the description.
+- `ses handle titles [--dry-run]` retitles every eligible session at once. Set `AI_SESSIONS_HANDLE_TITLES=0` to turn handle titles off.
+- A running session shows its new title the next time it opens (`sesres` restarts it in place).
+
 ## 3.29.0 — 2026-12-08
 
 - `ses whoami` and `sessions identify` are now the same command and print the same thing wherever they run: handle, title, project, harness, session ID, folder, terminal and state. Inside an agent session the harness's own identity is used; from a plain shell, the session this Windows Terminal tab last ran (`closed`, `detached` or `lost` say how to bring it back). `--short` prints the handle and `--json` every field.
