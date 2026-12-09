@@ -95,3 +95,19 @@ def test_hidden_session_is_still_titled(world):
     state.apply([item, agent])
     assert item.hidden
     assert [entry[0] for entry in handle_titles.sync_titles(state, [item, agent])] == [item]
+
+
+def test_launch_names_session_by_handle_despite_stale_catalog(world):
+    from ai_sessions.app import resume_name_args
+
+    state, item, agent, transcript = world
+    handle = item.handle
+    handle_titles.sync_titles(state, [item, agent])
+    # A cached catalog still carries the harness title from before the rename.
+    stale = replace(item, provider_title="Supervisor: old", title="Supervisor: old")
+    state.apply([stale])
+    assert stale.title == handle
+    assert resume_name_args(stale, "claude") == ["--name", handle]
+    other = replace(item, title="Picked in the harness", named=True, provider_title="")
+    assert resume_name_args(other, "claude") == ["--name", handle]
+    assert resume_name_args(agent, "claude") == ["--name", "Explore files"]

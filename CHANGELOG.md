@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.30.3 — 2026-12-08
+
+- Restarting or resuming a session no longer puts its old title back. A cached catalog kept the harness's title from before the handle was published; it won over the saved handle, and the launch passed it to `--name`, which wrote it back into the transcript. Launches now name every human-facing session by its handle, and a published handle is shown even while the catalog is stale.
+
 ## 3.30.2 — 2026-12-08
 
 - A desk's project conversation now joins the project of the supervisor or project the desk is named after, with a `desk` role (such as `sc2-desk-1`), instead of getting a project of its own from the desk's folder. `ses project move` and `ses handle assign` accept `--role desk` to move existing desk conversations.

@@ -36,6 +36,44 @@ def _is_agent(item) -> bool:
     )
 
 
+def enabled() -> bool:
+    return os.environ.get("AI_SESSIONS_HANDLE_TITLES", "1") != "0"
+
+
+def titled_by_handle(item) -> bool:
+    """Whether ``item`` should carry its handle as its title in its harness."""
+    return bool(
+        enabled()
+        and getattr(item, "handle", "")
+        and not getattr(item, "compressed", False)
+        and not _is_agent(item)
+    )
+
+
+def keep_published(state, items: Iterable) -> None:
+    """Show a published handle even while a cached catalog has the old harness title.
+
+    ``apply_choices`` lets a differing harness title win over a saved name, since
+    that usually means a rename made in the harness. For a handle we published,
+    a stale catalog is the likelier cause, and letting it win would put the old
+    title back on the next launch.
+    """
+    for item in items:
+        handle = getattr(item, "handle", "")
+        if (
+            handle
+            and item.title != handle
+            and state.names.get(state.stable_key(item.key)) == handle
+        ):
+            item.title = handle
+            item.named = item.renamed = True
+
+
+def launch_title(item, title: str) -> str:
+    """The name a launch gives ``item``: its handle when it is titled by handle."""
+    return item.handle if titled_by_handle(item) else title
+
+
 def wants_handle_title(item, state=None) -> bool:
     """Human-facing sessions with a handle whose title is not that handle yet.
 
@@ -60,7 +98,7 @@ def sync_titles(state, items: Iterable, *, dry_run: bool = False) -> list[tuple]
     """
     from .app import rename_session
 
-    if os.environ.get("AI_SESSIONS_HANDLE_TITLES", "1") == "0":
+    if not enabled():
         return []
     changed = []
     for item in list(items):
