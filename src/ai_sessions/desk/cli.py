@@ -8,6 +8,7 @@ import math
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ..harnesses.desk_support import DEFAULT_TOOL, TOOLS
@@ -47,6 +48,119 @@ def resolve_sources(supervisor: str, additional: list[str]) -> tuple[list[dict],
             }
         )
     return rows, cwd
+
+
+QUIET_SECONDS = 6 * 3600
+
+
+def team_references(store, name) -> list[str]:
+    """Workers and managers in the supervisor's project, as native session IDs."""
+    from ..handles import HandleStore
+
+    snapshot = store.get(name)
+    primary = snapshot["sources"][0]
+    handles = HandleStore()
+    labels = handles.display_handles()
+    supervisor = labels.get(f"{primary['tool']}:{primary['session_id']}", "")
+    project = supervisor.rsplit("-", 2)[0] if supervisor.count("-") >= 2 else ""
+    if not project:
+        raise ValueError("the supervisor has no project handle; add team sessions by name")
+    team = sorted(
+        {
+            handle
+            for handle in labels.values()
+            if handle.startswith(project + "-") and handle.split("-")[-2] in ("wrk", "mgr")
+        }
+    )
+    found = []
+    for handle in team:
+        try:
+            key = handles.current_key(handle)
+        except ValueError:
+            key = None
+        if key is not None:
+            found.append(f"{key.tool}:{key.session_id}")
+    return found
+
+
+def edit_sources(store, name, add=(), remove=(), *, team=False) -> dict:
+    snapshot = store.get(name)
+    current = [dict(s) for s in snapshot["sources"][1:]]
+    references = list(add) + (team_references(store, name) if team else [])
+    if references:
+        primary = snapshot["sources"][0]
+        new, _ = resolve_sources(f"{primary['tool']}:{primary['session_id']}", references)
+        for source in new[1:]:
+            if not any(
+                s["tool"] == source["tool"] and s["session_id"] == source["session_id"]
+                for s in current
+            ):
+                current.append(source)
+    for reference in remove:
+        token = reference.split(":", 1)[-1].casefold()
+        matches = [
+            s
+            for s in current
+            if s["session_id"].casefold().startswith(token)
+            or _source_handle(s).casefold() == reference.casefold()
+        ]
+        if not matches:
+            try:
+                from ..app import load_session_catalog
+                from ..references import SlugStore, resolve_session
+
+                item = resolve_session(reference, load_session_catalog(), store=SlugStore())
+                matches = [s for s in current if s["session_id"] == item.session_id]
+            except Exception:
+                matches = []
+        if not matches:
+            raise ValueError(f"{reference} is not a watched team session of {name}")
+        current = [s for s in current if s not in matches]
+    if references or remove:
+        snapshot = store.set_team_sources(name, current)
+    return snapshot
+
+
+def _source_handle(source) -> str:
+    try:
+        from ..handles import HandleStore
+
+        return HandleStore().display_handles().get(f"{source['tool']}:{source['session_id']}") or ""
+    except Exception:
+        return ""
+
+
+def source_rows(snapshot, *, now=None) -> list[dict]:
+    from ..handles import HandleStore
+
+    now = time.time() if now is None else now
+    try:
+        labels = HandleStore().display_handles()
+    except Exception:
+        labels = {}
+    rows = []
+    from .observer import _desk_sources
+
+    try:
+        desk = _desk_sources(snapshot)
+    except Exception:
+        desk = []
+    for source in [*snapshot["sources"], *desk]:
+        try:
+            modified = Path(source["storage"]).stat().st_mtime
+        except (OSError, KeyError):
+            modified = None
+        rows.append(
+            dict(
+                tool=source["tool"],
+                session_id=source["session_id"],
+                handle=labels.get(f"{source['tool']}:{source['session_id']}", ""),
+                role=source.get("role", "team"),
+                modified=modified,
+                quiet=modified is not None and now - modified >= QUIET_SECONDS,
+            )
+        )
+    return rows
 
 
 def positive_seconds(value):
@@ -103,7 +217,22 @@ def watch(store, name: str, interval: float, stop: threading.Event, activity=Non
                         pass
                 finished.wait(max(1, min(interval, 60)))
 
-        for target, worker_name in ((deliver, "desk-outbox"), (check_wake, "desk-wake")):
+        def check_answers():
+            from . import answer_check
+
+            while not stopping.is_set():
+                try:
+                    if answer_check.enabled() and answer_check.due(store, name):
+                        answer_check.check(store, name)
+                except Exception:
+                    pass
+                finished.wait(60)
+
+        for target, worker_name in (
+            (deliver, "desk-outbox"),
+            (check_wake, "desk-wake"),
+            (check_answers, "desk-answers"),
+        ):
             worker = threading.Thread(target=target, name=worker_name, daemon=True)
             workers.append(worker)
             worker.start()
@@ -418,6 +547,7 @@ def main(argv=None) -> int:
         "history",
         "dismiss",
         "reply",
+        "sources",
         "-h",
         "--help",
     }
@@ -451,6 +581,12 @@ def main(argv=None) -> int:
         sub.add_argument("name", help="Session handle, native ID, slug, or saved desk name")
         if action in ("show", "decisions", "history"):
             sub.add_argument("--json", action="store_true")
+        if action == "decisions":
+            sub.add_argument(
+                "--recheck",
+                action="store_true",
+                help="Check now whether your recent messages already answer pending questions",
+            )
         if action == "history":
             sub.add_argument("--limit", type=int, default=50)
             sub.add_argument("--offset", type=int, default=0)
@@ -481,6 +617,18 @@ def main(argv=None) -> int:
         if action == "open":
             sub.add_argument("--tool", choices=TOOLS, default=DEFAULT_TOOL)
             sub.add_argument("--dry-run", action="store_true")
+    sources_parser = commands.add_parser(
+        "sources", help="List the sessions a desk watches, or add and remove team sessions"
+    )
+    sources_parser.add_argument("name", help="Session handle, native ID, slug, or saved desk name")
+    sources_parser.add_argument("--add", action="append", default=[], metavar="SESSION")
+    sources_parser.add_argument("--remove", action="append", default=[], metavar="SESSION")
+    sources_parser.add_argument(
+        "--add-team",
+        action="store_true",
+        help="Add every worker and manager in the supervisor's project",
+    )
+    sources_parser.add_argument("--json", action="store_true")
     listing = commands.add_parser("list", help="List saved desks")
     listing.add_argument("--json", action="store_true")
     check = commands.add_parser("check", help="Check a watched source")
@@ -553,6 +701,31 @@ def main(argv=None) -> int:
                 if args.json
                 else "\n".join(row["name"] for row in rows) or "No project desks yet."
             )
+        elif args.action == "sources":
+            from .time_format import eastern_time
+
+            snapshot = edit_sources(store, args.name, args.add, args.remove, team=args.add_team)
+            if args.add or args.remove or args.add_team:
+                store.export(args.name)
+            rows = source_rows(snapshot)
+            if args.json:
+                print(json.dumps(dict(name=args.name, sources=rows), ensure_ascii=False))
+            else:
+                print(f"{args.name} watches {len(rows)} sessions:")
+                for row in rows:
+                    when = (
+                        eastern_time(datetime.fromtimestamp(row["modified"], timezone.utc))
+                        if row["modified"]
+                        else "unreadable"
+                    )
+                    role = row["role"].replace("_", " ")
+                    name = row["handle"] or f"{row['tool']}:{row['session_id']}"
+                    quiet = " · quiet" if row["quiet"] else ""
+                    print(f"  {name:<16} {role:<18} last written {when}{quiet}")
+                print(
+                    "Add: ses desk sources NAME --add SESSION (or --add-team). "
+                    "Remove: --remove SESSION."
+                )
         elif args.action == "create":
             sources, cwd = resolve_sources(args.supervisor, args.source)
             store.create(args.name, sources, cwd)
@@ -560,11 +733,19 @@ def main(argv=None) -> int:
             print(f"Created {args.name}. Open the conversation: sessions desk open {args.name}")
             print(f"In the adjacent pane: sessions desk view {args.name}")
         elif args.action in ("decisions", "dismiss"):
+            from . import answer_check
             from .backlog import audit
             from .view import sanitize
 
+            if args.action == "decisions" and args.recheck:
+                answer_check.check(store, args.name)
             snapshot = store.get(args.name)
             rows = audit(snapshot)
+            hints = answer_check.load(store, args.name).get("hints", {})
+            for row in rows:
+                if row["key"] in hints:
+                    row["flags"].append(answer_check.flag(hints[row["key"]]))
+                    row["possibly_answered"] = hints[row["key"]]
             if args.action == "dismiss":
                 if args.number < 1 or args.number > len(rows):
                     raise ValueError("request number is unavailable; list decisions again")

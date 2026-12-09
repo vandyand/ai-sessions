@@ -30,6 +30,10 @@ Before answering questions about current work or requested human actions, read:
 - {folder / "explicit-decisions.md"}
 For structured evidence and current revision: sessions desk show {json.dumps(record["name"])} --json
 For live delivery state: ses desk request delivery {json.dumps(record["name"])}
+Watched sessions: ses desk sources {json.dumps(record["name"])} (add the team with --add-team,
+or --add/--remove SESSION). Pending questions your messages may already answer:
+ses desk decisions {json.dumps(record["name"])} --recheck; each match is flagged
+"Possibly answered" for the user to confirm with ses desk dismiss.
 The Markdown projection can lag delivery changes and omits answered requests. A
 submitted response is not proof the coordinator received, read or acted on it.
 Say when coverage is stale, partial or unavailable. Summaries are attributed reports,

@@ -32,7 +32,7 @@ def validate_overview(overview):
         raise ValueError("overview values must be nonempty bounded strings")
 
 
-def _overview_projection(overview):
+def _overview_projection(overview, updated=None):
     """Fixed Markdown headings and inert prose; never mutate the stored model response."""
     if not isinstance(overview, dict) or not overview:
         return ""
@@ -47,7 +47,9 @@ def _overview_projection(overview):
         value = "".join(ch for ch in value if not ord(ch) < 32 or ch in "\n\r\t")
         value = " ".join(value.split())
         value = re.sub(r"([\\`*_\[\]<>#])", r"\\\1", value)
-        sections.append(f"### {field.title()}\n{value}")
+        stamp = (updated or {}).get(field)
+        dated = f"As of {_when(stamp)}.\n" if isinstance(stamp, (int, float)) else ""
+        sections.append(f"### {field.title()}\n{dated}{value}")
     return "\n\n".join(sections)
 
 
@@ -61,6 +63,26 @@ def _when(value):
         if isinstance(value, (int, float))
         else "not observed"
     )
+
+
+def _source_labels(snapshot):
+    """``tool:session_id`` -> its handle (or title) and role, for citation keys."""
+    labels = {}
+    sources = [*snapshot.get("sources", []), *snapshot.get("observation", {}).get("sources", [])]
+    try:
+        from ..handles import HandleStore
+
+        handles = HandleStore().display_handles()
+    except Exception:
+        handles = {}
+    for source in sources:
+        key = f"{source.get('tool')}:{source.get('session_id')}"
+        if key in labels:
+            continue
+        name = handles.get(key) or source.get("title") or key
+        role = str(source.get("role") or "").replace("_", " ")
+        labels[key] = f"{name} ({role})" if role else name
+    return labels
 
 
 def validate_decisions(decisions):
@@ -341,8 +363,8 @@ class Store:
             ),
         )
 
-    def create(self, name, sources, cwd):
-        self._name(name)
+    @staticmethod
+    def _clean_sources(sources):
         if not isinstance(sources, list) or not sources or len(sources) > 32:
             raise ValueError("choose between 1 and 32 explicit native sources")
         chosen = []
@@ -365,6 +387,11 @@ class Store:
                 for item in chosen
             ):
                 chosen.append(ref)
+        return chosen
+
+    def create(self, name, sources, cwd):
+        self._name(name)
+        chosen = self._clean_sources(sources)
         snapshot = dict(
             name=name,
             cwd=str(cwd),
@@ -409,6 +436,20 @@ class Store:
             return [
                 self._get(db, row[0]) for row in db.execute("SELECT name FROM desks ORDER BY name")
             ]
+
+    def set_team_sources(self, name, team):
+        """Replace the watched team sessions; the supervisor (first source) stays."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            snapshot = self._get(db, name)
+            primary = snapshot["sources"][0]
+            chosen = self._clean_sources([primary, *[dict(source, role="team") for source in team]])
+            if chosen[0] != primary:
+                raise ValueError("the supervisor source cannot change here")
+            snapshot["sources"] = chosen
+            snapshot.update(revision=snapshot["revision"] + 1, updated_at=time.time())
+            self._write(db, snapshot)
+        return snapshot
 
     def update_primary_source(self, name, expected_revision, source):
         """Replace the operational target without disturbing dialogue or team sources."""
@@ -563,7 +604,13 @@ class Store:
             record_publication(db, snapshot, decisions, all_keys)
             now = time.time()
             if overview is not None:
+                previous = snapshot.get("overview") or {}
+                stamps = dict(snapshot.get("overview_updated") or {})
+                for field, value in overview.items():
+                    if previous.get(field) != value or field not in stamps:
+                        stamps[field] = now
                 snapshot["overview"] = overview
+                snapshot["overview_updated"] = stamps
             snapshot.update(
                 revision=expected_revision + 1,
                 observation=observation,
@@ -1031,12 +1078,17 @@ class Store:
                         + " --json (decision_discussion).\n"
                     )
             review = snapshot["review"] or "Not observed yet."
-            overview_text = _overview_projection(snapshot.get("overview"))
+            overview_text = _overview_projection(
+                snapshot.get("overview"), snapshot.get("overview_updated")
+            )
             if overview_text:
                 review = overview_text + "\n\n## Review\n" + review
+            from .citations import compact
+
+            labels = _source_labels(snapshot)
             for kind, content in (
-                ("review", review),
-                ("decisions", text),
+                ("review", compact(review, labels)),
+                ("decisions", compact(text, labels)),
             ):
                 fd, temp = tempfile.mkstemp(dir=directory, suffix=".tmp")
                 try:

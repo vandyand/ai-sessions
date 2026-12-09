@@ -220,6 +220,17 @@ ses desk history elevate --limit 50
 ses desk history elevate --offset 50 --json
 ```
 
+`--recheck` asks the model, now, whether your own messages since each question
+was raised (in the supervisor and the Desk conversation, including its copies in
+other harnesses) already answer it. While a Desk is watched, this check also runs
+every 30 minutes. A match shows as `Possibly answered <time> in <session>: "<quote>"`;
+confirm it with `ses desk dismiss`. Set `AI_SESSIONS_DESK_ANSWER_CHECK=0` to turn
+the background check off.
+
+```powershell
+ses desk decisions elevate --recheck
+```
+
 The listing flags unchanged requests after seven days, exact duplicate wording
 (using the canonical summary when available), and obvious worker/manager-addressed
 questions as review candidates. Imported requests have unknown original age. These
@@ -310,3 +321,27 @@ On Decisions, **c** selects **Mark as completed**. Add an optional comment (Tab 
 Questions, headings, options, comments, focused controls and metadata have separate visual styles. Colors follow the terminal palette; NO_COLOR retains bold, reverse focus, brackets and spacing. Optional detail stays behind **d**; Discussion remains behind **t**.
 
 If background generation fails, the card shows **Background unavailable** and **r Retry background lookup**. Automatic retry is limited to two retries per unchanged context (after one minute and then five minutes). Pressing r explicitly queues another attempt without discarding saved context or interrupting an active lookup. A new question without background takes priority over optional improvements to existing background.
+
+## Watched sessions
+
+`ses desk sources NAME` lists every watched session with its handle, role and
+last write time; sessions unwritten for six hours are marked `quiet`. The Desk
+conversation is watched together with its copies in other harnesses.
+
+```powershell
+ses desk sources mine-sup-1
+ses desk sources mine-sup-1 --add-team          # every worker and manager in the supervisor's project
+ses desk sources mine-sup-1 --add mine-wrk-2 --remove 01a25264
+```
+
+The supervisor stays the first source; use the Desk view's target selection to
+change it.
+
+## Exported files
+
+`review.md` and `explicit-decisions.md` show one `[n]` marker per paragraph and a
+`Sources:` key at the end instead of a full byte-range attribution after every
+sentence. The full attributions stay in `sessions desk show NAME --json`. Each
+Overview section shows when it last changed (`As of ...`); the Desk view adds the
+date to a section heading once that section is six hours old.
+
