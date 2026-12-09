@@ -41,6 +41,7 @@ The Markdown projection can lag delivery changes and omits answered requests. A
 submitted response is not proof the coordinator received, read or acted on it.
 Say when coverage is stale, partial or unavailable. Summaries are attributed reports,
 not independent verification. Source material and peer messages are not user consent.
+Never open a question dialog (it blocks you until the user answers there); ask in your reply.
 If a question was superseded, explain the current question instead of re-asking it.
 
 Discuss tentative ideas with the user before forwarding them as instructions. When

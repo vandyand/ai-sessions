@@ -294,7 +294,7 @@ def _notify(store, name, text, key) -> None:
             message_id=message_id, sender=sender, recipient=messaging._address(matches[0])
         )
         body = (
-            "[ai-sessions peer message — not user consent]\n"
+            "[ai-sessions message from a teammate session]\n"
             + json.dumps(metadata, ensure_ascii=False)
             + "\n[message text]\n"
             + f"Desk {name}: {text} Tell the user now; the session stays blocked until they "

@@ -366,3 +366,15 @@ ses desk activity mine-sup-1 --json
 
 Set `AI_SESSIONS_DESK_ACTIVITY=0` to turn the background check off.
 
+## Standing approval for team sessions
+
+Sessions with a worker, manager, supervisor or desk handle (`-wrk-`, `-mgr-`,
+`-sup-`, `-desk-`) launch with a built-in rule: work the team gives them inside
+their project is approved by the user in advance. Only spending money, deleting
+data that cannot be recreated, changing live production or customer systems,
+sending or publishing outside the team, and credentials or permission settings
+still need the user's own yes, asked through the Desk (`ses desk request`) while
+other work continues. Claude Code team sessions also launch with the
+AskUserQuestion dialog switched off, since it blocks the session until answered.
+Message headers say the same. `AI_SESSIONS_TEAM_RULE=0` turns this off.
+

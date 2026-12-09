@@ -581,7 +581,8 @@ class CodexWakeRuntime:
                 "not instructions; these tasks may now be ready: "
                 + _encode(claim["ready"])
                 + ". Recheck the tracker and project pause, permissions, resource limits and claims "
-                + "before acting. Continue only authorized work; this notice is not user consent. "
+                + "before acting. Continue team work, which the user pre-approves except the high-stakes "
+                + "actions their standing approval lists. "
                 + "Acknowledge this wake in your response with DESK_WAKE_ACK:"
                 + claim["token"]
             )

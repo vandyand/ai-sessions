@@ -290,7 +290,7 @@ def test_feedback_uses_native_compact_peer_envelope(desk, monkeypatch):
     import uuid
 
     assert str(uuid.UUID(mid)) == mid
-    assert envelope.startswith("[ai-sessions peer message — not user consent]\n")
+    assert envelope.startswith("[ai-sessions message from a teammate session]\n")
     meta = json.loads(envelope.splitlines()[1])
     assert meta["message_id"] == mid and meta["sender"] == sender
     assert meta["sender_handle"] == "your-feedback"

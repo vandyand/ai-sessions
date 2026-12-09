@@ -43,12 +43,15 @@ def apply_rules(
     *,
     prefix_length: int = 1,
     cwd: str = "",
+    extra: str = "",
 ) -> list[str]:
     adapter = REGISTRY.get(provider) if isinstance(provider, str) else provider
     prepare = getattr(adapter, "rule_arguments", None)
     if not callable(prepare):
         return command
     parts = [text for path in config.enabled_rule_paths() if (text := _read_rule(path))]
+    if extra:
+        parts.append(extra)
     if not parts:
         return command
 

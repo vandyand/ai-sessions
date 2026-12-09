@@ -97,7 +97,7 @@ class ThreadCliTests(unittest.TestCase):
             assert metadata["sender"]["session_id"] == "a"
             assert "sessions thread post" in envelope
             assert "sessions reply" not in envelope
-            assert "not user consent" in envelope
+            assert "pre-approved by the user" in envelope
             assert "$(literal); 中文" in envelope
             assert mid == str(uuid.uuid5(uuid.UUID(post["post_id"]), store.endpoint_id(receiver)))
             assert sender["generation"] == "old"
