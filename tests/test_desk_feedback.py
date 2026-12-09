@@ -33,6 +33,7 @@ def test_exported_review_is_compact_and_sections_are_dated(tmp_path, monkeypatch
     store.create("demo", [SOURCE], "fiction")
     store.publish("demo", 0, {}, f"Review {FULL}", [], overview=overview())
     first = store.get("demo")["overview_updated"]
+    assert set(first) == {"background", "current", "direction", "goal"}
     changed = overview()
     changed["current"] = "Newer current"
     store.publish("demo", 1, {}, f"Review {FULL}", [], overview=changed)
