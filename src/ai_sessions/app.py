@@ -5891,9 +5891,16 @@ def command_for(session: Session, config: LaunchConfig) -> list[str]:
     argv += resume_name_args(session, tool)
     from .messaging.launch import arguments as messaging_arguments
     from .session_rules import apply_rules
+    from .team_policy import team_rule, team_session
 
+    extra = ""
+    if team_session(getattr(session, "session_role", "")):
+        argv += list(REGISTRY.get(tool).no_question_args)
+        extra = team_rule()
     argv = messaging_arguments(argv, tool, prefix_length=provider_prefix_length)
-    return apply_rules(config, tool, argv, prefix_length=provider_prefix_length, cwd=session.cwd)
+    return apply_rules(
+        config, tool, argv, prefix_length=provider_prefix_length, cwd=session.cwd, extra=extra
+    )
 
 
 def resume_name_args(session: Session, tool: str) -> list[str]:

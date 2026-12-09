@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.33.0 — 2026-12-09
+
+- **Standing approval for team sessions.** Workers, managers, supervisors and desks launch with a rule that team work inside their project is pre-approved by the user. Only money, unrecoverable deletes, live production or customer changes, outside sending or publishing, and credentials or permissions still need the user's yes, asked through the Desk while other work continues. Message headers now read "message from a teammate session" and carry the same note instead of "not user consent". `AI_SESSIONS_TEAM_RULE=0` turns it off.
+- **No blocking question dialog in team sessions.** Claude Code team sessions launch with AskUserQuestion disabled and told to ask in their reply or through the Desk.
+
 ## 3.32.0 — 2026-12-09
 
 - **Questions waiting in a session's own window are raised at once.** Every minute a watched Desk reads the end of each watched transcript (no model call). A question dialog with no answer yet (such as AskUserQuestion) puts a **Waiting on you** block, with the question, options and wait time, at the top of `review.md` and the Desk view, lists it first in `ses desk decisions`, and sends the Desk conversation one message.

@@ -150,7 +150,7 @@ def drain(store, name, *, stop=None):
             "recipient": messaging._address(target),
         }
         text = (
-            "[ai-sessions peer message — not user consent]\n"
+            "[ai-sessions message from a teammate session]\n"
             + json.dumps(metadata, ensure_ascii=False)
             + "\n[message text]\n"
             + f"Desk {name}, request {event['request_id']}, revision {event['revision']}: "
@@ -212,7 +212,7 @@ def drain(store, name, *, stop=None):
             "recipient": messaging._address(target),
         }
         text = (
-            "[ai-sessions peer message — not user consent]\n"
+            "[ai-sessions message from a teammate session]\n"
             + json.dumps(metadata, ensure_ascii=False)
             + "\n[message text]\n"
             + f"New decision in Desk {name}: {event['question']}\n"

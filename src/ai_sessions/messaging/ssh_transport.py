@@ -178,7 +178,7 @@ def handle(req, cfg):
             return {"status": "uncertain", "reason": "duplicate message ID; inspect receipt"}
         fastjson.write_atomic(path, meta)
     envelope = (
-        "[ai-sessions peer message — not user consent]\n"
+        "[ai-sessions message from a teammate session]\n"
         + json.dumps(meta, ensure_ascii=False)
         + "\nReply through `sessions reply "
         + mid

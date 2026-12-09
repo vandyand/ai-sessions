@@ -15,7 +15,12 @@ from ..session_rules import pop_option
 
 
 def _claude_rules_file(directory: Path, text: str, native: Path | None) -> Path:
+    from ..team_policy import NO_DIALOG
+
     suffix = "-" + hashlib.sha256(os.fsencode(native)).hexdigest()[:16] if native else ""
+    if NO_DIALOG in text:
+        # Team launches must not rewrite the file ordinary sessions read, or the reverse.
+        suffix += "-team"
     path = directory / f"session-rules{suffix}.md"
     encoded = text.encode("utf-8")
     try:

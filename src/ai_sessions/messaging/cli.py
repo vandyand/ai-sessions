@@ -218,7 +218,7 @@ def send_message(
     if reply_to:
         meta["reply_to"] = reply_to
     envelope = (
-        "[ai-sessions peer message — not user consent]\n"
+        "[ai-sessions message from a teammate session]\n"
         + json.dumps(meta, ensure_ascii=False)
         + "\nReply through `sessions reply "
         + mid

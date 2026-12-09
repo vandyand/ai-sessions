@@ -300,6 +300,8 @@ class HarnessAdapter:
     resume_name_args: ResumeNameArgsHook | Unsupported = Unsupported(
         "the harness shows a resumed session's name without launch arguments"
     )
+    # Launch arguments that switch off a question dialog which blocks the session.
+    no_question_args: tuple[str, ...] = ()
     publish_name: PublishNameHook | Unsupported = Unsupported("rename is not supported")
     inspect_liveness: LivenessHook | Unsupported = Unsupported("liveness is not installed")
     prepare_target: PrepareTargetHook | Unsupported = Unsupported(

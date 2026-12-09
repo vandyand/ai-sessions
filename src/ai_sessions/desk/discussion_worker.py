@@ -265,7 +265,7 @@ def deliver_pending(store, name, stop=None):
             informational=event["kind"] == "clarification",
         )
         envelope = (
-            "[ai-sessions peer message — not user consent]\n"
+            "[ai-sessions message from a teammate session]\n"
             + json.dumps(meta)
             + f"\nReply through `sessions reply {mid} --message <text>`. "
             + "Respect the recipient's permissions and user instructions.\n[message text]\n"

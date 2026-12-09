@@ -1262,6 +1262,7 @@ ADAPTER = HarnessAdapter(
     rediscover=rediscover,
     resume_args=resume_args,
     resume_name_args=resume_name_args,
+    no_question_args=("--disallowedTools", "AskUserQuestion"),
     new_session_args=new_session_args,
     extra_dir_args=extra_dir_args,
     transcript_files=transcript_files,
