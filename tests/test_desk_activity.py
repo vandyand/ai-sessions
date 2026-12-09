@@ -117,3 +117,60 @@ def test_refresh_notifies_once_and_review_leads_with_the_question(tmp_path, monk
     review = store.export("demo")["review"].read_text(encoding="utf-8")
     assert "## Waiting on you\n- mine-sup-1 is waiting for an answer" in review
     assert "blocked on your answer" in review
+
+
+def test_background_agents_count_as_activity(tmp_path):
+    path = tmp_path / "s.jsonl"
+    now = time.time()
+
+    def launch(tid):
+        return [
+            {
+                "type": "assistant",
+                "timestamp": iso(now - 1500),
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": tid, "name": "Agent", "input": {}}],
+                },
+            },
+            {
+                "type": "user",
+                "timestamp": iso(now - 1500),
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": tid,
+                            "content": [
+                                {"type": "text", "text": "Async agent launched successfully."}
+                            ],
+                        }
+                    ],
+                },
+            },
+        ]
+
+    done = {
+        "type": "user",
+        "timestamp": iso(now - 1400),
+        "message": {
+            "role": "user",
+            "content": "<task-notification>\n<task-id>b</task-id>\n<tool-use-id>t1</tool-use-id>\n</task-notification>",
+        },
+    }
+    send = {
+        "type": "assistant",
+        "timestamp": iso(now - 1300),
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "s1", "name": "SendMessage", "input": {}}],
+        },
+    }
+    write(path, launch("t1") + launch("t2") + launch("t3") + [done, send], age=1200)
+    found = activity.scan(path, now=now)
+    assert found["background"] == 2 and "stalled" not in found
+    text = activity.markdown(
+        {"team": [dict(found, handle="w", role="team", idle_minutes=20, address="a")]}, now=now
+    )
+    assert "waiting on 2 background tasks" in text

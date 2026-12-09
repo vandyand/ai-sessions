@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.33.1 — 2026-12-09
+
+- **Team activity counts background work.** A session with background agents or commands still running shows "waiting on N background tasks" instead of looking stalled or idle.
+
 ## 3.33.0 — 2026-12-09
 
 - **Standing approval for team sessions.** Workers, managers, supervisors and desks launch with a rule that team work inside their project is pre-approved by the user. Only money, unrecoverable deletes, live production or customer changes, outside sending or publishing, and credentials or permissions still need the user's yes, asked through the Desk while other work continues. Message headers now read "message from a teammate session" and carry the same note instead of "not user consent". `AI_SESSIONS_TEAM_RULE=0` turns it off.

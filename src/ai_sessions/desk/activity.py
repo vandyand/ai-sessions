@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -24,6 +25,16 @@ STALL_SECONDS = 10 * 60
 REPEAT_SECONDS = 60 * 60
 INTERVAL = 60
 FILE = "activity.json"
+BACKGROUND_MARKERS = ("Async agent launched", "running in background")
+NOTIFIED = re.compile(r"<task-notification>.*?<tool-use-id>([^<]+)</tool-use-id>", re.S)
+
+
+def _text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    return ""
 
 
 def _stamp(value) -> float | None:
@@ -71,6 +82,7 @@ def scan(storage, *, now=None) -> dict:
         return dict(readable=False)
     last_line, last_at = "", None
     calls: dict[str, dict] = {}
+    background: set[str] = set()
     for line in raw.splitlines():
         try:
             row = json.loads(line)
@@ -96,6 +108,12 @@ def scan(storage, *, now=None) -> dict:
                     )
                 elif kind == "tool_result":
                     calls.pop(block.get("tool_use_id"), None)
+                    if any(mark in _text(block.get("content")) for mark in BACKGROUND_MARKERS):
+                        background.add(block.get("tool_use_id"))
+                elif kind == "text":
+                    background.difference_update(NOTIFIED.findall(str(block.get("text") or "")))
+        if message is not None and isinstance(message.get("content"), str):
+            background.difference_update(NOTIFIED.findall(message["content"]))
         elif payload is not None:
             kind = payload.get("type")
             if kind == "message" and payload.get("role") == "assistant":
@@ -112,14 +130,20 @@ def scan(storage, *, now=None) -> dict:
                 )
             elif kind in ("function_call_output", "custom_tool_call_output"):
                 calls.pop(payload.get("call_id"), None)
-    result = dict(readable=True, modified=stat.st_mtime, last_line=last_line[:400], last_at=last_at)
+    result = dict(
+        readable=True,
+        modified=stat.st_mtime,
+        last_line=last_line[:400],
+        last_at=last_at,
+        background=len(background),
+    )
     asking = [(cid, c) for cid, c in calls.items() if c["name"] in ASK_TOOLS]
     if asking:
         call_id, call = asking[-1]
         result["asking"] = dict(
             id=call_id, since=call["at"] or stat.st_mtime, **_question(call["name"], call["args"])
         )
-    elif calls and now - stat.st_mtime >= STALL_SECONDS:
+    elif calls and not background and now - stat.st_mtime >= STALL_SECONDS:
         call_id, call = list(calls.items())[-1]
         result["stalled"] = dict(id=call_id, tool=call["name"], since=call["at"] or stat.st_mtime)
     return result
@@ -228,6 +252,9 @@ def markdown(activity, *, now=None) -> str:
                 f"{int((now - row['stalled']['since']) // 60)} min (a permission prompt in its "
                 "window, a long command, or the session stopped)"
                 if row.get("stalled")
+                else f"waiting on {row['background']} background task"
+                + ("s" if row["background"] != 1 else "")
+                if row.get("background")
                 else ("active" if row["idle_minutes"] < 5 else f"idle {row['idle_minutes']} min")
             )
         )
