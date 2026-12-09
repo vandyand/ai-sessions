@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.31.0 — 2026-12-09
+
+Desk improvements from a long-running Desk's feedback:
+
+- **Answered questions get flagged.** `ses desk decisions NAME --recheck`, and a background check every 30 minutes while a Desk is watched, compare pending questions with the person's own later messages in the supervisor and the Desk conversation. A match is flagged `Possibly answered <time> in <session>: "<quote>"` for confirmation with `ses desk dismiss`. `AI_SESSIONS_DESK_ANSWER_CHECK=0` turns the background check off.
+- **The Desk conversation's copies are watched.** A Desk conversation resumed in another harness shares its handle; that copy is now observed too, so answers given there count.
+- **Editable sources.** `ses desk sources NAME` lists watched sessions with their handles, roles and last write times (`quiet` after six hours). `--add SESSION`, `--remove SESSION` and `--add-team` (every worker and manager in the supervisor's project) change them on an existing Desk.
+- **Dated Overview sections.** Each section records when it last changed. `review.md` shows `As of ...` under each heading, and the Desk view dates a heading once the section is six hours old.
+- **Short citations.** `review.md` and `explicit-decisions.md` replace the full byte-range attribution after every sentence with one `[n]` marker per paragraph and a `Sources:` key. Full attributions remain in `sessions desk show NAME --json`.
+
 ## 3.30.3 — 2026-12-08
 
 - Restarting or resuming a session no longer puts its old title back. A cached catalog kept the harness's title from before the handle was published; it won over the saved handle, and the launch passed it to `--name`, which wrote it back into the transcript. Launches now name every human-facing session by its handle, and a published handle is shown even while the catalog is stale.

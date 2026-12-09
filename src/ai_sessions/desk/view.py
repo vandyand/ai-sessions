@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import curses
 import re
+import time
 import unicodedata
 import uuid
 from copy import deepcopy
@@ -248,6 +249,15 @@ def _human_text(value: object) -> str:
     )
 
 
+def _short_when(stamp: float) -> str:
+    from datetime import datetime, timezone
+
+    from .time_format import EASTERN
+
+    local = datetime.fromtimestamp(stamp, timezone.utc).astimezone(EASTERN)
+    return f"{local:%b} {local.day}, " + local.strftime("%I:%M %p").lstrip("0") + " ET"
+
+
 def _review_text(value: object) -> str:
     text = _human_text(value)
     for _ in range(2):
@@ -351,6 +361,9 @@ def _detail(snapshot: dict | None, state: State, width: int) -> list[str]:
         ):
             if parts:
                 parts.append("")
+            stamp = (snapshot.get("overview_updated") or {}).get(key)
+            if isinstance(stamp, (int, float)) and time.time() - stamp >= 6 * 3600:
+                title += f" (as of {_short_when(stamp)})"
             parts.extend(
                 [
                     title,

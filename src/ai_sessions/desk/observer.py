@@ -525,13 +525,38 @@ def _export_snapshot(store, name, snapshot):
         return failed
 
 
+def _with_copies(agents):
+    """Bound Desk conversations plus their copies in other harnesses.
+
+    A Desk conversation resumed in another harness (a Codex conversation continued
+    in Claude Code, say) shares its handle. Answers given in that copy are just as
+    much the human's, so it is watched too.
+    """
+    pairs = list(agents.items())
+    seen = {(tool, binding.get("session_id")) for tool, binding in pairs}
+    try:
+        from ..handles import HandleStore
+
+        store = HandleStore()
+        labels = store.display_handles()
+        for tool, binding in list(pairs):
+            handle = labels.get(f"{tool}:{binding.get('session_id')}")
+            for key in (store.lookup_members(handle) or ()) if handle else ():
+                if (key.tool, key.session_id) not in seen:
+                    seen.add((key.tool, key.session_id))
+                    pairs.append((key.tool, {"session_id": key.session_id, "home": str(key.home)}))
+    except Exception:
+        pass
+    return pairs[:8]
+
+
 def _desk_sources(snapshot):
     """Resolve only exact bound native sessions in the configured harness home."""
     from ..references import native_key
     from ..registry import REGISTRY
 
     sources = []
-    for tool, binding in snapshot.get("agents", {}).items():
+    for tool, binding in _with_copies(snapshot.get("agents", {})):
         try:
             if native_key(tool, binding["session_id"], binding["home"]) != native_key(
                 tool, binding["session_id"]
