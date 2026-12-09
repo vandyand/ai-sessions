@@ -1042,9 +1042,10 @@ class UserState:
             assign_sessions(items, self.slugs)
         with trace_stage("state.assign_handles"):
             self.handles.ensure(items)
-        from .handle_titles import load_descriptions, sync_quietly
+        from .handle_titles import keep_published, load_descriptions, sync_quietly
 
         with trace_stage("state.handle_titles"):
+            keep_published(self, items)
             load_descriptions(self.handles)
             if self.sync_handle_titles:
                 sync_quietly(self, items)
@@ -5897,8 +5898,12 @@ def command_for(session: Session, config: LaunchConfig) -> list[str]:
 
 def resume_name_args(session: Session, tool: str) -> list[str]:
     """Launch arguments that keep a named session's name visible after it resumes."""
+    from .handle_titles import launch_title, titled_by_handle
+
     title = _clean_title(session.title)
-    if not session.named or not title or session.source == "subagent":
+    if titled_by_handle(session):
+        title = launch_title(session, title)
+    elif not session.named or not title or session.source == "subagent":
         return []
     hook = REGISTRY.get(tool).resume_name_args
     return [] if isinstance(hook, Unsupported) else hook(title)
