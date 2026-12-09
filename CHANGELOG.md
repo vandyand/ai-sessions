@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.31.1 — 2026-12-09
+
+- Overview sections written before 3.31.0 stay undated until they change, instead of all being dated at the first refresh after upgrading.
+
 ## 3.31.0 — 2026-12-09
 
 Desk improvements from a long-running Desk's feedback:

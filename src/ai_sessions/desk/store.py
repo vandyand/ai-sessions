@@ -607,7 +607,9 @@ class Store:
                 previous = snapshot.get("overview") or {}
                 stamps = dict(snapshot.get("overview_updated") or {})
                 for field, value in overview.items():
-                    if previous.get(field) != value or field not in stamps:
+                    # Only a change has a known time; a section carried over from
+                    # before dating began stays undated rather than looking new.
+                    if previous.get(field) != value:
                         stamps[field] = now
                 snapshot["overview"] = overview
                 snapshot["overview_updated"] = stamps
