@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 import threading
 import time
@@ -228,10 +229,22 @@ def watch(store, name: str, interval: float, stop: threading.Event, activity=Non
                     pass
                 finished.wait(60)
 
+        def check_activity():
+            from . import activity
+
+            while not stopping.is_set():
+                try:
+                    if os.environ.get("AI_SESSIONS_DESK_ACTIVITY", "1") != "0":
+                        activity.refresh(store, name)
+                except Exception:
+                    pass
+                finished.wait(activity.INTERVAL)
+
         for target, worker_name in (
             (deliver, "desk-outbox"),
             (check_wake, "desk-wake"),
             (check_answers, "desk-answers"),
+            (check_activity, "desk-activity"),
         ):
             worker = threading.Thread(target=target, name=worker_name, daemon=True)
             workers.append(worker)
@@ -548,6 +561,7 @@ def main(argv=None) -> int:
         "dismiss",
         "reply",
         "sources",
+        "activity",
         "-h",
         "--help",
     }
@@ -617,6 +631,11 @@ def main(argv=None) -> int:
         if action == "open":
             sub.add_argument("--tool", choices=TOOLS, default=DEFAULT_TOOL)
             sub.add_argument("--dry-run", action="store_true")
+    activity_parser = commands.add_parser(
+        "activity", help="What each watched session is doing now, and any question waiting on you"
+    )
+    activity_parser.add_argument("name", help="Session handle, native ID, slug, or saved desk name")
+    activity_parser.add_argument("--json", action="store_true")
     sources_parser = commands.add_parser(
         "sources", help="List the sessions a desk watches, or add and remove team sessions"
     )
@@ -701,6 +720,15 @@ def main(argv=None) -> int:
                 if args.json
                 else "\n".join(row["name"] for row in rows) or "No project desks yet."
             )
+        elif args.action == "activity":
+            from .activity import markdown, team
+
+            snapshot = store.get(args.name)
+            value = dict(checked_at=time.time(), team=team(snapshot))
+            if args.json:
+                print(json.dumps(dict(name=args.name, **value), ensure_ascii=False))
+            else:
+                print(markdown(value) or "No watched team sessions are readable.")
         elif args.action == "sources":
             from .time_format import eastern_time
 
@@ -764,6 +792,11 @@ def main(argv=None) -> int:
                     )
                 )
             else:
+                from .activity import asking_text, team
+
+                for row in team(snapshot):
+                    if row.get("asking"):
+                        print("Waiting now: " + sanitize(asking_text(row)))
                 print(f"{args.name}: {len(rows)} pending requests; revision {snapshot['revision']}")
                 if any(not row["age_known"] for row in rows):
                     print(

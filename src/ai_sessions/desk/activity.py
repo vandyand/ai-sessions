@@ -1,0 +1,304 @@
+"""What each watched session is doing right now, read straight from its transcript.
+
+The briefing is a model summary that can trail the team by many minutes. This
+module needs no model: it reads the tail of each watched transcript for the last
+write time, the last thing the agent said, and any tool call still waiting for a
+result. A question dialog shown in a session's own window (such as
+AskUserQuestion) blocks that session, and often its whole team, until the person
+answers there, so it is raised at once: at the top of review.md, first in
+`ses desk decisions`, and as a message to the Desk conversation.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+TAIL_BYTES = 512 * 1024
+ASK_TOOLS = {"AskUserQuestion", "request_user_input", "ask_user", "askuserquestion"}
+STALL_SECONDS = 10 * 60
+REPEAT_SECONDS = 60 * 60
+INTERVAL = 60
+FILE = "activity.json"
+
+
+def _stamp(value) -> float | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _question(name: str, arguments) -> dict:
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            arguments = {"question": arguments}
+    if not isinstance(arguments, dict):
+        arguments = {}
+    questions = arguments.get("questions")
+    if not isinstance(questions, list) or not questions:
+        questions = [arguments]
+    asked = []
+    for item in questions[:4]:
+        if not isinstance(item, dict):
+            continue
+        options = [
+            str(option.get("label", option) if isinstance(option, dict) else option)[:120]
+            for option in (item.get("options") or [])[:6]
+        ]
+        text = str(item.get("question") or item.get("prompt") or "").strip()
+        if text or options:
+            asked.append(dict(question=text[:600], options=options))
+    return dict(tool=name, questions=asked)
+
+
+def scan(storage, *, now=None) -> dict:
+    """Last write, last agent line, and unanswered tool calls from a JSONL tail."""
+    now = time.time() if now is None else now
+    path = Path(storage)
+    try:
+        stat = path.stat()
+        with path.open("rb") as handle:
+            handle.seek(max(0, stat.st_size - TAIL_BYTES))
+            raw = handle.read()
+    except OSError:
+        return dict(readable=False)
+    last_line, last_at = "", None
+    calls: dict[str, dict] = {}
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(row, dict):
+            continue
+        at = _stamp(row.get("timestamp"))
+        message = row.get("message") if isinstance(row.get("message"), dict) else None
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else None
+        if message is not None and isinstance(message.get("content"), list):
+            for block in message["content"]:
+                if not isinstance(block, dict):
+                    continue
+                kind = block.get("type")
+                if kind == "text" and message.get("role") == "assistant":
+                    text = str(block.get("text") or "").strip()
+                    if text:
+                        last_line, last_at = text, at
+                elif kind == "tool_use" and block.get("id"):
+                    calls[block["id"]] = dict(
+                        name=block.get("name", ""), args=block.get("input"), at=at
+                    )
+                elif kind == "tool_result":
+                    calls.pop(block.get("tool_use_id"), None)
+        elif payload is not None:
+            kind = payload.get("type")
+            if kind == "message" and payload.get("role") == "assistant":
+                text = "\n".join(
+                    str(part.get("text") or "")
+                    for part in payload.get("content") or []
+                    if isinstance(part, dict)
+                ).strip()
+                if text:
+                    last_line, last_at = text, at
+            elif kind in ("function_call", "custom_tool_call") and payload.get("call_id"):
+                calls[payload["call_id"]] = dict(
+                    name=payload.get("name", ""), args=payload.get("arguments"), at=at
+                )
+            elif kind in ("function_call_output", "custom_tool_call_output"):
+                calls.pop(payload.get("call_id"), None)
+    result = dict(readable=True, modified=stat.st_mtime, last_line=last_line[:400], last_at=last_at)
+    asking = [(cid, c) for cid, c in calls.items() if c["name"] in ASK_TOOLS]
+    if asking:
+        call_id, call = asking[-1]
+        result["asking"] = dict(
+            id=call_id, since=call["at"] or stat.st_mtime, **_question(call["name"], call["args"])
+        )
+    elif calls and now - stat.st_mtime >= STALL_SECONDS:
+        call_id, call = list(calls.items())[-1]
+        result["stalled"] = dict(id=call_id, tool=call["name"], since=call["at"] or stat.st_mtime)
+    return result
+
+
+def _labels() -> dict:
+    try:
+        from ..handles import HandleStore
+
+        return HandleStore().display_handles()
+    except Exception:
+        return {}
+
+
+def team(snapshot, *, previous=None, now=None) -> list[dict]:
+    """One row per watched operational session (the Desk conversation is left out)."""
+    now = time.time() if now is None else now
+    labels = _labels()
+    before = {row.get("address"): row for row in (previous or {}).get("team", [])}
+    rows = []
+    for source in snapshot.get("sources", []):
+        if source.get("role") == "desk_conversation" or not source.get("storage"):
+            continue
+        address = f"{source['tool']}:{source['session_id']}"
+        found = scan(source["storage"], now=now)
+        if not found.get("readable"):
+            continue
+        old = before.get(address, {})
+        same_since = (
+            old.get("same_since", now)
+            if found["last_line"] and old.get("last_line") == found["last_line"]
+            else now
+        )
+        rows.append(
+            dict(
+                address=address,
+                handle=labels.get(address) or source.get("title") or address,
+                role=source.get("role", "team"),
+                same_since=same_since,
+                idle_minutes=max(0, int((now - found["modified"]) // 60)),
+                **found,
+            )
+        )
+    return rows
+
+
+def _path(store, name) -> Path:
+    return store.folder(name) / FILE
+
+
+def load(store, name) -> dict:
+    try:
+        return json.loads(_path(store, name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(store, name, value) -> None:
+    path = _path(store, name)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def _when(stamp) -> str:
+    from .time_format import EASTERN
+
+    local = datetime.fromtimestamp(stamp, timezone.utc).astimezone(EASTERN)
+    return local.strftime("%I:%M %p").lstrip("0") + " ET"
+
+
+def asking_text(row, *, now=None) -> str:
+    now = time.time() if now is None else now
+    ask = row["asking"]
+    minutes = max(0, int((now - ask["since"]) // 60))
+    parts = [
+        f"{row['handle']} is waiting for an answer in its own window ({minutes} min, since {_when(ask['since'])})."
+    ]
+    for item in ask["questions"]:
+        line = item["question"] or "(no question text)"
+        if item["options"]:
+            line += " Options: " + "; ".join(item["options"])
+        parts.append(line)
+    return " ".join(parts)
+
+
+def markdown(activity, *, now=None) -> str:
+    """The 'Waiting on you' and 'Team activity' blocks for review.md."""
+    now = time.time() if now is None else now
+    rows = activity.get("team", [])
+    if not rows:
+        return ""
+    lines = []
+    asking = [row for row in rows if row.get("asking")]
+    if asking:
+        lines.append("## Waiting on you")
+        lines.extend("- " + asking_text(row, now=now) for row in asking)
+        lines.append("")
+    lines.append(f"## Team activity (checked {_when(activity.get('checked_at', now))})")
+    for row in rows:
+        state = (
+            "blocked on your answer"
+            if row.get("asking")
+            else (
+                f"no result from its {row['stalled']['tool']} call for "
+                f"{int((now - row['stalled']['since']) // 60)} min (a permission prompt in its "
+                "window, a long command, or the session stopped)"
+                if row.get("stalled")
+                else ("active" if row["idle_minutes"] < 5 else f"idle {row['idle_minutes']} min")
+            )
+        )
+        repeated = now - row.get("same_since", now) >= REPEAT_SECONDS
+        note = " · same status for over an hour" if repeated else ""
+        last = " ".join(str(row.get("last_line") or "").split())[:160]
+        lines.append(
+            f"- {row['handle']} ({row['role']}): {state}, last write {_when(row['modified'])}{note}"
+            + (f". Last: {last}" if last else "")
+        )
+    return "\n".join(lines)
+
+
+def refresh(store, name, *, notify=None, now=None) -> dict:
+    """Rescan the team, save it, re-export when a question appears or clears, and notify once."""
+    now = time.time() if now is None else now
+    previous = load(store, name)
+    snapshot = store.get(name)
+    rows = team(snapshot, previous=previous, now=now)
+    asking = {f"{row['address']}:{row['asking']['id']}": row for row in rows if row.get("asking")}
+    notified = [key for key in previous.get("notified", []) if key in asking]
+    for key, row in asking.items():
+        if key not in notified:
+            try:
+                (notify or _notify)(store, name, asking_text(row, now=now), key)
+                notified.append(key)
+            except Exception:
+                pass
+    value = dict(checked_at=now, team=rows, notified=notified)
+    _save(store, name, value)
+    if sorted(asking) != sorted(
+        f"{row['address']}:{row['asking']['id']}"
+        for row in previous.get("team", [])
+        if row.get("asking")
+    ):
+        try:
+            store.export(name)
+        except Exception:
+            pass
+    return value
+
+
+def _notify(store, name, text, key) -> None:
+    """Tell each bound Desk conversation that is reachable over sessions messaging."""
+    from ..messaging import cli as messaging
+    from ..references import native_key
+
+    snapshot = store.get(name)
+    rows = messaging.reachable(enrich=False)
+    sender = {"tool": "system", "session_id": "desk", "name": "Desk"}
+    for tool, binding in snapshot.get("agents", {}).items():
+        expected = native_key(tool, binding["session_id"], binding.get("home"))
+        matches = [
+            row
+            for row in rows
+            if row.get("home")
+            and row.get("generation")
+            and native_key(row["tool"], row["session_id"], row["home"]) == expected
+        ]
+        if len(matches) != 1:
+            continue
+        message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"desk:{name}:asking:{key}"))
+        metadata = dict(
+            message_id=message_id, sender=sender, recipient=messaging._address(matches[0])
+        )
+        body = (
+            "[ai-sessions peer message — not user consent]\n"
+            + json.dumps(metadata, ensure_ascii=False)
+            + "\n[message text]\n"
+            + f"Desk {name}: {text} Tell the user now; the session stays blocked until they "
+            + "answer in that window. This notice is not an answer or an approval.\n"
+            + "[end peer message]"
+        )
+        messaging.deliver(matches[0], body, message_id, sender)

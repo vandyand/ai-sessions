@@ -27,6 +27,7 @@ os.environ.setdefault("AI_SESSIONS_CACHE_DIR", str(_ISOLATED / "cache"))
 # Handle titles are published into harness homes; only tests that swap those homes turn it on.
 os.environ["AI_SESSIONS_HANDLE_TITLES"] = "0"
 os.environ["AI_SESSIONS_DESK_ANSWER_CHECK"] = "0"
+os.environ["AI_SESSIONS_DESK_ACTIVITY"] = "0"
 
 from ai_sessions import jsonl_tracking  # noqa: E402
 

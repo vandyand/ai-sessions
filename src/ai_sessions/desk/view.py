@@ -371,10 +371,13 @@ def _detail(snapshot: dict | None, state: State, width: int) -> list[str]:
                     or "Not yet described in the watched conversations.",
                 ]
             )
-        return wrap("\n".join(parts) + _decision_teasers(snapshot, state), width)
+        return wrap(
+            _waiting_banner(snapshot) + "\n".join(parts) + _decision_teasers(snapshot, state), width
+        )
     if state.tab == 2:
         return wrap(
-            (_review_text(snapshot.get("review")) or "Preparing the first briefing…")
+            _waiting_banner(snapshot)
+            + (_review_text(snapshot.get("review")) or "Preparing the first briefing…")
             + _decision_teasers(snapshot, state),
             width,
         )
@@ -1242,6 +1245,24 @@ def _source_freshness(snapshot: dict) -> str:
     return "changed" if changed else "current"
 
 
+def _saved_activity(store, name) -> dict:
+    try:
+        from .activity import load
+
+        return load(store, name)
+    except Exception:
+        return {}
+
+
+def _waiting_banner(snapshot: dict) -> str:
+    from .activity import asking_text
+
+    rows = [row for row in (snapshot.get("_activity") or {}).get("team", []) if row.get("asking")]
+    if not rows:
+        return ""
+    return "Waiting on you\n" + "\n".join("- " + asking_text(row) for row in rows) + "\n\n"
+
+
 def read_snapshot(
     store: SnapshotStore, name: str, previous: dict | None
 ) -> tuple[dict | None, str | None]:
@@ -1250,7 +1271,14 @@ def read_snapshot(
         snapshot = store.get(name)
         if not isinstance(snapshot, dict):
             return previous, "Desk unavailable"
-        return dict(snapshot, _freshness=_source_freshness(snapshot)), None
+        return (
+            dict(
+                snapshot,
+                _freshness=_source_freshness(snapshot),
+                _activity=_saved_activity(store, name),
+            ),
+            None,
+        )
     except Exception:
         return previous, "Desk unavailable"
 
