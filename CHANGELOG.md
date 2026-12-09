@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.32.0 — 2026-12-09
+
+- **Questions waiting in a session's own window are raised at once.** Every minute a watched Desk reads the end of each watched transcript (no model call). A question dialog with no answer yet (such as AskUserQuestion) puts a **Waiting on you** block, with the question, options and wait time, at the top of `review.md` and the Desk view, lists it first in `ses desk decisions`, and sends the Desk conversation one message.
+- **Team activity.** `review.md` gains a Team activity block: each watched session's state (active, idle, blocked on your answer, or no result from a tool call for 10+ minutes), last write time and last line, with a mark when the status has not changed for over an hour. `ses desk activity NAME [--json]` shows it on demand. `AI_SESSIONS_DESK_ACTIVITY=0` turns the background check off.
+
 ## 3.31.1 — 2026-12-09
 
 - Overview sections written before 3.31.0 stay undated until they change, instead of all being dated at the first refresh after upgrading.

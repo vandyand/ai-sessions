@@ -345,3 +345,24 @@ sentence. The full attributions stay in `sessions desk show NAME --json`. Each
 Overview section shows when it last changed (`As of ...`); the Desk view adds the
 date to a section heading once that section is six hours old.
 
+## Team activity and questions waiting on you
+
+Every minute, a watched Desk reads the end of each watched transcript, with no
+model call: last write time, the agent's last line, and any tool call still
+without a result. `review.md` then starts with:
+
+- **Waiting on you**, when a session shows a question dialog in its own window
+  (such as AskUserQuestion). It gives the question, its options and how long it
+  has waited. The Desk conversation also gets one message about it, and
+  `ses desk decisions` lists it first.
+- **Team activity**: one line per session (active, idle N min, blocked on your
+  answer, or no result from a tool call for N min) and its last line. A status
+  unchanged for over an hour is marked.
+
+```powershell
+ses desk activity mine-sup-1
+ses desk activity mine-sup-1 --json
+```
+
+Set `AI_SESSIONS_DESK_ACTIVITY=0` to turn the background check off.
+

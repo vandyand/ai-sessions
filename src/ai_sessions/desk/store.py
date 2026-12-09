@@ -1085,6 +1085,15 @@ class Store:
             )
             if overview_text:
                 review = overview_text + "\n\n## Review\n" + review
+            try:
+                from .activity import load as load_activity
+                from .activity import markdown as activity_markdown
+
+                team_text = activity_markdown(load_activity(self, name))
+            except Exception:
+                team_text = ""
+            if team_text:
+                review = team_text + "\n\n" + review
             from .citations import compact
 
             labels = _source_labels(snapshot)
