@@ -294,14 +294,15 @@ def serve(store, name, generation, interval):
         class Stop:
             """Stop when told in-process or when stop.json names this generation.
 
-            The file is re-read only when its timestamp changes, and waits sleep on
-            the in-process event, checking the file about once a second: polling
-            it ten times a second from every thread cost most of a core per desk.
+            The file is re-read when its timestamp changes or a second has passed,
+            and waits sleep on the in-process event: polling it ten times a second
+            from every thread cost most of a core per desk.
             """
 
             def __init__(self):
                 self._lock = threading.Lock()
                 self._seen = None
+                self._read_at = 0.0
                 self._stopped = False
 
             def is_set(self):
@@ -312,9 +313,12 @@ def serve(store, name, generation, interval):
                     stamp = path.stat().st_mtime_ns
                 except OSError:
                     return False
+                now = time.monotonic()
                 with self._lock:
-                    if stamp != self._seen:
-                        self._seen = stamp
+                    # Coarse Windows timestamps can miss a quick rewrite, so the
+                    # file is also re-read once a second regardless.
+                    if stamp != self._seen or now - self._read_at >= 1.0:
+                        self._seen, self._read_at = stamp, now
                         try:
                             self._stopped = json.loads(path.read_text())["generation"] == generation
                         except (OSError, ValueError, KeyError, TypeError):
