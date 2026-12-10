@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.37.0 — 2026-12-10
+
+- **`ses layout add PROJECT`**: run in the spare pane to turn it into that project's column; any extra width stays spare. The spare pane shows the command.
+
 ## 3.36.0 — 2026-12-10
 
 - **`ses layout` opens a window two-thirds of the screen wide and full height**, not maximized, and keeps four equal columns: with fewer than four projects, a spare shell fills the unused width. Worker panes no longer depend on Windows Terminal's pane numbers, which put a second worker in the middle row.

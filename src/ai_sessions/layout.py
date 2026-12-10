@@ -72,6 +72,14 @@ def _pane(label: str, command: str | None, preview: bool) -> list[str]:
     return ["--title", label, shell, "-NoExit", "-Command", command]
 
 
+SPARE_HINT = "Spare space. Add a project column here: ses layout add PROJECT"
+
+
+def _spare_pane() -> list[str]:
+    shell = shutil.which("pwsh") or "powershell"
+    return ["--title", "spare", shell, "-NoExit", "-Command", f"Write-Host '{SPARE_HINT}'"]
+
+
 def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> list[list[str]]:
     """Windows Terminal subcommands; panes are numbered in creation order from 0."""
     teams = [(project, team(project, workers=workers)) for project in projects]
@@ -97,7 +105,7 @@ def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> lis
     weights = [1] * len(teams) + ([spare] if spare else [])
     columns = [desk_pane(p, m) for p, m in teams[1:]]
     if spare:
-        columns.append(["--title", "spare", shutil.which("pwsh") or "powershell", "-NoLogo"])
+        columns.append(_spare_pane())
     for index, args in enumerate(columns, start=1):
         size = sum(weights[index:]) / sum(weights[index - 1 :])
         steps.append(["focus-pane", "--target", str(tops[-1])])
@@ -192,13 +200,122 @@ def command(steps: list[list[str]], *, window: str = "new") -> list[str]:
     return argv
 
 
+def _spare_columns() -> int:
+    """How many layout columns wide this pane is, judged from a four-column window."""
+    size = _window_size()
+    if "--size" not in size:
+        return 1
+    window_cols = int(size[size.index("--size") + 1].split(",")[0])
+    pane_cols = shutil.get_terminal_size((window_cols // FULL_WIDTH_COLUMNS, 40)).columns
+    return max(1, round(pane_cols / (window_cols / FULL_WIDTH_COLUMNS)))
+
+
+def add_steps(project: str, *, workers: int, preview: bool, spare: int) -> tuple[list, list]:
+    """Splits that build one project column inside the current pane.
+
+    Each split focuses the pane it creates, so the steps only move focus by
+    direction. Returns the splits and the command this pane then runs itself.
+    """
+    members = team(project, workers=workers)
+    steps: list[list[str]] = []
+    if spare > 1:
+        steps.append(["split-pane", "-V", "-s", f"{(spare - 1) / spare:.4f}", *_spare_pane()])
+        steps.append(["move-focus", "left"])
+    sup = members["sup"]
+    steps.append(
+        [
+            "split-pane",
+            "-H",
+            "-s",
+            "0.6667",
+            *_pane(sup or f"{project} supervisor", sup and f"ses open {sup}", preview),
+        ]
+    )
+    names = members["wrk"] or [None]
+    steps.append(
+        [
+            "split-pane",
+            "-H",
+            "-s",
+            "0.5",
+            *_pane(names[0] or f"{project} workers", names[0] and f"ses open {names[0]}", preview),
+        ]
+    )
+    for index, handle in enumerate(names[1:], start=1):
+        remaining = len(names) - index
+        steps.append(
+            [
+                "split-pane",
+                "-V",
+                "-s",
+                f"{remaining / (remaining + 1):.4f}",
+                *_pane(handle, f"ses open {handle}", preview),
+            ]
+        )
+    steps.append(["move-focus", "up"])
+    steps.append(
+        [
+            "split-pane",
+            "-V",
+            "-s",
+            "0.5",
+            *_pane(f"{sup or project} desk view", sup and f"ses desk view {sup}", preview),
+        ]
+    )
+    desk = members["desk"]
+    here = ["ses", "open", desk] if desk and not preview else []
+    return steps, here
+
+
+def add_main(argv) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ses layout add",
+        description="Run inside a spare pane: turn it into a project column, keeping any extra width spare.",
+    )
+    parser.add_argument("project", help="project handle, such as mine")
+    parser.add_argument("--workers", type=int, default=3, help="workers (default 3)")
+    parser.add_argument(
+        "--preview", action="store_true", help="label the panes without opening any session"
+    )
+    parser.add_argument(
+        "--columns", type=int, help="how many columns wide this pane is (default: measured)"
+    )
+    args = parser.parse_args(argv)
+    if os.name != "nt" or not os.environ.get("WT_SESSION"):
+        print("ses layout add: run it inside a Windows Terminal pane", file=sys.stderr)
+        return 2
+    try:
+        steps, here = add_steps(
+            args.project,
+            workers=args.workers,
+            preview=args.preview,
+            spare=args.columns or _spare_columns(),
+        )
+    except ValueError as error:
+        print(f"ses layout add: {error}", file=sys.stderr)
+        return 2
+    wt = shutil.which("wt") or "wt"
+    for step in steps:
+        subprocess.run([wt, "-w", "0", *step])
+        time.sleep(0.5)
+    if not here:
+        print(f"{args.project} desk" + ("" if args.preview else " (none in this project)"))
+        return 0
+    executable = shutil.which("ses") or "ses"
+    return subprocess.call([executable, *here[1:]])
+
+
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "add":
+        return add_main(argv[1:])
     parser = argparse.ArgumentParser(
         prog="ses layout",
         description=(
             "Open a Windows Terminal tab with one column per project: the Desk conversation on "
             "top, the supervisor and Desk view in the middle, workers at the bottom."
         ),
+        epilog="Inside the spare pane, ses layout add PROJECT turns it into that project's column.",
     )
     parser.add_argument(
         "projects", nargs="+", help="project handles, left to right, such as mine lego"

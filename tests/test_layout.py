@@ -31,3 +31,17 @@ def test_plan_columns_rows_and_targets(monkeypatch):
 def test_preview_opens_nothing(monkeypatch):
     monkeypatch.setattr(layout, "team", fake_team)
     assert not any("ses open" in " ".join(step) for step in layout.plan(["a"], preview=True))
+
+
+def test_add_builds_column_and_keeps_spare(monkeypatch):
+    monkeypatch.setattr(layout, "team", fake_team)
+    steps, here = layout.add_steps("a", workers=3, preview=False, spare=3)
+    assert steps[0][:4] == ["split-pane", "-V", "-s", "0.6667"] and "spare" in steps[0]
+    assert steps[1] == ["move-focus", "left"]
+    text = [" ".join(step) for step in steps]
+    assert any("ses open a-sup-1" in line for line in text)
+    assert any("ses open a-wrk-2" in line for line in text)
+    assert steps[-2] == ["move-focus", "up"] and "ses desk view a-sup-1" in " ".join(steps[-1])
+    assert here == ["ses", "open", "a-desk-1"]
+    single, _ = layout.add_steps("a", workers=3, preview=False, spare=1)
+    assert single[0][1] == "-H"
