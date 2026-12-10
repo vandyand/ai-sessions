@@ -1,0 +1,174 @@
+# Compute job queue (`cloudwork start --where`)
+
+The job queue runs commands and headless agent tasks on this PC and on SSH
+machines, inside a CPU and memory budget per machine, with priorities and
+backfill. It extends `cloudwork`: `cloudwork start` without `--where` (or with
+`--where cloud`) still starts a Claude or Codex cloud worker exactly as before.
+
+## Machines
+
+Defined in `machines.json` in the cloudwork folder
+(`%APPDATA%\ai-sessions\cloudwork` on Windows; `AI_SESSIONS_CLOUDWORK_DIR`
+overrides it). The file is written with these defaults the first time it is
+needed and is the only source after that: edit it to add, remove or retune a
+machine, no code change needed.
+
+| Name | Reached by | OS | CPUs | RAM | GPU | Budget |
+|---|---|---|---|---|---|---|
+| `local` | this PC | Windows | 32 | 64G | RTX 2080 Ti, 11G | 0.5 |
+| `elite` | `ssh elite` | Ubuntu 24.04 | 6 | 15G | none | 0.75 |
+| `pro` | `ssh pro` | Windows | 6 | 32G | none | 0.75 |
+| `hetzner-2` | `ssh hetzner-2` (root) | Ubuntu 24.04 | 8 | 15G | none | 0.75 |
+| `hetzner-1` | `ssh elite`, then `ssh hetzner-1` (root) | Ubuntu 24.04 | 2 | 3.7G | none | 0.75 |
+
+Fields per entry: `os` (`linux`/`windows`), `cpus`, `mem` and `vram` (SIZE:
+`512M`, `15G`, or a number of MB), `gpus`, `budget` (the share of CPU and RAM
+queue jobs may use together), `hops` (ssh aliases chained in order; `[]` = this
+PC), `ssh` (instead of `hops`, a full command prefix such as
+`["ssh", "-J", "elite", "root@hetzner-1"]`), `python` (interpreter on the
+target, default `python3`; this PC uses the running Python), `base` (job
+folder; default `%LOCALAPPDATA%\ai-sessions-jobs` on Windows,
+`~/.local/share/ai-sessions-jobs` on Linux, and `jobs` in the cloudwork folder
+for this PC) and `note`.
+
+Targets need only SSH and Python 3.11+: the runner (`jobqueue/runner.py`,
+standard library only) is sent over stdin on every call and copied into each
+job folder, so ai-sessions versions on the targets do not matter.
+
+## Submitting
+
+```
+cloudwork start --where WHERE [--name NAME] [--cpu N] [--mem SIZE] [--minutes M]
+                [--gpu 1 --vram SIZE] [--priority 1-10] [--os windows|linux]
+                (--command CMD | --task TEXT | --task-file FILE | TASK)
+                [--cwd DIR] [--remote-cwd PATH] [--clone] [--ref REF]
+                [--owner ADDRESS] [--replace] [--json]
+```
+
+| Flag | Meaning | Default |
+|---|---|---|
+| `--where` | `cloud` = cloud worker (same as leaving it out); `auto` = the machine where the job can start soonest that meets its needs; or a machine name | (cloud) |
+| `--name` | job id: lowercase letters, digits, dashes, max 41 | `j-XXXXXX` |
+| `--cpu` | CPU estimate in cores (fractions allowed); the job is capped at this | 1 |
+| `--mem` | memory estimate, like `512M` or `4G`; the job is stopped above 1.5x this | 512M |
+| `--minutes` | run-time estimate; for reservations and backfill only, never a kill | 10 |
+| `--gpu` | GPUs needed (0 or 1); only `local` has one | 0 |
+| `--vram` | GPU memory needed, like `6G` | 0 |
+| `--priority` | 1-10, 10 highest. Sessions may use 1-7; 8-10 are for the user (no session) and supervisor, manager or desk sessions | 5 |
+| `--os` | only machines with this OS | any |
+| `--command` | shell command (cmd.exe on Windows, `bash -l` on Linux) | |
+| `--task`, `--task-file`, `TASK` | agent task (see below) | |
+| `--cwd` | the repo folder; a `--command` on `local` runs in it; tasks and `--clone` use its GitHub origin | `.` |
+| `--remote-cwd` | folder on the target for a `--command` | job folder |
+| `--clone` | `--command` jobs: run in a fresh clone of the origin | off |
+| `--ref` | branch, tag or commit the clone checks out | origin default |
+| `--owner` | session address to notify | the submitting session |
+| `--replace` | reuse the name of a job that already ended | off |
+| `--json` | print the job record as JSON | off |
+
+The cloud-worker flags (`--harness`, `--session`, `--via`, `--env`,
+`--attempts`) apply only without `--where`. `cloudwork start --help` shows all
+of them with examples.
+
+**Where a `--command` runs:** on `local`, in `--cwd`. Elsewhere, in its job
+folder, in `--remote-cwd`, or with `--clone` in a fresh clone of the repo's
+GitHub origin (push what it needs first).
+
+**Agent tasks (`--task`):** on the target the runner clones the repo's GitHub
+origin into the job folder, creates branch `job/ID` (from `--ref` if given),
+runs `claude -p --dangerously-skip-permissions "<brief + task>"` headless,
+commits any changes (with the submitter's git name and email) and pushes
+`job/ID`. The summary is the tail of Claude's reply. `cloudwork pull ID`
+fetches the branch into `--cwd`. Claude must be signed in and git must be able
+to push on the target (see "Machine readiness").
+
+## Scheduling
+
+Each pass (every ~30 s, or at once after `start`/`cancel`):
+
+1. Waiting jobs are ordered by effective priority (higher first), then by
+   submit time. Effective priority = priority + 1 per 30 minutes waited
+   (`AI_SESSIONS_QUEUE_AGING_MINUTES`), capped at 10.
+2. A job starts now on a machine when it meets `--where`/`--os`/GPU, fits in
+   the machine's free budget (budget minus running queue jobs' estimates),
+   fits in the **measured headroom**, and does not break a reservation.
+   Measured headroom: CPU = cpus x budget - current load; memory = available -
+   total x (1 - budget). Other people's work therefore counts: a busy machine
+   starts nothing until its load drops.
+3. `auto` picks among machines that can start the job now: CPU-only jobs try
+   machines without a GPU first, then the one with the most free budget. GPU
+   jobs only ever run on `local`.
+4. EASY backfill: the first job that cannot start reserves the machine (where
+   it can start soonest) at the earliest time enough budget frees up, from the
+   running jobs' start plus estimated minutes; a machine blocked only by load
+   is reserved "next". Later jobs may start now only if they finish (by
+   estimate) before the reservation, or use only resources the reservation
+   leaves spare. Each machine holds one reservation at a time.
+5. Jobs past their estimate are not stopped. Reservations treat them as ending
+   soon: 25% past the estimate, or a minute from now once that has passed too.
+
+A job that fits no machine at all (too big for every budget, GPU off `local`,
+OS mismatch) stays queued with the reason; cancel it and resubmit.
+
+## Enforcement (what protects the machines)
+
+- **Linux:** each job is a transient systemd unit `aisq-ID` with
+  `CPUQuota=<cpu x 100>%`, `MemoryMax=<1.5 x mem>`, `MemorySwapMax=0`,
+  `OOMPolicy=stop`, `Nice=10`, output appended to `output.log`. A normal user
+  gets a `systemd-run --user` unit, which outlives the SSH login only with user
+  linger on (`loginctl enable-linger $USER`; elite has it on). Root (the Hetzner
+  VPSs) gets a system unit, which needs no linger. Nothing touches other units,
+  containers or processes. A unit stopped for memory has `Result=oom-kill` and
+  is reported `stopped: exceeded memory`.
+- **Windows:** a detached supervisor (`runner.py supervise`, started with
+  `CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB` so it outlives the SSH
+  session) creates a Job Object with a hard CPU rate cap (cpu / cpus of the
+  machine), a job memory limit of 1.5 x mem, below-normal priority,
+  kill-on-close and no crash dialogs, then starts the job suspended inside it
+  with no window. When the job reaches the memory limit the supervisor ends
+  the Job Object and records `stopped: exceeded memory`.
+- Nothing opens a window anywhere: every child process on Windows gets
+  `CREATE_NO_WINDOW`; Linux jobs never touch a desktop session.
+- Every finished job records peak memory, CPU seconds and run time. They are
+  appended to `history.jsonl` in the cloudwork folder with the estimates, for
+  learning better estimates later.
+
+## Watching and controlling
+
+| Command | Does |
+|---|---|
+| `cloudwork queue [--all] [--owner X] [--json]` | id, owner handle, machine, state, priority (aged), run time vs estimate, ETA or result |
+| `cloudwork machines [--no-probe] [--json]` | capacity, budget, what queue jobs hold, measured load and headroom, unreachable machines, linger warnings |
+| `cloudwork status ID [--json]` | refreshes one job: state, time, peak memory, CPU seconds, summary |
+| `cloudwork log ID` | the job's output log (last 200 KB) and its folder |
+| `cloudwork pull ID` | fetches `job/ID` for an agent task |
+| `cloudwork cancel ID` | drops a queued job, or stops a running one with everything it started |
+
+States: `queued`, `starting`, `running`, `done` (exit 0), `failed` (non-zero
+exit or launch error), `stopped` (exceeded memory), `cancelled`, `lost` (the
+machine no longer knows the job, for example after a reboot).
+
+## Dispatcher
+
+A hidden background loop on this PC (`python -m ai_sessions.jobqueue.dispatcher
+--loop`, `CREATE_NO_WINDOW`, single instance by file lock), started by
+`cloudwork start --where` and by `cloudwork queue` when jobs wait. It refreshes
+running jobs over SSH, measures machines, applies the scheduler's plan, and
+messages the owner session (`sessions send`) once when its job ends
+(`AI_SESSIONS_QUEUE_NOTIFY=0` turns that off). It exits after 15 idle minutes
+and restarts itself on a version change. Log: `dispatcher.log`; state:
+`jobs.json` (file-locked) in the cloudwork folder.
+
+The owner is the submitting session's `harness:session-id` address, so the
+Desk's team activity lists queue jobs next to cloud workers, as
+"ID (queue job on MACHINE): state".
+
+## Machine readiness (checked December 10, 2026)
+
+| Machine | Runs jobs | `--task` needs |
+|---|---|---|
+| `local` | yes | ready |
+| `elite` | yes; user linger on | claude signed in (credentials present), git pushes over SSH and `gh` as vandyand: ready |
+| `pro` | yes | claude installed with credentials present; **no git push access** (no `gh`, no credential helper, no GitHub SSH key or `known_hosts` entry, no git `user.name`). The runner passes the submitter's name and email; push access needs Andrew to set up a credential. |
+| `hetzner-2` | yes (system units as root) | claude not installed |
+| `hetzner-1` | yes, but usually too busy: about 1.2 of 2 CPUs in use leaves about 0.3 CPU within budget, so only tiny jobs fit | claude not installed |

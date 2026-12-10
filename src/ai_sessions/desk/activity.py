@@ -247,6 +247,12 @@ def cloud(snapshot, *, previous=None, now=None, refresh_fn=None, notify=None):
                 url=worker.url,
             )
         )
+    try:  # queue jobs: the dispatcher keeps their state current, so no fetch here
+        from ..jobqueue.commands import desk_rows
+
+        rows.extend(desk_rows(owners, now, CLOUD_DAYS))
+    except Exception:
+        pass
     return rows, (now if due else previous.get("cloud_checked", 0))
 
 
@@ -371,7 +377,8 @@ def markdown(activity, *, now=None) -> str:
             state += f" (needs an answer: cloudwork steer {row['name']})"
         summary = f". {row['summary']}" if row.get("summary") else ""
         lines.append(
-            f"- {row['name']} ({row['harness']} cloud worker): {state}, started "
+            f"- {row['name']} ({row.get('label') or row['harness'] + ' cloud worker'}): {state}, "
+            "started "
             f"{_when(row['created'], dated=True)}{summary}"
         )
     return "\n".join(lines)

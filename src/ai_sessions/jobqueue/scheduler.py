@@ -1,0 +1,242 @@
+"""Pure scheduling: which waiting jobs start now, and when the blocked ones expect to start.
+
+Integer priorities 1-10 (10 highest), first come first served among equals,
+with EASY backfill. The first job that cannot start gets a reservation on one
+machine at the earliest time enough budget frees up (from the running jobs'
+start plus estimated minutes). A later job may start now only if it fits in the
+free budget and the machine's measured free CPU and memory, and either finishes
+(by its estimate) before that reservation or leaves the resources the
+reservation needs untouched. Each machine holds at most one reservation.
+
+A job past its estimate is not stopped; it is expected to finish "soon": 25%
+past its estimate, or a minute from now if that has passed too. A waiting job
+gains one priority point for every ``aging_minutes`` it waits, up to 10.
+
+Nothing here does I/O: the dispatcher passes in the machines, the jobs and the
+measured load, and applies the plan.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+MIN_PRIORITY, MAX_PRIORITY, DEFAULT_PRIORITY = 1, 10, 5
+DEFAULT_AGING_MINUTES = 30.0
+OVERDUE_GRACE = 60.0  # seconds
+OVERDUE_STRETCH = 1.25
+
+
+@dataclass(frozen=True)
+class Res:
+    cpu: float = 0.0
+    mem: float = 0.0  # MB
+    gpu: float = 0.0
+    vram: float = 0.0  # MB
+
+    def __add__(self, other: Res) -> Res:
+        return Res(
+            self.cpu + other.cpu, self.mem + other.mem, self.gpu + other.gpu, self.vram + other.vram
+        )
+
+    def __sub__(self, other: Res) -> Res:
+        return Res(
+            self.cpu - other.cpu, self.mem - other.mem, self.gpu - other.gpu, self.vram - other.vram
+        )
+
+    def fits_in(self, room: Res, slack: float = 1e-9) -> bool:
+        return (
+            self.cpu <= room.cpu + slack
+            and self.mem <= room.mem + slack
+            and self.gpu <= room.gpu + slack
+            and self.vram <= room.vram + slack
+        )
+
+
+@dataclass(frozen=True)
+class Machine:
+    name: str
+    os: str  # "windows" or "linux"
+    cpus: float
+    mem: float  # MB
+    gpus: int = 0
+    vram: float = 0.0  # MB
+    budget: float = 1.0
+
+    @property
+    def usable(self) -> Res:
+        # The budget protects CPU and memory; a GPU is either free or not.
+        return Res(self.cpus * self.budget, self.mem * self.budget, self.gpus, self.vram)
+
+
+@dataclass(frozen=True)
+class Job:
+    id: str
+    need: Res
+    minutes: float
+    priority: int = DEFAULT_PRIORITY
+    submitted: float = 0.0
+    where: str = "auto"
+    os: str = ""
+    machine: str = ""  # set for running jobs
+    started: float = 0.0  # set for running jobs
+
+
+@dataclass
+class Plan:
+    starts: list[tuple[str, str]] = field(default_factory=list)  # (job id, machine)
+    reservations: dict[str, tuple[str, float]] = field(default_factory=dict)  # id -> (m, eta)
+    waiting: dict[str, str] = field(default_factory=dict)  # id -> why it did not start
+    priority: dict[str, int] = field(default_factory=dict)  # id -> effective priority
+
+
+def effective_priority(job: Job, now: float, aging_minutes: float) -> int:
+    base = int(job.priority)
+    if aging_minutes and aging_minutes > 0:
+        base += int(max(0.0, now - job.submitted) // (aging_minutes * 60))
+    return max(MIN_PRIORITY, min(base, MAX_PRIORITY))
+
+
+def expected_end(job: Job, now: float) -> float:
+    """When a running job should free its resources; overdue jobs finish "soon"."""
+    end = job.started + job.minutes * 60
+    if end > now:
+        return end
+    return max(job.started + job.minutes * 60 * OVERDUE_STRETCH, now + OVERDUE_GRACE)
+
+
+def eligible(job: Job, machine: Machine) -> str:
+    """Empty when the job may ever run on the machine, else why not."""
+    if job.where not in ("", "auto") and job.where != machine.name:
+        return f"--where {job.where}"
+    if job.os and job.os != machine.os:
+        return f"--os {job.os}"
+    if job.need.gpu and not machine.gpus:
+        return "no GPU"
+    if not job.need.fits_in(machine.usable):
+        return "larger than the machine's budget"
+    return ""
+
+
+def _free_by(releases: list[tuple[float, Res]], start: Res, when: float) -> Res:
+    room = start
+    for end, need in releases:
+        if end <= when:
+            room = room + need
+    return room
+
+
+def _earliest(need: Res, free: Res, releases: list[tuple[float, Res]], now: float) -> float | None:
+    if need.fits_in(free):
+        return now
+    room = free
+    for end, released in sorted(releases, key=lambda item: item[0]):
+        room = room + released
+        if need.fits_in(room):
+            return max(end, now)
+    return None
+
+
+def plan(
+    waiting: list[Job],
+    running: list[Job],
+    machines: list[Machine],
+    measured: dict[str, Res | None],
+    now: float,
+    aging_minutes: float = DEFAULT_AGING_MINUTES,
+) -> Plan:
+    """Decide starts and reservations for one dispatcher pass.
+
+    ``measured`` is each machine's actually free CPU and memory right now (None
+    when it could not be read); a machine starts nothing it cannot measure.
+    """
+    result = Plan()
+    by_name = {m.name: m for m in machines}
+    free = {m.name: m.usable for m in machines}
+    releases: dict[str, list[tuple[float, Res]]] = {m.name: [] for m in machines}
+    for job in running:
+        if job.machine in free:
+            free[job.machine] = free[job.machine] - job.need
+            releases[job.machine].append((expected_end(job, now), job.need))
+    actual = {name: measured.get(name) for name in free}
+    reserved: dict[str, tuple[float, Res]] = {}  # machine -> (time, resources left at that time)
+
+    def startable(job: Job, machine: Machine) -> str:
+        if not job.need.fits_in(free[machine.name]):
+            return "budget"
+        real = actual.get(machine.name)
+        if real is None:
+            return "unreachable"
+        if job.need.cpu > real.cpu + 1e-9 or job.need.mem > real.mem + 1e-9:
+            return "load"
+        if machine.name in reserved:
+            at, spare = reserved[machine.name]
+            if now + job.minutes * 60 > at and not job.need.fits_in(spare):
+                return "reservation"
+        return ""
+
+    def preference(job: Job, machine: Machine) -> tuple:
+        room = free[machine.name] - job.need
+        usable = machine.usable
+        headroom = min(
+            room.cpu / usable.cpu if usable.cpu else 0.0,
+            room.mem / usable.mem if usable.mem else 0.0,
+        )
+        # CPU-only work goes to machines without a GPU first, then to the most headroom.
+        return (bool(machine.gpus) and not job.need.gpu, -headroom, machine.name)
+
+    order = sorted(
+        waiting,
+        key=lambda job: (-effective_priority(job, now, aging_minutes), job.submitted, job.id),
+    )
+    for job in order:
+        result.priority[job.id] = effective_priority(job, now, aging_minutes)
+        reasons = {m.name: eligible(job, m) for m in machines}
+        candidates = [by_name[name] for name, why in reasons.items() if not why]
+        if not candidates:
+            detail = "; ".join(f"{name}: {why}" for name, why in reasons.items())
+            result.waiting[job.id] = f"fits no machine ({detail})" if detail else "no machines"
+            continue
+        blocks = {m.name: startable(job, m) for m in candidates}
+        ready = [m for m in candidates if not blocks[m.name]]
+        if ready:
+            machine = min(ready, key=lambda m: preference(job, m))
+            name = machine.name
+            free[name] = free[name] - job.need
+            real = actual[name]
+            actual[name] = Res(
+                real.cpu - job.need.cpu, real.mem - job.need.mem, real.gpu, real.vram
+            )
+            end = now + job.minutes * 60
+            releases[name].append((end, job.need))
+            if name in reserved and end > reserved[name][0]:
+                at, spare = reserved[name]
+                reserved[name] = (at, spare - job.need)
+            result.starts.append((job.id, name))
+            continue
+        options = []
+        for machine in candidates:
+            if machine.name in reserved or blocks[machine.name] == "unreachable":
+                continue
+            at = _earliest(job.need, free[machine.name], releases[machine.name], now)
+            if at is not None:
+                options.append((at, preference(job, machine), machine))
+        if not options:
+            kinds = set(blocks.values())
+            result.waiting[job.id] = (
+                "machines unreachable"
+                if kinds == {"unreachable"}
+                else "waiting behind another job's reservation"
+            )
+            continue
+        at, _, machine = min(options, key=lambda item: (item[0], item[1]))
+        name = machine.name
+        spare = _free_by(releases[name], free[name], at) - job.need
+        reserved[name] = (at, spare)
+        result.reservations[job.id] = (name, at)
+        why = blocks[name]
+        result.waiting[job.id] = {
+            "budget": "waiting for budget to free up",
+            "load": "machine busy (measured load)",
+            "reservation": "waiting behind another job's reservation",
+        }.get(why, "waiting")
+    return result

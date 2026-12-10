@@ -1,0 +1,379 @@
+import argparse
+import io
+import json
+import os
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+
+from ai_sessions.cloudwork import cli
+from ai_sessions.jobqueue import commands, dispatcher, identity, machines, store
+from ai_sessions.jobqueue.scheduler import Machine
+
+
+class FakeMachines:
+    """Answers runner calls the way real machines would, without SSH."""
+
+    def __init__(self, probes=None):
+        self.calls = []
+        self.probes = probes or {}
+        self.status = {}
+
+    def __call__(self, host, op, payload, timeout=120):
+        self.calls.append((host.name, op, payload))
+        if op == "probe":
+            probe = self.probes.get(host.name)
+            if probe is None:
+                raise RuntimeError("unreachable")
+            return probe
+        if op == "launch":
+            return {"id": payload["id"], "state": "running", "folder": f"/jobs/{payload['id']}"}
+        if op == "status":
+            return {i: self.status.get(i, {"id": i, "state": "running"}) for i in payload["ids"]}
+        if op == "cancel":
+            return {"id": payload["id"], "state": "cancelled", "reason": "cancelled"}
+        if op == "log":
+            return {"id": payload["id"], "log": "hello\n", "folder": "/jobs/x"}
+        raise AssertionError(op)
+
+
+def hosts():
+    return {
+        "local": machines.Host(Machine("local", "windows", 32, 65536, 1, 11264, 0.5)),
+        "elite": machines.Host(Machine("elite", "linux", 6, 15360, 0, 0, 0.75), hops=["elite"]),
+        "pro": machines.Host(Machine("pro", "windows", 6, 32768, 0, 0, 0.75), hops=["pro"]),
+    }
+
+
+IDLE = {
+    "local": {"cpus": 32, "cpu_free": 30, "mem_total_mb": 65536, "mem_free_mb": 50000},
+    "elite": {"cpus": 6, "cpu_free": 5, "mem_total_mb": 15360, "mem_free_mb": 12000},
+    "pro": {"cpus": 6, "cpu_free": 5.5, "mem_total_mb": 32768, "mem_free_mb": 30000},
+}
+
+
+class QueueTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = patch.dict(
+            os.environ,
+            {
+                "AI_SESSIONS_CLOUDWORK_DIR": self.tmp.name,
+                "AI_SESSIONS_QUEUE_NO_DISPATCHER": "1",
+                "AI_SESSIONS_QUEUE_NOTIFY": "0",
+            },
+        )
+        self.env.start()
+        self.session = patch.object(identity, "in_session", lambda: False)
+        self.session.start()
+        self.hosts = patch.object(machines, "load", hosts)
+        self.hosts.start()
+
+    def tearDown(self):
+        self.hosts.stop()
+        self.session.stop()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                code = cli.main(list(argv))
+            except SystemExit as exc:
+                code = exc.code
+        message = code if isinstance(code, str) else ""
+        return code, out.getvalue() + err.getvalue() + message
+
+    def submit(self, *extra):
+        return self.run_cli(
+            "start", "--where", "auto", "--cpu", "1", "--mem", "256M", "--minutes", "1", *extra
+        )
+
+
+class SubmitTests(QueueTestCase):
+    def test_command_job_is_queued_with_its_estimate(self):
+        code, out = self.submit("--name", "tiny", "--command", 'python -c "print(1)"')
+        self.assertEqual(code, 0, out)
+        job = store.load()["tiny"]
+        self.assertEqual((job.kind, job.cpu, job.mem_mb, job.minutes), ("command", 1.0, 256.0, 1.0))
+        self.assertEqual((job.state, job.priority, job.where), ("queued", 5, "auto"))
+
+    def test_generated_id_and_size_parsing(self):
+        code, out = self.run_cli(
+            "start", "--where", "elite", "--mem", "1.5G", "--command", "true", "--json"
+        )
+        self.assertEqual(code, 0, out)
+        record = json.loads(out)
+        self.assertRegex(record["id"], r"^j-[0-9a-f]{6}$")
+        self.assertEqual(record["mem_mb"], 1536.0)
+
+    def test_unknown_machine_and_missing_work_are_errors(self):
+        code, out = self.run_cli("start", "--where", "mars", "--command", "true")
+        self.assertIn("unknown machine 'mars'", out)
+        code, out = self.submit()
+        self.assertIn("exactly one of --command", out)
+
+    def test_gpu_jobs_only_local(self):
+        code, out = self.run_cli("start", "--where", "elite", "--gpu", "1", "--command", "x")
+        self.assertIn("GPU jobs run only on local", out)
+
+    def test_cloud_flow_still_needs_harness(self):
+        code, out = self.run_cli("start", "--name", "w1", "do it")
+        self.assertIn("--harness", out)
+        code, out = self.run_cli("start", "--harness", "claude", "--name", "w1", "--command", "x")
+        self.assertIn("--command runs only in the job queue", out)
+
+    def test_task_needs_a_github_origin(self):
+        with patch.object(cli, "github_remote", lambda cwd: ""):
+            code, out = self.submit("--task", "fix it")
+        self.assertIn("GitHub origin", out)
+        with patch.object(cli, "github_remote", lambda cwd: "https://github.com/a/b.git"):
+            code, out = self.submit("--name", "t1", "--task", "fix it")
+        self.assertEqual(code, 0, out)
+        job = store.load()["t1"]
+        self.assertEqual(
+            (job.kind, job.repo, job.task), ("task", "https://github.com/a/b.git", "fix it")
+        )
+
+    def test_duplicate_names_refused(self):
+        self.submit("--name", "dup", "--command", "x")
+        code, out = self.submit("--name", "dup", "--command", "x")
+        self.assertIn("already exists", out)
+
+
+class PriorityGateTests(QueueTestCase):
+    def gate(self, session, role, priority):
+        with (
+            patch.object(identity, "in_session", lambda: session),
+            patch.object(identity, "current_address", lambda: "claude:abc" if session else ""),
+            patch.object(
+                identity, "handle_and_role", lambda a: ("proj-x-1", role) if a else ("", "")
+            ),
+        ):
+            return self.submit("--priority", str(priority), "--command", "x")
+
+    def test_user_may_use_ten(self):
+        self.assertEqual(self.gate(False, "", 10)[0], 0)
+
+    def test_supervisor_manager_desk_may_use_ten(self):
+        for role in ("sup", "mgr", "desk"):
+            self.assertEqual(self.gate(True, role, 10)[0], 0, role)
+
+    def test_other_sessions_capped_at_seven_with_clear_message(self):
+        code, out = self.gate(True, "wrk", 8)
+        self.assertNotEqual(code, 0)
+        self.assertIn("at most 7", out)
+        self.assertEqual(self.gate(True, "wrk", 7)[0], 0)
+        code, out = self.gate(True, "", 9)  # unknown session role
+        self.assertIn("at most 7", out)
+
+    def test_out_of_range(self):
+        self.assertIn("1-10", self.gate(False, "", 11)[1])
+        self.assertIn("1-10", self.gate(False, "", 0)[1])
+
+    def test_owner_and_handle_recorded(self):
+        self.gate(True, "sup", 9)
+        job = next(iter(store.load().values()))
+        self.assertEqual((job.owner, job.owner_handle), ("claude:abc", "proj-x-1"))
+
+    def test_max_priority_rule(self):
+        self.assertEqual(identity.max_priority(False, ""), 10)
+        self.assertEqual(identity.max_priority(True, "mgr"), 10)
+        self.assertEqual(identity.max_priority(True, "wrk"), 7)
+
+
+class DispatcherTests(QueueTestCase):
+    def test_tick_starts_jobs_and_records_finish(self):
+        fake = FakeMachines(IDLE)
+        self.submit("--name", "a", "--where", "elite", "--command", "x")
+        result = dispatcher.tick(call=fake, hosts=hosts(), log=lambda m: None)
+        self.assertEqual(result["started"], [("a", "elite", "running")])
+        launch = [c for c in fake.calls if c[1] == "launch"][0]
+        self.assertEqual(launch[2]["cpu"], 1.0)
+        self.assertEqual(store.load()["a"].state, "running")
+        fake.status["a"] = {
+            "id": "a",
+            "state": "done",
+            "exit_code": 0,
+            "peak_mem_mb": 20.5,
+            "cpu_seconds": 0.1,
+            "elapsed": 3.0,
+        }
+        told = []
+        dispatcher.tick(call=fake, hosts=hosts(), notify=told.append, log=lambda m: None)
+        job = store.load()["a"]
+        self.assertEqual((job.state, job.peak_mem_mb, job.notified_state), ("done", 20.5, "done"))
+        self.assertEqual([j.id for j in told], ["a"])
+        history = (
+            open(os.path.join(self.tmp.name, "history.jsonl"), encoding="utf-8").read().splitlines()
+        )
+        self.assertEqual(json.loads(history[0])["peak_mem_mb"], 20.5)
+
+    def test_waiting_job_gets_reason_and_eta(self):
+        fake = FakeMachines({**IDLE, "elite": {**IDLE["elite"], "cpu_free": 0.5}})
+        self.submit("--name", "busy", "--where", "elite", "--cpu", "2", "--command", "x")
+        dispatcher.tick(call=fake, hosts=hosts(), log=lambda m: None)
+        job = store.load()["busy"]
+        self.assertEqual(job.state, "queued")
+        self.assertEqual(job.eta_machine, "elite")
+        self.assertIn("measured load", job.waiting)
+
+    def test_local_command_runs_in_cwd_remote_in_job_folder(self):
+        fake = FakeMachines(IDLE)
+        self.submit("--name", "l", "--where", "local", "--cwd", self.tmp.name, "--command", "x")
+        self.submit("--name", "r", "--where", "pro", "--cwd", self.tmp.name, "--command", "x")
+        dispatcher.tick(call=fake, hosts=hosts(), log=lambda m: None)
+        launches = {c[2]["id"]: c[2] for c in fake.calls if c[1] == "launch"}
+        self.assertEqual(launches["l"]["cwd"], os.path.abspath(self.tmp.name))
+        self.assertEqual(launches["r"]["cwd"], "")
+
+    def test_headroom_is_budget_share_minus_actual_use(self):
+        spec = Machine("h1", "linux", 2, 3814, budget=0.75)
+        probe = {"cpus": 2, "cpu_free": 0.7, "mem_total_mb": 3814, "mem_free_mb": 1975}
+        room = dispatcher.headroom(spec, probe)
+        self.assertAlmostEqual(room.cpu, 0.2)
+        self.assertAlmostEqual(room.mem, 1975 - 3814 * 0.25, places=0)
+        self.assertIn("actual load 1.3/2 CPUs leaves 0.2 CPU", dispatcher.busy_text(spec, probe))
+
+
+class CommandTests(QueueTestCase):
+    def test_queue_table_and_json(self):
+        self.submit("--name", "q1", "--command", "x")
+        code, out = self.run_cli("queue")
+        self.assertEqual(code, 0)
+        self.assertIn("q1", out)
+        self.assertIn("queued", out)
+        code, out = self.run_cli("queue", "--json")
+        self.assertEqual(json.loads(out)[0]["id"], "q1")
+
+    def test_cancel_queued_and_running(self):
+        self.submit("--name", "c1", "--command", "x")
+        self.run_cli("cancel", "c1")
+        self.assertEqual(store.load()["c1"].state, "cancelled")
+        self.submit("--name", "c2", "--command", "x")
+        store.update("c2", state="running", machine="elite", started=time.time())
+        fake = FakeMachines(IDLE)
+        args = argparse.Namespace(id="c2")
+        with redirect_stdout(io.StringIO()):
+            commands.cmd_cancel(args, call=fake)
+        self.assertEqual(store.load()["c2"].state, "cancelled")
+        self.assertEqual(fake.calls[-1][1], "cancel")
+
+    def test_machines_reports_busy_and_unreachable(self):
+        fake = FakeMachines({"local": IDLE["local"], "elite": IDLE["elite"]})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            commands.cmd_machines(argparse.Namespace(no_probe=False, json=False), call=fake)
+        text = out.getvalue()
+        self.assertIn("local (windows, via this PC)", text)
+        self.assertIn("actual load", text)
+        self.assertIn("unreachable", text)
+
+    def test_status_log_pull_route_to_queue_jobs(self):
+        self.submit("--name", "s1", "--command", "x")
+        code, out = self.run_cli("status", "s1")
+        self.assertEqual(code, 0)
+        self.assertIn("s1", out)
+        code, out = self.run_cli("log", "s1")
+        self.assertIn("has not started", out)
+        code, out = self.run_cli("pull", "s1")
+        self.assertIn("no branch", out)
+
+    def test_desk_rows_show_owned_jobs(self):
+        self.submit("--name", "d1", "--owner", "claude:abc", "--command", "x")
+        rows = commands.desk_rows({"claude:abc"}, time.time(), 3)
+        self.assertEqual(rows[0]["name"], "d1")
+        self.assertIn("queue job on auto", rows[0]["label"])
+        self.assertEqual(commands.desk_rows({"claude:other"}, time.time(), 3), [])
+
+    def test_desk_activity_lists_queue_jobs(self):
+        from ai_sessions.desk import activity
+
+        self.submit("--name", "d2", "--owner", "claude:abc", "--command", "x")
+        snapshot = {"sources": [{"tool": "claude", "session_id": "abc"}]}
+        rows, _ = activity.cloud(snapshot, now=time.time())
+        self.assertEqual([r["name"] for r in rows], ["d2"])
+        text = activity.markdown({"cloud": rows, "team": []})
+        self.assertIn("d2 (queue job on auto): queued", text)
+
+
+class MachinesFileTests(unittest.TestCase):
+    def test_defaults_written_once_then_file_is_the_source(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"AI_SESSIONS_CLOUDWORK_DIR": tmp}),
+        ):
+            loaded = machines.load()
+            self.assertEqual(set(loaded), {"local", "elite", "pro", "hetzner-1", "hetzner-2"})
+            self.assertEqual(loaded["hetzner-1"].hops, ["elite", "hetzner-1"])
+            self.assertEqual(loaded["local"].spec.budget, 0.5)
+            self.assertEqual(loaded["local"].spec.vram, 11 * 1024)
+            path = machines.path()
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["new"] = {"os": "linux", "cpus": 4, "mem": "8G", "hops": ["new"]}
+            del data["pro"]
+            path.write_text(json.dumps(data), encoding="utf-8")
+            loaded = machines.load()
+            self.assertIn("new", loaded)
+            self.assertNotIn("pro", loaded)
+            self.assertEqual(loaded["new"].spec.mem, 8192)
+
+    def test_sizes(self):
+        self.assertEqual(machines.parse_size("512M"), 512)
+        self.assertEqual(machines.parse_size("4G"), 4096)
+        self.assertEqual(machines.parse_size("1.5GB"), 1536)
+        self.assertEqual(machines.parse_size(300), 300)
+        with self.assertRaises(ValueError):
+            machines.parse_size("lots")
+
+    def test_remote_argv_chains_hops(self):
+        from ai_sessions.jobqueue import remote
+
+        host = machines.build("h1", {"hops": ["elite", "hetzner-1"], "python": "python3"})
+        argv = remote.argv_for(host)
+        self.assertEqual(argv[0], os.environ.get("AI_SESSIONS_SSH_EXECUTABLE", "ssh"))
+        self.assertEqual([a for a in argv if a in ("elite", "hetzner-1")], ["elite", "hetzner-1"])
+        self.assertEqual(argv[-2:], ["python3", "-"])
+        self.assertIn("BatchMode=yes", argv)
+
+
+class HelpTests(unittest.TestCase):
+    """Every command explains itself: description, examples, and help on every argument."""
+
+    def test_every_command_and_argument_has_help(self):
+        parser = cli.build_parser()
+        subparsers = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+        self.assertTrue(parser.description and "Examples:" in parser.epilog)
+        help_by_name = {a.dest: a.help for a in subparsers._choices_actions}
+        for name, sub in subparsers.choices.items():
+            with self.subTest(command=name):
+                self.assertTrue(help_by_name.get(name), f"{name} has no summary")
+                self.assertTrue(sub.description and len(sub.description) > 60, name)
+                self.assertIn("Examples:", sub.epilog or "", name)
+                examples = [
+                    line
+                    for line in sub.epilog.splitlines()
+                    if line.strip().startswith("cloudwork ")
+                ]
+                self.assertGreaterEqual(len(examples), 1 if name == "envs" else 2, name)
+                for action in sub._actions:
+                    if isinstance(action, argparse._HelpAction):
+                        continue
+                    self.assertTrue(
+                        action.help and len(action.help) > 10, f"{name} {action.dest} has no help"
+                    )
+
+    def test_help_renders(self):
+        parser = cli.build_parser()
+        for name in ("start", "queue", "cancel", "machines", "status", "log", "pull"):
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertRaises(SystemExit):
+                parser.parse_args([name, "--help"])
+            self.assertIn("Examples:", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

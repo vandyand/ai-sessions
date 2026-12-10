@@ -1,0 +1,160 @@
+"""The job queue's records: jobs.json under the cloudwork folder, changed only under a file lock.
+
+history.jsonl gets one line per finished job (estimate against actual peak
+memory, CPU seconds and run time), kept for learning better estimates later.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+from ..cloudwork import store as cloud_store
+
+ACTIVE = frozenset({"queued", "starting", "running"})
+FINAL = frozenset({"done", "failed", "stopped", "cancelled", "lost"})
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str  # "command" or "task"
+    created: float
+    command: str = ""
+    task: str = ""
+    cwd: str = ""  # where it was submitted (pull and local jobs use it)
+    remote_cwd: str = ""  # folder on the target; "" = the job folder or its clone
+    repo: str = ""  # clone this first (always for tasks)
+    ref: str = ""
+    cpu: float = 1.0
+    mem_mb: float = 512.0
+    minutes: float = 10.0
+    gpu: int = 0
+    vram_mb: float = 0.0
+    priority: int = 5
+    where: str = "auto"
+    os: str = ""
+    owner: str | None = None
+    owner_handle: str = ""
+    author_name: str = ""
+    author_email: str = ""
+    state: str = "queued"
+    machine: str = ""
+    started: float = 0.0
+    ended: float = 0.0
+    eta: float = 0.0
+    eta_machine: str = ""
+    effective_priority: int = 0
+    waiting: str = ""  # why a queued job has not started
+    reason: str = ""  # why it ended the way it did
+    exit_code: int | None = None
+    summary: str = ""
+    branch: str = ""
+    pushed: bool = False
+    peak_mem_mb: float | None = None
+    cpu_seconds: float | None = None
+    elapsed: float | None = None
+    folder: str = ""
+    cancel_requested: bool = False
+    notified_state: str = ""
+
+
+def _dir() -> Path:
+    return cloud_store.store_dir()
+
+
+def _file() -> Path:
+    return _dir() / "jobs.json"
+
+
+@contextmanager
+def _locked():
+    from ..desk.runtime import claim
+
+    lock = _dir() / "jobs.lock"
+    deadline = time.monotonic() + 30
+    while True:
+        with claim(lock) as acquired:
+            if acquired:
+                yield
+                return
+        if time.monotonic() >= deadline:
+            raise RuntimeError("the job queue is busy; retry shortly")
+        time.sleep(0.05)
+
+
+def _read() -> dict[str, Job]:
+    path = _file()
+    if not path.exists():
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8") or "{}")
+    known = {f.name for f in fields(Job)}
+    return {key: Job(**{k: v for k, v in rec.items() if k in known}) for key, rec in raw.items()}
+
+
+def _write(jobs: dict[str, Job]) -> None:
+    path = _file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps({key: asdict(job) for key, job in jobs.items()}, indent=2)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".jobs-", suffix=".json")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(data)
+    os.replace(tmp, path)
+
+
+def load() -> dict[str, Job]:
+    with _locked():
+        return _read()
+
+
+@contextmanager
+def transaction():
+    """Read, change and write the jobs under one lock."""
+    _dir().mkdir(parents=True, exist_ok=True)
+    with _locked():
+        jobs = _read()
+        yield jobs
+        _write(jobs)
+
+
+def add(job: Job) -> Job:
+    with transaction() as jobs:
+        if job.id in jobs:
+            raise ValueError(f"job {job.id!r} already exists")
+        jobs[job.id] = job
+    return job
+
+
+def update(job_id: str, **changes) -> Job:
+    with transaction() as jobs:
+        job = jobs[job_id]
+        for key, value in changes.items():
+            setattr(job, key, value)
+    return job
+
+
+def record_history(job: Job) -> None:
+    line = dict(
+        id=job.id,
+        kind=job.kind,
+        what=(job.command or job.task).strip().splitlines()[0][:200]
+        if (job.command or job.task)
+        else "",
+        machine=job.machine,
+        state=job.state,
+        reason=job.reason,
+        est_cpu=job.cpu,
+        est_mem_mb=job.mem_mb,
+        est_minutes=job.minutes,
+        peak_mem_mb=job.peak_mem_mb,
+        cpu_seconds=job.cpu_seconds,
+        elapsed=job.elapsed,
+        at=time.time(),
+    )
+    with open(_dir() / "history.jsonl", "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(line) + "\n")
