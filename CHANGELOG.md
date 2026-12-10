@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.45.1 — 2026-12-10
+## 3.44.1 — 2026-12-10
 
 - **`ses new --project` sessions open with their handle as the tab title.** The handle was filed only after the harness had started, and each harness reads its conversation's name once, when it opens it. Codex: the empty thread `ses new` pre-creates was renamed through `thread/name/set` about two seconds after `codex resume` had loaded it, so the thread got its name but the running tab never did. It is now renamed before Codex starts. Claude: the rename was appended to a transcript that does not exist before the first message, so it was dropped ("transcript missing; name kept local only"). Claude now starts with `--session-id ID --name HANDLE`, unless the native arguments already choose a conversation (`--resume`, `--continue`, `--session-id`, `--name`, `--print`, a subcommand). Grok, which takes a chosen ID but no name, is unchanged.
 - **`ses whoami` shows the handle of a session not yet in the catalog.** From a plain shell, a session started moments ago (or closed before the next catalog refresh) showed "Handle: (none yet)" though its title was already the handle. whoami now reads that session from its harness and looks its handle up.
