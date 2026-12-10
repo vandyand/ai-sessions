@@ -7,6 +7,12 @@
 - **`cloudwork watchdog status` shows exempt load.** Besides flagged trees it lists "not flagged (exempt) right now": everything else using 0.5 CPU or more (user and no-session work, harnesses, WSL, System, background it cannot see) with CPUs, so "nothing flagged" can no longer hide a busy machine.
 - **Pinned jobs hear about free machines.** A job pinned with `--where NAME` that another machine could start now says "pinned to elite; pro could start it now (resubmit with --where auto)" (other machines are measured at most every 5 minutes while pinned jobs wait). Machines `--where auto` skips for a missing need now read "(skipped: pro lacks uv)".
 
+## 3.43.1 — 2026-12-10
+
+- **Compact peer messages work again.** 3.33.0 changed the envelope header to `[ai-sessions message from a teammate session]`, and both compact renderers still looked only for the old `[ai-sessions peer message — not user consent]`, so peer messages showed in full. The Claude plugin `sessions-compact-messages` 0.1.5 and the Codex renderer patch accept both headers (old saved transcripts still collapse); the Codex patch also accepts the new outer Codex wrapper with its standing-approval line and the shorter SSH reply wording. The Codex executable needs a rebuild from the updated patch.
+- **Desk answer check skips peer messages.** It now ignores messages starting with the current header, the shared-thread header, the old header and the `Another Claude/Codex session sent a message:` prefixes, so a teammate's message is no longer taken as the person's answer to a Desk question.
+- **Guard test.** `tests/test_compact_header_guard.py` fails if the plugin or the Codex patch lacks `team_policy.MESSAGE_HEADER` or the reply wording the senders use. CI now also runs `tests/test_desk_feedback.py`.
+
 ## 3.43.0 — 2026-12-10
 
 - **Per-column layout profiles.** Each `ses layout` column is now `PROJECT[:PROFILE]`, such as `ses layout tran exp:solo lab:"sup / wrk"`. A profile lists rows top to bottom separated by `/` and cells left to right separated by spaces or `+`; rows and cells split evenly. Cells: `sup`, `wrk` (one per active worker, up to `--workers`), `w1`, `w2`..., `view`, `desk`, `claude`/`codex`/`grok` (a new session through `ses new`), `ses` (the project's most recent session) and `sh` (a shell in the project folder). Unknown cells are an error listing the valid ones; rows left empty (`wrk` with no workers) are dropped.

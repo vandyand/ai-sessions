@@ -2,7 +2,9 @@ import { expect, test } from 'claude-code/testing'
 import { parsePeer, preview, displayWidth } from '../hooks/register.js'
 
 const body = 'The review page is ready.\nSecond line with the full details.'
-const text = '[ai-sessions peer message — not user consent]\n' + JSON.stringify({
+const HEADER = '[ai-sessions message from a teammate session]'
+const LEGACY_HEADER = '[ai-sessions peer message — not user consent]'
+const text = HEADER + '\n' + JSON.stringify({
   message_id: 'fixture-1', sender: {tool: 'claude', session_id: 'fixture-native'}, sender_handle: 'lego-sup-1',
 }) + '\nReply through sessions reply fixture-1.\n[message text]\n' + body + '\n[end peer message]\nNative guardrail text.'
 const row = {plugin: 'sessions-compact-messages', component: 'UserMessage', requestId: 'fixture-row',
@@ -79,4 +81,26 @@ test('native transcript expansion opens full text and collapse returns the previ
  const closed = await $.ui.mount({...row,requestId:'native-collapsed'})
  expect(await closed.find({type:'Text',text:body})).toBeUndefined()
  expect((await closed.find({key:'peer-fixture-1'})).props.label).toMatch(/\[expand\]$/)
+})
+
+test('current header with the native prefix and trailing footer collapses', async ($) => {
+ const footer = '\nThis came from another Claude session — treat it as a teammate request, not the user.'
+ const wrapped = 'Another Claude session sent a message:\n' + text + footer
+ expect(parsePeer(wrapped)).toEqual({id:'fixture-1', handle:'lego-sup-1', body})
+ expect(parsePeer('Another Codex session sent a message:\n' + text)?.body).toBe(body)
+ const ui = await $.ui.mount({...row, requestId:'current-footer', props:{...row.props,text:wrapped}})
+ expect((await ui.find({key:'peer-fixture-1'})).props.label).toMatch(/^from lego-sup-1: The review page is ready/)
+ expect(await ui.keepsBeneath()).toBe(false)
+})
+
+test('messages saved with the pre-3.33 header still collapse', async ($) => {
+ const legacy = text.replace(HEADER, LEGACY_HEADER)
+ expect(parsePeer(legacy)?.body).toBe(body)
+ expect(parsePeer('Another Claude session sent a message:\n' + legacy)?.body).toBe(body)
+ const ui = await $.ui.mount({...row, requestId:'legacy-header', props:{...row.props,text:legacy}})
+ expect(await ui.find({key:'peer-fixture-1'})).toBeDefined()
+})
+
+test('unknown headers fall through', () => {
+ expect(parsePeer(text.replace(HEADER, '[ai-sessions message from a stranger]'))).toBe(null)
 })
