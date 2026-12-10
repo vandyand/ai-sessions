@@ -73,7 +73,12 @@ def call(
     run=subprocess.run,
     source: str | None = None,
 ) -> dict:
-    """Run one operation of the runner (or of ``source``, e.g. the watchdog) on a machine."""
+    """Run one operation of the runner (or of ``source``, e.g. the watchdog) on a machine.
+    A paid provider (Colab, Modal) is answered on this PC (jobqueue/providers.py)."""
+    if getattr(host, "paid", False):
+        from . import providers
+
+        return providers.module(host).call(host, op, payload, timeout)
     payload = _payload(host, payload)
     if op == "launch":
         payload["runner_source"] = runner_source()
@@ -110,6 +115,11 @@ def stream(host: Host, op: str, payload: dict, popen=subprocess.Popen):
     """
     import base64
 
+    if getattr(host, "paid", False):
+        from . import providers
+
+        yield from providers.module(host).follow(host, payload)
+        return
     payload = _payload(host, payload)
     kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     process = popen(

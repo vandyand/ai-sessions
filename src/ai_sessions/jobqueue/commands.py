@@ -11,7 +11,7 @@ import time
 import uuid
 from dataclasses import asdict
 
-from . import alerts, dispatcher, identity, remote, store
+from . import alerts, dispatcher, identity, modal_provider, providers, remote, store
 from . import capabilities as caps
 from . import machines as machine_config
 from .machines import format_mb, parse_size
@@ -94,6 +94,90 @@ def _needs(args, kind: str, where: str, hosts: dict) -> list[str]:
     return needs
 
 
+MAX_INPUT_MB = 512  # --input is for small inputs; bigger data belongs in the image or a bucket
+
+
+def _input_size(path: str) -> int:
+    if os.path.isfile(path):
+        return os.path.getsize(path)
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        total += sum(os.path.getsize(os.path.join(root, f)) for f in files)
+    return total
+
+
+def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tuple[dict, str]:
+    """Job fields for paid providers (--gpu-type, --allow-paid, --max-usd, --input) after
+    checking them, and a note for the queued line. A job pinned to a paid machine is
+    priced now and refused when its worst case passes --max-usd or the machine's
+    stop_at_usd."""
+    gpu_type = getattr(args, "gpu_type", None) or ""
+    gpu = 1 if gpu_type else int(getattr(args, "gpu", 0) or 0)
+    allow = bool(getattr(args, "allow_paid", False))
+    max_usd = float(getattr(args, "max_usd", None) or 0.0)
+    inputs = [os.path.abspath(p) for p in getattr(args, "input", None) or []]
+    host = hosts.get(where)
+    paid = [h for h in hosts.values() if h.paid]
+    if max_usd < 0:
+        raise SystemExit("--max-usd must be positive (US dollars)")
+    if gpu_type:
+        offered = sorted({t for h in hosts.values() for t in h.spec.gpu_types})
+        if gpu_type not in offered:
+            raise SystemExit(
+                f"--gpu-type {gpu_type}: no machine offers it; choose one of "
+                f"{', '.join(offered) or '(none: add a paid provider to machines.json)'}"
+            )
+    if gpu and where not in ("auto", "local") and not (host and host.paid):
+        raise SystemExit(
+            "GPU jobs run only on local or a paid provider (--where colab or modal); use "
+            "--where local, auto, colab or modal"
+        )
+    if inputs and not ((host and host.paid) or (where == "auto" and (allow or gpu))):
+        raise SystemExit("--input is for paid providers: add --where modal (or --allow-paid)")
+    for item in inputs:
+        if not os.path.exists(item):
+            raise SystemExit(f"--input {item}: not found")
+    if inputs and sum(_input_size(i) for i in inputs) > MAX_INPUT_MB * 1024 * 1024:
+        raise SystemExit(
+            f"--input totals more than {MAX_INPUT_MB}M; put large data in the image "
+            "(.cloudwork/modal_image.py) or fetch it inside the job"
+        )
+    if allow and not paid:
+        raise SystemExit("--allow-paid: no paid provider in machines.json (see docs/JOB_QUEUE.md)")
+    fields = dict(
+        gpu=gpu,
+        gpu_type=gpu_type,
+        allow_paid=allow,
+        max_usd=max_usd,
+        inputs=inputs,
+        project=os.path.basename(os.path.abspath(getattr(args, "cwd", None) or os.getcwd())),
+    )
+    if not (host and host.paid):
+        return fields, ""
+    if kind == "task":
+        raise SystemExit(
+            "agent tasks (--task) do not run on paid providers; use --command (with --clone)"
+        )
+    entry = host.entry
+    limit = float(entry.get("max_minutes", 0) or 0)
+    if limit and args.minutes > limit:
+        raise SystemExit(f"--minutes {args.minutes:g} is over {where}'s max_minutes {limit:g}")
+    provider = providers.module(host)
+    try:
+        cost, shown = provider.quote(entry, cpu, mem, gpu, gpu_type, vram, args.minutes)
+    except ValueError as exc:
+        raise SystemExit(f"{where}: {exc}") from None
+    if max_usd and host.spec.currency == "usd" and cost["worst"] > max_usd:
+        raise SystemExit(f"{where}: {shown}; that is over --max-usd {max_usd:g}")
+    if inputs and host.kind == "colab":
+        limit_mb = provider.MAX_INPUT_MB
+        if sum(_input_size(i) for i in inputs) > limit_mb * 1024 * 1024:
+            raise SystemExit(f"--input totals more than {limit_mb}M, too large for {where}")
+    fields["cost_estimate"] = cost["worst"]
+    fields["cost_unit"] = host.spec.currency
+    return fields, shown
+
+
 def submit(args, task: str, github_remote, taken: set[str]) -> int:
     hosts = machine_config.load()
     where = args.where
@@ -112,8 +196,9 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
         raise SystemExit(str(exc)) from None
     if args.cpu <= 0 or mem <= 0 or args.minutes <= 0:
         raise SystemExit("--cpu, --mem and --minutes must be positive")
-    if args.gpu and where not in ("auto", "local"):
-        raise SystemExit("GPU jobs run only on local (the only GPU); use --where local or auto")
+    paid, cost_note = paid_fields(
+        args, "task" if task else "command", where, hosts, args.cpu, mem, vram
+    )
     watch = _alert_settings(args)
     needs = _needs(args, "task" if task else "command", where, hosts)
     job_id = args.name or f"j-{uuid.uuid4().hex[:6]}"
@@ -142,7 +227,6 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
         cpu=float(args.cpu),
         mem_mb=mem,
         minutes=float(args.minutes),
-        gpu=int(args.gpu),
         vram_mb=vram,
         priority=int(args.priority),
         where=where,
@@ -152,6 +236,7 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
         author_name=_git_config(cwd, "user.name"),
         author_email=_git_config(cwd, "user.email"),
         needs=needs,
+        **paid,
         **watch,
     )
     with store.transaction() as jobs:
@@ -164,6 +249,7 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
             f"queued {job.id}: {job.kind} on {where}, {job.cpu:g} CPU, {format_mb(job.mem_mb)}, "
             f"{job.minutes:g} min, priority {job.priority}"
             + (f", needs {','.join(job.needs)}" if job.needs else "")
+            + (f"; {cost_note}" if cost_note else "")
             + ". `cloudwork queue` shows it."
         )
     return 0
@@ -218,6 +304,19 @@ def describe(job: store.Job, now: float) -> dict:
     )
 
 
+def paid_summary(hosts: dict | None = None, fresh: bool = False) -> list[str]:
+    """Lines on paid use this month, per provider (Modal: billing, ledger, running, stop;
+    Colab: balance, units used, floor) and per project. ``fresh`` reads the provider (its
+    own cache applies); otherwise only what is cached is shown."""
+    hosts = machine_config.load() if hosts is None else hosts
+    jobs = list(store.load().values())
+    lines = []
+    for name, host in hosts.items():
+        if host.paid:
+            lines += providers.module(host).summary(name, host.entry, jobs, fresh)
+    return lines
+
+
 def cmd_queue(args) -> int:
     jobs = list(store.load().values())
     now = time.time()
@@ -235,6 +334,7 @@ def cmd_queue(args) -> int:
         print("the queue is empty (cloudwork start --where auto --command ... adds a job)")
         return 0
     rows = [describe(j, now) for j in jobs]
+    paid_lines = paid_summary() if any(j.machine in paid_names() for j in jobs) else []
     header = dict(
         id="ID",
         owner="OWNER",
@@ -251,7 +351,16 @@ def cmd_queue(args) -> int:
             for r in [header, *rows]
         )
     )
+    for line in paid_lines:
+        print(line)
     return 0
+
+
+def paid_names() -> set[str]:
+    try:
+        return {n for n, h in machine_config.load().items() if h.paid}
+    except (OSError, ValueError):
+        return set()
 
 
 def _job(job_id: str) -> store.Job:
@@ -405,6 +514,9 @@ def cmd_machines(args, call=remote.call) -> int:
     cache = caps.load_cache()
     rows = []
     for name, host in hosts.items():
+        if host.paid:
+            rows.append(_paid_row(name, host, jobs))
+            continue
         spec = host.spec
         running = [j for j in jobs if j.machine == name and j.state in ("starting", "running")]
         reserved_cpu = sum(j.cpu for j in running)
@@ -443,10 +555,43 @@ def cmd_machines(args, call=remote.call) -> int:
             except Exception as exc:
                 row.update(probe=None, status=f"unreachable: {exc}")
         rows.append(row)
+    if not names:
+        for name, entry in machine_config.manual_entries().items():
+            rows.append(
+                dict(
+                    name=name,
+                    kind=entry.get("kind", "manual"),
+                    manual=True,
+                    plan=entry.get("plan", ""),
+                    units=entry.get("units"),
+                    note=entry.get("note", ""),
+                )
+            )
     if args.json:
-        print(json.dumps(rows, indent=2))
+        print(json.dumps(rows, indent=2, default=str))
         return 0
     for row in rows:
+        if row.get("manual"):
+            units = f", {row['units']:g} compute units" if row.get("units") is not None else ""
+            print(
+                f"{row['name']} ({row['kind']}, manual: {row['plan'] or 'by hand'}{units}): "
+                "listed only, never scheduled; run notebooks there yourself"
+            )
+            continue
+        if row.get("paid"):
+            print(
+                f"{row['name']} (paid provider, {row['kind']}): up to {row['max_concurrent']} jobs "
+                f"at once, --minutes at most {row['max_minutes']:g} (hard stop at 1.5x); "
+                f"{row['running']} running; used only with --where {row['name']}, --allow-paid, "
+                "or a GPU no free machine has"
+            )
+            print(f"    {row['rates']} (checked {row['rates_checked']})")
+            host = hosts[row["name"]]
+            for line in providers.module(host).summary(
+                row["name"], host.entry, list(jobs), fresh=not args.no_probe
+            ):
+                print(f"    {line.strip()}")
+            continue
         gpu = f", {row['gpus']} GPU {format_mb(row['vram_mb'])}" if row["gpus"] else ""
         print(
             f"{row['name']} ({row['os']}, via {row['reach']}): {row['cpus']:g} CPU, "
@@ -478,6 +623,41 @@ def cmd_machines(args, call=remote.call) -> int:
 
                 print("      " + describe_tree(tree))
     return 0
+
+
+def _paid_row(name: str, host, jobs) -> dict:
+    entry = host.entry
+    provider = providers.module(host)
+    running = [j for j in jobs if j.machine == name and j.state in ("starting", "running")]
+    reserved = round(sum(float(j.cost_estimate or 0) for j in running), 4)
+    row = dict(
+        name=name,
+        kind=host.kind,
+        paid=True,
+        currency=host.spec.currency,
+        gpu_types=entry.get("gpu_types") or {},
+        rates=provider.describe_rates(entry),
+        rates_checked=entry.get("rates_checked", "unknown"),
+        max_concurrent=int(entry.get("max_concurrent", 2)),
+        max_minutes=float(entry.get("max_minutes", 0) or 0),
+        running=len(running),
+        by_project=provider.rollup(),
+        note=host.note,
+    )
+    if host.kind == "colab":
+        row.update(
+            floor_units=float(entry.get("floor_units", 50)),
+            reserved_units=reserved,
+            ledger_units=provider.ledger_total(modal_provider._month()),
+            balance=provider._read(provider._usage_path()).get("balance"),
+        )
+    else:
+        row.update(
+            stop_at_usd=float(entry.get("stop_at_usd", 25)),
+            reserved_usd=reserved,
+            ledger_usd=provider.ledger_total(modal_provider._month()),
+        )
+    return row
 
 
 def refresh_job(job: store.Job, call=remote.call) -> store.Job:
@@ -672,8 +852,9 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
         raise SystemExit(str(exc)) from None
     if args.cpu <= 0 or mem <= 0 or args.minutes <= 0:
         raise SystemExit("--cpu, --mem and --minutes must be positive")
-    if args.gpu and where not in ("auto", "local"):
-        raise SystemExit("GPU jobs run only on local (the only GPU); use --where local or auto")
+    paid, cost_note = paid_fields(args, "command", where, hosts, args.cpu, mem, vram)
+    if cost_note:
+        print(f"cloudwork run: {cost_note}", file=sys.stderr, flush=True)
     watch = _alert_settings(args)
     needs = _needs(args, "command", where, hosts)
     job_id = args.name or f"r-{uuid.uuid4().hex[:6]}"
@@ -689,7 +870,6 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
         cpu=float(args.cpu),
         mem_mb=mem,
         minutes=float(args.minutes),
-        gpu=int(args.gpu),
         vram_mb=vram,
         priority=int(args.priority),
         where=where,
@@ -697,6 +877,7 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
         owner_handle=handle,
         client_launch=True,
         needs=needs,
+        **paid,
         **watch,
     )
     with store.transaction() as jobs:

@@ -82,6 +82,16 @@ class Job:
     alerts: list = field(default_factory=list)  # {"at", "kind", "text"} per alert
     # Capabilities the job needs (claude, git-push, gpu, ...), declared or implied by its kind.
     needs: list = field(default_factory=list)
+    # Paid providers (jobqueue/modal_provider.py).
+    gpu_type: str = ""  # --gpu-type, e.g. T4 or A100-40GB
+    allow_paid: bool = False  # --allow-paid: auto may use a paid provider
+    max_usd: float = 0.0  # --max-usd: the most one job may cost (worst case); 0 = no cap
+    inputs: list = field(default_factory=list)  # --input files/folders for the job's Volume
+    project: str = ""  # for the spend rollup: the repo folder's name
+    app_id: str = ""  # the Modal app id (or Colab session name) once known
+    cost_estimate: float | None = None  # worst case, set when it starts on a paid machine
+    cost_unit: str = ""  # what cost_estimate counts: "usd" (Modal) or "units" (Colab)
+    cost_actual: float | None = None  # Colab: compute units used (balance before - after)
 
 
 def _dir() -> Path:
@@ -188,5 +198,15 @@ def record_history(job: Job) -> None:
         elapsed=job.elapsed,
         at=time.time(),
     )
+    if job.app_id or job.cost_estimate is not None:
+        line.update(
+            app_id=job.app_id,
+            gpu_type=job.gpu_type,
+            project=job.project,
+        )
+        if job.cost_unit == "units":
+            line.update(cost_estimate_units=job.cost_estimate, cost_units=job.cost_actual)
+        else:
+            line.update(cost_estimate_usd=job.cost_estimate)
     with open(_dir() / "history.jsonl", "a", encoding="utf-8") as handle:
         handle.write(json.dumps(line) + "\n")
