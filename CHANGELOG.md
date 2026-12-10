@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.38.1 — 2026-12-10
+
+- **Desk background processes stop burning CPU while idle.** Each re-read `stop.json` ten times a second from every waiting thread and checked for discussions every second, which cost up to most of a core per desk. The stop file is now re-read only when it changes, waits check it about once a second, and discussions are checked every 5 seconds.
+
 ## 3.38.0 — 2026-12-10
 
 - **Compute job queue in `cloudwork`.** `cloudwork start --where auto|local|elite|pro|hetzner-1|hetzner-2` queues a shell command (`--command`) or a headless agent task (`--task`: clone, branch `job/ID`, `claude -p`, commit, push) with an estimate (`--cpu`, `--mem`, `--minutes`, `--gpu`/`--vram`). Priorities 1-10 (sessions may use up to 7; the user and supervisor, manager or desk sessions up to 10), first come first served among equals, aging (+1 per 30 waiting minutes) and EASY backfill: short jobs fill gaps without delaying the next big job's reservation. GPU jobs run only on this PC; `--os` restricts the OS. Without `--where` (or `--where cloud`) `start` still starts a cloud worker.

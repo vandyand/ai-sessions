@@ -292,21 +292,47 @@ def serve(store, name, generation, interval):
         ending = threading.Event()
 
         class Stop:
+            """Stop when told in-process or when stop.json names this generation.
+
+            The file is re-read when its timestamp changes or a second has passed,
+            and waits sleep on the in-process event: polling it ten times a second
+            from every thread cost most of a core per desk.
+            """
+
+            def __init__(self):
+                self._lock = threading.Lock()
+                self._seen = None
+                self._read_at = 0.0
+                self._stopped = False
+
             def is_set(self):
                 if ending.is_set():
                     return True
+                path = location / "stop.json"
                 try:
-                    return (
-                        json.loads((location / "stop.json").read_text())["generation"] == generation
-                    )
-                except (OSError, ValueError, KeyError, TypeError):
+                    stamp = path.stat().st_mtime_ns
+                except OSError:
                     return False
+                now = time.monotonic()
+                with self._lock:
+                    # Coarse Windows timestamps can miss a quick rewrite, so the
+                    # file is also re-read once a second regardless.
+                    if stamp != self._seen or now - self._read_at >= 1.0:
+                        self._seen, self._read_at = stamp, now
+                        try:
+                            self._stopped = json.loads(path.read_text())["generation"] == generation
+                        except (OSError, ValueError, KeyError, TypeError):
+                            self._stopped = False
+                    return self._stopped
 
             def wait(self, seconds):
                 deadline = time.monotonic() + seconds
-                while not self.is_set() and time.monotonic() < deadline:
-                    time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-                return self.is_set()
+                while not self.is_set():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return False
+                    ending.wait(min(1.0, left))
+                return True
 
         class PublishedActivity(dict):
             def __setitem__(self, key, value):
