@@ -1,0 +1,389 @@
+"""The queue dispatcher: a hidden, single-instance loop on this PC.
+
+Every ~30 seconds (sooner when ``cloudwork start`` or ``cancel`` pokes it) it
+reads each machine's running jobs over SSH, measures free CPU and memory on
+machines that could take waiting work, asks the scheduler what may start, and
+starts it. It exits after 15 idle minutes with nothing queued or running;
+``cloudwork start`` and ``cloudwork queue`` start it again. Its log is
+``dispatcher.log`` in the cloudwork folder.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+from .. import __version__
+from ..cloudwork import store as cloud_store
+from . import machines as machine_config
+from . import remote, scheduler, store
+
+INTERVAL = 30.0
+IDLE_EXIT = 15 * 60
+
+
+def folder() -> Path:
+    return cloud_store.store_dir()
+
+
+def aging_minutes() -> float:
+    try:
+        return float(os.environ.get("AI_SESSIONS_QUEUE_AGING_MINUTES", ""))
+    except ValueError:
+        return scheduler.DEFAULT_AGING_MINUTES
+
+
+def _sched_job(job: store.Job) -> scheduler.Job:
+    return scheduler.Job(
+        id=job.id,
+        need=scheduler.Res(job.cpu, job.mem_mb, job.gpu, job.vram_mb),
+        minutes=job.minutes,
+        priority=job.priority,
+        submitted=job.created,
+        where=job.where,
+        os=job.os,
+        machine=job.machine,
+        started=job.started,
+    )
+
+
+def _notify(job: store.Job) -> None:
+    """Tell the submitting session once that its job ended (best effort)."""
+    if not job.owner or os.environ.get("AI_SESSIONS_QUEUE_NOTIFY", "1") == "0":
+        return
+    text = (
+        f"cloudwork: queue job {job.id} on {job.machine} is {job.state.upper()}"
+        + (f" ({job.reason})" if job.reason else "")
+        + (f". {job.summary[:300]}" if job.summary else "")
+        + f" | next: cloudwork log {job.id}"
+        + (f" / cloudwork pull {job.id}" if job.kind == "task" else "")
+    )
+    sessions = shutil.which("sessions") or "sessions"
+    subprocess.run(
+        [sessions, "send", job.owner, "--from", job.owner, "--message", text],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def apply_status(job: store.Job, status: dict) -> None:
+    for key in ("reason", "exit_code", "summary", "branch", "pushed", "peak_mem_mb"):
+        if key in status and status[key] is not None:
+            setattr(job, key, status[key])
+    for key in ("cpu_seconds", "elapsed", "folder"):
+        if status.get(key) is not None:
+            setattr(job, key, status[key])
+    state = status.get("state") or job.state
+    if state in store.FINAL:
+        job.ended = job.ended or time.time()
+    job.state = state
+
+
+def headroom(spec: scheduler.Machine, probe: dict) -> scheduler.Res:
+    """What may start now by measurement: the budget's share of the machine minus what is
+    actually in use (by anyone, including other queue jobs).
+
+    CPU: cpus x budget - load. Memory: available - total x (1 - budget), so the
+    share outside the budget always stays free for the machine's own users.
+    """
+    cpus = float(probe.get("cpus") or spec.cpus)
+    load = max(0.0, cpus - float(probe.get("cpu_free", 0)))
+    total = float(probe.get("mem_total_mb") or spec.mem)
+    available = float(probe.get("mem_free_mb", 0))
+    return scheduler.Res(
+        round(max(0.0, cpus * spec.budget - load), 2),
+        round(max(0.0, available - total * (1 - spec.budget)), 1),
+    )
+
+
+def busy_text(spec: scheduler.Machine, probe: dict) -> str:
+    room = headroom(spec, probe)
+    cpus = float(probe.get("cpus") or spec.cpus)
+    load = max(0.0, cpus - float(probe.get("cpu_free", 0)))
+    return (
+        f"actual load {load:.1f}/{cpus:g} CPUs leaves {room.cpu:.1f} CPU and "
+        f"{room.mem / 1024:.1f}G within the {spec.budget:g} budget"
+    )
+
+
+def measure(hosts, call=remote.call) -> tuple[dict, dict]:
+    """(headroom Res or None, raw probe or error) per machine."""
+    measured, probes = {}, {}
+    for name, host in hosts.items():
+        try:
+            probe = call(host, "probe", {}, timeout=60)
+            measured[name] = headroom(host.spec, probe)
+            probes[name] = probe
+        except Exception as exc:
+            measured[name] = None
+            probes[name] = {"error": str(exc)}
+    return measured, probes
+
+
+def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print) -> dict:
+    """One pass: refresh running jobs, then start whatever the scheduler allows."""
+    hosts = machine_config.load() if hosts is None else hosts
+    jobs = store.load()
+    # 1. Cancel and refresh started jobs, per machine.
+    by_machine: dict[str, list[store.Job]] = {}
+    for job in jobs.values():
+        if job.state in ("starting", "running") and job.machine:
+            by_machine.setdefault(job.machine, []).append(job)
+    updates: dict[str, dict] = {}
+    for name, started in by_machine.items():
+        host = hosts.get(name)
+        if host is None:
+            for job in started:
+                updates[job.id] = {"state": "lost", "reason": f"machine {name} was removed"}
+            continue
+        try:
+            for job in started:
+                if job.cancel_requested:
+                    updates[job.id] = call(host, "cancel", {"id": job.id})
+            ids = [job.id for job in started if job.id not in updates]
+            if ids:
+                updates.update(call(host, "status", {"ids": ids}))
+        except Exception as exc:
+            log(f"{name}: status failed: {exc}")
+    finished = []
+    with store.transaction() as current:
+        for job_id, status in updates.items():
+            job = current.get(job_id)
+            if job is None or job.state in store.FINAL:
+                continue
+            apply_status(job, status)
+            if job.state in store.FINAL:
+                finished.append(job)
+        for job in current.values():
+            if job.state == "queued" and job.cancel_requested:
+                job.state, job.reason, job.ended = (
+                    "cancelled",
+                    "cancelled before it started",
+                    time.time(),
+                )
+                finished.append(job)
+        jobs = dict(current)
+    for job in finished:
+        try:
+            store.record_history(job)
+        except OSError:
+            pass
+        if job.notified_state != job.state:
+            try:
+                notify(job)
+            except Exception as exc:
+                log(f"{job.id}: notify failed: {exc}")
+            store.update(job.id, notified_state=job.state)
+    # 2. Schedule.
+    waiting = [j for j in jobs.values() if j.state == "queued" and not j.cancel_requested]
+    running = [j for j in jobs.values() if j.state in ("starting", "running")]
+    result = {"started": [], "probes": {}}
+    if not waiting:
+        return result
+    now = time.time() if now is None else now
+    measured, probes = measure(hosts, call)
+    result["probes"] = probes
+    plan = scheduler.plan(
+        [_sched_job(j) for j in waiting],
+        [_sched_job(j) for j in running],
+        [h.spec for h in hosts.values()],
+        measured,
+        now,
+        aging_minutes(),
+    )
+    with store.transaction() as current:
+        for job in waiting:
+            record = current.get(job.id)
+            if record is None or record.state != "queued":
+                continue
+            machine, eta = plan.reservations.get(job.id, ("", 0.0))
+            record.eta, record.eta_machine = eta, machine
+            record.waiting = plan.waiting.get(job.id, "")
+            record.effective_priority = plan.priority.get(job.id, job.priority)
+        starting = []
+        for job_id, machine in plan.starts:
+            record = current.get(job_id)
+            if record is None or record.state != "queued" or record.cancel_requested:
+                continue
+            record.state, record.machine, record.started = "starting", machine, now
+            record.waiting, record.eta, record.eta_machine = "", 0.0, ""
+            starting.append(record)
+    for record in starting:
+        host = hosts[record.machine]
+        payload = dict(
+            id=record.id,
+            kind=record.kind,
+            command=record.command,
+            task=record.task,
+            cwd=record.remote_cwd or (record.cwd if host.local and not record.repo else ""),
+            repo=record.repo,
+            ref=record.ref,
+            cpu=record.cpu,
+            mem_mb=record.mem_mb,
+            minutes=record.minutes,
+            author_name=record.author_name,
+            author_email=record.author_email,
+        )
+        try:
+            status = call(host, "launch", payload, timeout=180)
+        except Exception as exc:
+            status = {"state": "failed", "reason": f"launch failed: {exc}"}
+        with store.transaction() as current:
+            job = current.get(record.id)
+            if job is not None:
+                apply_status(job, status)
+                job.started = time.time()
+        result["started"].append((record.id, record.machine, status.get("state")))
+        log(f"started {record.id} on {record.machine}: {status.get('state')}")
+    return result
+
+
+# ---------------------------------------------------------------- process lifetime
+
+
+def _status_path() -> Path:
+    return folder() / "dispatcher.json"
+
+
+def wake() -> None:
+    """Make a sleeping dispatcher run its next pass now."""
+    path = folder() / "dispatcher.wake"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(time.time()), encoding="utf-8")
+
+
+def status() -> dict:
+    """The running dispatcher's record, or {"state": "stopped"}."""
+    from ..desk.runtime import claim
+
+    try:
+        row = json.loads(_status_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"state": "stopped"}
+    with claim(folder() / "dispatcher.lock") as free:
+        if free:
+            return {"state": "stopped"}
+    return row
+
+
+def loop(interval: float = INTERVAL, generation: str = "") -> int:
+    from ..desk.runtime import claim
+
+    base = folder()
+    base.mkdir(parents=True, exist_ok=True)
+    logfile = open(base / "dispatcher.log", "a", encoding="utf-8")
+
+    def log(message: str) -> None:
+        logfile.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
+        logfile.flush()
+
+    with claim(base / "dispatcher.lock") as acquired:
+        if not acquired:
+            return 0  # another dispatcher already runs
+        row = dict(
+            state="running",
+            pid=os.getpid(),
+            version=__version__,
+            generation=generation,
+            started=time.time(),
+        )
+        _status_path().write_text(json.dumps(row), encoding="utf-8")
+        log(f"dispatcher {__version__} started (pid {os.getpid()})")
+        idle_since = time.time()
+        wake_path = base / "dispatcher.wake"
+        stop_path = base / "dispatcher.stop"
+        while True:
+            seen = wake_path.stat().st_mtime if wake_path.exists() else 0
+            try:
+                tick(log=log)
+            except Exception:
+                log("pass failed:\n" + traceback.format_exc())
+            active = any(job.state in store.ACTIVE for job in store.load().values())
+            idle_since = time.time() if active else idle_since
+            if time.time() - idle_since > IDLE_EXIT:
+                log("idle; exiting")
+                return 0
+            deadline = time.time() + interval
+            while time.time() < deadline:
+                if stop_path.exists():
+                    try:
+                        wanted = stop_path.read_text(encoding="utf-8").strip()
+                    except OSError:
+                        wanted = ""
+                    if not wanted or wanted == generation:
+                        stop_path.unlink(missing_ok=True)
+                        log("asked to stop; exiting")
+                        return 0
+                if wake_path.exists() and wake_path.stat().st_mtime != seen:
+                    break
+                time.sleep(1)
+
+
+def ensure() -> dict:
+    """Start the hidden dispatcher unless one of this version already runs."""
+    import uuid
+
+    from ..desk.runtime import clean_environment
+
+    current = status()
+    if current.get("state") == "running":
+        if current.get("version") == __version__:
+            return current
+        (folder() / "dispatcher.stop").write_text(current.get("generation", ""), encoding="utf-8")
+        deadline = time.time() + 40
+        while time.time() < deadline and status().get("state") == "running":
+            time.sleep(0.25)
+    generation = uuid.uuid4().hex
+    command = [sys.executable, "-m", __name__, "--loop", "--generation", generation]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    breakaway = 0x01000000 if os.name == "nt" else 0  # outlive the launching session's job
+    for extra in (breakaway, 0) if breakaway else (0,):
+        try:
+            subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                cwd=str(folder()),
+                env=clean_environment(),
+                creationflags=flags | extra,
+                start_new_session=os.name != "nt",
+            )
+            break
+        except OSError:
+            if not extra:
+                raise
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        current = status()
+        if current.get("state") == "running":
+            return current
+        time.sleep(0.1)
+    return status()
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--loop", action="store_true", help="run the dispatcher loop")
+    parser.add_argument("--once", action="store_true", help="run one pass and print the result")
+    parser.add_argument("--generation", default="", help="identity used for cooperative stop")
+    parser.add_argument("--interval", type=float, default=INTERVAL, help="seconds between passes")
+    args = parser.parse_args(argv)
+    folder().mkdir(parents=True, exist_ok=True)
+    if args.once:
+        print(json.dumps(tick(), indent=2, default=str))
+        return 0
+    return loop(args.interval, args.generation)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

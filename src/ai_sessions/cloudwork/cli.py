@@ -1,4 +1,4 @@
-"""cloudwork CLI: start, list, status, log, steer, pull and watch cloud workers."""
+"""cloudwork: hand work to cloud workers or to the compute job queue, then track it."""
 
 from __future__ import annotations
 
@@ -9,9 +9,11 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 from dataclasses import asdict
 
+from ..jobqueue.scheduler import DEFAULT_PRIORITY
 from . import claude_cloud, codex_cloud, routines, store
 from .brief import wrap_task
 from .logstate import classify, parse_log
@@ -50,6 +52,24 @@ def github_remote(cwd: str, run=subprocess.run) -> str:
 
 
 def cmd_start(args) -> int:
+    if args.task_opt and args.task:
+        raise SystemExit("give the task once: either --task or the positional TASK")
+    args.task = args.task_opt or args.task
+    if args.where and args.where != "cloud":
+        from ..jobqueue import commands as queue
+
+        if args.name and not NAME.match(args.name):
+            raise SystemExit("name must be lowercase letters, digits and dashes (max 41)")
+        task = _text_arg(args.task, args.task_file) if (args.task or args.task_file) else ""
+        return queue.submit(args, task, github_remote, set(store.load()))
+    if args.command:
+        raise SystemExit("--command runs only in the job queue; add --where auto (or a machine)")
+    if not args.harness:
+        raise SystemExit(
+            "cloud workers need --harness claude or codex (or use --where for the queue)"
+        )
+    if not args.name:
+        raise SystemExit("cloud workers need --name")
     if not NAME.match(args.name):
         raise SystemExit("name must be lowercase letters, digits and dashes (max 41)")
     if args.name in store.load() and not args.replace:
@@ -159,7 +179,20 @@ def cmd_list(args) -> int:
     return 0
 
 
+def _queue_job(args) -> bool:
+    name = getattr(args, "name", None)
+    if not name or name in store.load():
+        return False
+    from ..jobqueue import store as job_store
+
+    return name in job_store.load()
+
+
 def cmd_status(args) -> int:
+    if _queue_job(args):
+        from ..jobqueue import commands as queue
+
+        return queue.show_status(args.name, args.json)
     out = []
     for worker in _pick(args):
         try:
@@ -172,6 +205,10 @@ def cmd_status(args) -> int:
 
 
 def cmd_log(args) -> int:
+    if _queue_job(args):
+        from ..jobqueue import commands as queue
+
+        return queue.show_log(args.name)
     worker = _pick(args)[0]
     if worker.harness == "claude":
         print(claude_cloud.fetch_log(worker.remote_id, worker.cwd))
@@ -193,6 +230,10 @@ def cmd_steer(args) -> int:
 
 
 def cmd_pull(args) -> int:
+    if _queue_job(args):
+        from ..jobqueue import commands as queue
+
+        return queue.pull(args.name)
     worker = _pick(args)[0]  # both harnesses push cloudwork/<name>; fetch it
     git = shutil.which("git") or "git"
     result = subprocess.run(
@@ -281,43 +322,328 @@ def cmd_env_create(args) -> int:
     return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="cloudwork", description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
+TOP_EPILOG = """\
+Two ways to hand off work:
+  cloud workers   a Claude or Codex agent in a free cloud VM (start --harness ...);
+                  it pushes branch cloudwork/NAME. Never give it secrets.
+  job queue       a command or agent task on this PC (local), the EliteDesk (elite),
+                  the ProDesk (pro) or the Hetzner VPSs (hetzner-1, hetzner-2),
+                  inside a CPU/memory budget per machine (start --where ...).
 
-    p = sub.add_parser("start", help="start a cloud worker")
-    p.add_argument("--harness", choices=("claude", "codex"), required=True)
-    p.add_argument("--name", required=True)
-    p.add_argument("--cwd", default=".")
-    p.add_argument(
+Commands by use:
+  start            start a cloud worker, or queue a job with --where
+  queue            the job queue: who, where, state, time used vs estimate, ETA
+  machines         queue machines: capacity, budget, queue use, measured load
+  cancel           cancel a queued or running job
+  status/log/pull  state, output and branch of a cloud worker or a queue job
+  list             cloud workers from the local store
+  steer            follow-up message to a cloud worker
+  watch            message owners when cloud workers finish or ask
+  envs/env-create  Codex cloud environments
+
+Examples:
+  cloudwork start --harness codex --env ENV_ID --name fix-login --task-file brief.md
+  cloudwork start --where auto --cpu 2 --mem 4G --minutes 30 --command "python train.py"
+  cloudwork queue
+  cloudwork machines
+
+`cloudwork COMMAND --help` explains each command. Docs: docs/JOB_QUEUE.md.
+"""
+
+START_DESCRIPTION = """\
+Start a cloud worker, or queue a job on one of the queue machines.
+
+CLOUD WORKER (no --where, or --where cloud): needs --harness and --name. The task
+is wrapped in a standard brief (work on branch cloudwork/NAME from the latest
+origin, run tests, end with a CLOUDWORK: DONE/QUESTION/BLOCKED line).
+
+QUEUE JOB (--where auto or a machine name): give an estimate (--cpu, --mem,
+--minutes, optional --gpu/--vram) and one of:
+  --command "..."   a shell command (cmd.exe on Windows, bash -l on Linux).
+                    On this PC it runs in --cwd. Elsewhere it runs in its own
+                    job folder, in --remote-cwd, or in a fresh clone (--clone).
+  --task "..."      an agent task: on the target, clone this repo's GitHub
+                    origin, branch job/ID, run `claude -p
+                    --dangerously-skip-permissions` headless, then commit and
+                    push job/ID. Needs claude signed in and git push access
+                    there. `cloudwork pull ID` fetches the branch.
+
+Scheduling: higher --priority first (1-10, 10 highest), first come first served
+among equals. A job that cannot start reserves the earliest time enough budget
+frees up (running jobs' start + estimated minutes); later jobs start now only if
+they fit and either finish before that reservation (by estimate) or leave the
+reserved resources untouched. Every 30 minutes of waiting adds 1 to a job's
+priority, up to 10. A job also waits while the machine's measured load leaves
+too little room within its budget (other people use these machines).
+
+Limits: the OS stops a job that uses more than 1.5x its --mem ("stopped:
+exceeded memory"). CPU is capped at --cpu cores. Jobs past their time estimate
+are not stopped. Everything runs headless: no windows on any machine.
+
+The queue dispatcher (a hidden background loop on this PC) starts on its own;
+the owner (this session) gets a message when the job ends."""
+
+START_EPILOG = """\
+Examples:
+  # Cloud worker (Codex), three attempts on separate branches
+  cloudwork start --harness codex --env ENV_ID --name ui-variant --attempts 3 --task-file brief.md
+
+  # Tiny command anywhere it fits soonest
+  cloudwork start --where auto --cpu 1 --mem 256M --minutes 1 --command "python -c \\"print(1)\\""
+
+  # GPU training on this PC, high priority (user or sup/mgr/desk sessions only)
+  cloudwork start --where local --gpu 1 --vram 8G --cpu 4 --mem 16G --minutes 90 \\
+      --priority 9 --name train-v2 --command "python train.py --epochs 5"
+
+  # Agent task on a Linux machine, in a fresh clone of this repo
+  cloudwork start --where auto --os linux --cpu 2 --mem 4G --minutes 45 \\
+      --task "Fix the flaky test in tests/test_sync.py and run the suite"
+"""
+
+
+def _wrap(text: str, width: int = 88) -> str:
+    """Fill each plain paragraph; leave indented lines (lists, examples) as written."""
+    out = []
+    for block in text.split("\n\n"):
+        if any(line.startswith(" ") for line in block.splitlines()):
+            out.append(block)
+        else:
+            out.append(textwrap.fill(" ".join(block.split()), width))
+    return "\n\n".join(out)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    raw = argparse.RawDescriptionHelpFormatter
+    parser = argparse.ArgumentParser(
+        prog="cloudwork", description=__doc__, epilog=TOP_EPILOG, formatter_class=raw
+    )
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def command(name, summary, description, epilog):
+        return sub.add_parser(
+            name, help=summary, description=_wrap(description), epilog=epilog, formatter_class=raw
+        )
+
+    p = command(
+        "start",
+        "start a cloud worker, or queue a job with --where",
+        START_DESCRIPTION,
+        START_EPILOG,
+    )
+    common = p.add_argument_group("both kinds")
+    common.add_argument(
+        "--name",
+        help="worker or job name: lowercase letters, digits and dashes, max 41. Required for "
+        "cloud workers (branch cloudwork/NAME); queue jobs default to j-XXXXXX",
+    )
+    common.add_argument(
+        "--cwd",
+        default=".",
+        help="the repo folder (default: current folder). Cloud workers and agent tasks use its "
+        "GitHub origin; a --command job that runs on local runs in it",
+    )
+    common.add_argument(
+        "--owner",
+        help="address (harness:session-id) to notify; default for queue jobs: the session "
+        "running this command, detected automatically",
+    )
+    common.add_argument(
+        "--replace",
+        action="store_true",
+        help="overwrite a worker with this name (queue: only a job that already ended)",
+    )
+    common.add_argument("--json", action="store_true", help="print the new record as JSON")
+    common.add_argument(
+        "task",
+        nargs="?",
+        help="the task text (same as --task); for long briefs use --task-file",
+    )
+    common.add_argument(
+        "--task", dest="task_opt", metavar="TEXT", help="the task text for the agent"
+    )
+    common.add_argument("--task-file", help="read the task text from this file (UTF-8)")
+
+    cloud = p.add_argument_group("cloud workers (no --where, or --where cloud)")
+    cloud.add_argument(
+        "--harness",
+        choices=("claude", "codex"),
+        help="which cloud agent: claude (Claude Code cloud) or codex (Codex cloud, needs --env)",
+    )
+    cloud.add_argument(
         "--session",
         help="Claude: adopt a cse_/session_ id from RemoteTrigger run and send it the brief",
     )
-    p.add_argument(
+    cloud.add_argument(
         "--via",
         choices=("pty", "routine"),
         default="pty",
-        help="Claude launch when no --session: pseudo-console (default) or headless routine relay "
-        "(works only where routine runs are pre-approved)",
+        help="Claude launch when no --session: pty = pseudo-console (default); routine = "
+        "headless routine relay (works only where routine runs are pre-approved)",
     )
-    p.add_argument("--env", help="Codex cloud environment id")
-    p.add_argument(
-        "--attempts", type=int, default=1, help="Codex best-of-N (N workers named NAME-1..N)"
+    cloud.add_argument("--env", help="Codex cloud environment id (`cloudwork envs` lists them)")
+    cloud.add_argument(
+        "--attempts",
+        type=int,
+        default=1,
+        help="Codex best-of-N: N independent workers NAME-1..NAME-N on separate branches "
+        "(default 1)",
     )
-    p.add_argument("--owner", help="supervisor address (harness:session-id) to notify")
-    p.add_argument("--replace", action="store_true")
-    p.add_argument("--json", action="store_true")
-    p.add_argument("task", nargs="?")
-    p.add_argument("--task-file")
+
+    q = p.add_argument_group("queue jobs (--where auto or a machine)")
+    q.add_argument(
+        "--where",
+        metavar="WHERE",
+        help="cloud = a cloud worker (same as leaving it out); auto = the machine where the job "
+        "can start soonest that meets its needs (now: CPU-only work prefers machines without a "
+        "GPU, then the most free budget; GPU jobs only local); or a machine name from "
+        "`cloudwork machines`: local, elite, pro, hetzner-1, hetzner-2 by default",
+    )
+    q.add_argument(
+        "--command",
+        metavar="CMD",
+        help="shell command to run (cmd.exe on Windows, bash -l on Linux); its output goes to "
+        "the job log (`cloudwork log ID`)",
+    )
+    q.add_argument(
+        "--cpu",
+        type=float,
+        default=1.0,
+        help="CPU estimate in cores, fractions allowed (default 1). The job is capped at this "
+        "many cores",
+    )
+    q.add_argument(
+        "--mem",
+        default="512M",
+        metavar="SIZE",
+        help="memory estimate, like 512M or 4G (default 512M); the job is stopped if it uses "
+        "more than 1.5x this",
+    )
+    q.add_argument(
+        "--minutes",
+        type=float,
+        default=10.0,
+        help="run-time estimate in minutes (default 10); used for reservations and backfill, "
+        "never to stop the job",
+    )
+    q.add_argument(
+        "--gpu",
+        type=int,
+        default=0,
+        help="GPUs needed, 0 or 1 (default 0). Only local has a GPU (RTX 2080 Ti, 11G)",
+    )
+    q.add_argument(
+        "--vram",
+        default="0",
+        metavar="SIZE",
+        help="GPU memory needed, like 6G (default 0); only with --gpu 1",
+    )
+    q.add_argument(
+        "--priority",
+        type=int,
+        default=DEFAULT_PRIORITY,
+        metavar="1-10",
+        help="10 is highest (default 5). Sessions may use 1-7; 8-10 are for the user (no "
+        "session) and supervisor, manager or desk sessions. Waiting adds 1 per 30 minutes",
+    )
+    q.add_argument(
+        "--os",
+        choices=("windows", "linux"),
+        help="run only on machines with this OS (default: any)",
+    )
+    q.add_argument(
+        "--remote-cwd",
+        metavar="PATH",
+        help="folder on the target to run a --command in (default: on local, --cwd; elsewhere "
+        "the job's own folder)",
+    )
+    q.add_argument(
+        "--clone",
+        action="store_true",
+        help="--command jobs: run in a fresh clone of the --cwd repo's GitHub origin (push "
+        "what it needs first). Agent tasks always clone",
+    )
+    q.add_argument(
+        "--ref",
+        help="branch, tag or commit the clone checks out (default: the origin's default branch)",
+    )
     p.set_defaults(func=cmd_start)
 
-    p = sub.add_parser("envs", help="list Codex cloud environments")
+    p = command(
+        "queue",
+        "list queue jobs: owner, machine, state, time used vs estimate, ETA",
+        "List queue jobs: still queued or running, and those that ended in the last 24 hours.\n\n"
+        "Columns: ID; OWNER (handle, or the address; 'user' when submitted outside a "
+        "session); MACHINE (where it runs, or its --where while queued); STATE; PRI "
+        "(priority, with the aged value after '->'); RAN/EST (minutes run / estimate); ETA / "
+        "RESULT (a queued job's reserved machine and start time with why it waits, or why a "
+        "job ended).\n\n"
+        "States: queued (waiting), starting, running, done (exit 0), failed (non-zero exit "
+        "or launch error), stopped (the OS stopped it: exceeded memory), cancelled, lost (its "
+        "machine no longer knows it, e.g. after a reboot). Running past the estimate shows "
+        "'(over estimate)'; it is not stopped.\n\n"
+        "Also starts the hidden dispatcher if jobs are waiting and it is not running.",
+        "Examples:\n  cloudwork queue\n  cloudwork queue --all\n"
+        "  cloudwork queue --owner proj-sup-1\n  cloudwork queue --json",
+    )
+    p.add_argument("--all", action="store_true", help="include jobs that ended over a day ago")
+    p.add_argument("--owner", help="only jobs of this owner (handle or harness:session-id address)")
+    p.add_argument("--json", action="store_true", help="print full job records as JSON")
+    p.set_defaults(func=lambda args: _queue().cmd_queue(args))
+
+    p = command(
+        "cancel",
+        "cancel a queued or running queue job",
+        "Cancel a queue job. A queued job is dropped at once. A running job is stopped on its "
+        "machine with everything it started (systemd stops the unit; Windows ends the Job "
+        "Object) and is recorded as cancelled. A job that already ended is left alone.",
+        "Examples:\n  cloudwork cancel j-3f9a1c\n  cloudwork cancel train-v2",
+    )
+    p.add_argument("id", help="the job id from `cloudwork queue`")
+    p.set_defaults(func=lambda args: _queue().cmd_cancel(args))
+
+    p = command(
+        "machines",
+        "show queue machines: capacity, budget, queue use and measured load",
+        "Show each queue machine: OS, how it is reached, capacity, budget (the share of CPU "
+        "and RAM queue jobs may use together), what running queue jobs hold, and a live "
+        "measurement over SSH.\n\n"
+        "The measured headroom is what may start now: CPU = cpus x budget - current load; "
+        "memory = available - total x (1 - budget). Other people's work counts, so a busy "
+        "machine shows e.g. 'actual load 1.3/2 CPUs leaves 0.2 CPU ... within the 0.75 "
+        "budget' and jobs wait or go elsewhere.\n\n"
+        "Machines are defined in machines.json in the cloudwork folder (written with the "
+        "defaults on first use): os, cpus, mem, gpus, vram, budget, hops (ssh aliases to "
+        "chain; [] = this PC), python, base. Edit it to add or retune a machine.",
+        "Examples:\n  cloudwork machines\n  cloudwork machines --no-probe\n"
+        "  cloudwork machines --json",
+    )
+    p.add_argument(
+        "--no-probe",
+        action="store_true",
+        help="skip the live SSH measurement; show only configuration and queue use",
+    )
+    p.add_argument("--json", action="store_true", help="print machines and probes as JSON")
+    p.set_defaults(func=lambda args: _queue().cmd_machines(args))
+
+    p = command(
+        "envs",
+        "list Codex cloud environments",
+        "List the Codex cloud environments this account can use, as JSON (id, name, repo). "
+        "Use an id with `cloudwork start --harness codex --env ID`.",
+        "Examples:\n  cloudwork envs",
+    )
     p.set_defaults(func=lambda args: print(json.dumps(codex_cloud.environments(), indent=2)) or 0)
 
-    p = sub.add_parser(
-        "env-create", help="create a private, secret-free Codex environment for this repo"
+    p = command(
+        "env-create",
+        "create a private, secret-free Codex environment for this repo",
+        "Create a private Codex cloud environment for the repo in --cwd: no secrets, "
+        "package-manager network access only, checking out the GitHub default branch. The "
+        "install script is guessed from package.json/pyproject unless given.",
+        "Examples:\n  cloudwork env-create\n  cloudwork env-create --ref develop --name myrepo-dev\n"
+        "  cloudwork env-create --install-script-file setup.sh",
     )
-    p.add_argument("--cwd", default=".")
+    p.add_argument("--cwd", default=".", help="the repo folder (default: current folder)")
     p.add_argument("--name", help="environment name (default: the repo name)")
     p.add_argument("--ref", help="branch to check out (default: the repo's GitHub default branch)")
     p.add_argument(
@@ -328,39 +654,91 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_env_create)
 
-    for name, func, helptext in (
-        ("list", cmd_list, "list workers from the store"),
-        ("status", cmd_status, "fetch and classify state"),
-    ):
-        p = sub.add_parser(name, help=helptext)
-        p.add_argument("name", nargs="?")
-        p.add_argument("--owner")
-        p.add_argument("--json", action="store_true")
-        p.set_defaults(func=func)
+    p = command(
+        "list",
+        "list cloud workers from the local store (no network)",
+        "List cloud workers from the local store without contacting the cloud: name, harness, "
+        "last known state, branch and summary. Queue jobs are listed by `cloudwork queue`.",
+        "Examples:\n  cloudwork list\n  cloudwork list --owner claude:SESSION_ID\n"
+        "  cloudwork list --json",
+    )
+    p.add_argument("name", nargs="?", help="show only this worker")
+    p.add_argument("--owner", help="only workers started for this owner address")
+    p.add_argument("--json", action="store_true", help="print the records as JSON")
+    p.set_defaults(func=cmd_list)
 
-    p = sub.add_parser("log", help="print the worker's transcript log")
-    p.add_argument("name")
+    p = command(
+        "status",
+        "fetch and show the state of cloud workers or one queue job",
+        "Fetch current state. For cloud workers: starting, running, done, question, blocked, "
+        "error, idle (answered without a marker) or permission (waiting on a prompt in the "
+        "web UI). For a queue job NAME: its state (see `cloudwork queue --help`), time used vs "
+        "estimate, and once ended its exit, peak memory and CPU seconds.",
+        "Examples:\n  cloudwork status\n  cloudwork status fix-login\n"
+        "  cloudwork status j-3f9a1c --json",
+    )
+    p.add_argument("name", nargs="?", help="a worker or queue job (default: all cloud workers)")
+    p.add_argument("--owner", help="only cloud workers started for this owner address")
+    p.add_argument("--json", action="store_true", help="print the records as JSON")
+    p.set_defaults(func=cmd_status)
+
+    p = command(
+        "log",
+        "print a cloud worker's transcript or a queue job's output",
+        "Print a cloud worker's transcript log, or a queue job's output log (the last 200 KB, "
+        "fetched over SSH for remote machines) followed by its machine, state and job folder.",
+        "Examples:\n  cloudwork log fix-login\n  cloudwork log j-3f9a1c",
+    )
+    p.add_argument("name", help="the worker or queue job")
     p.set_defaults(func=cmd_log)
 
-    p = sub.add_parser("steer", help="send a follow-up message (Claude)")
-    p.add_argument("name")
-    p.add_argument("message", nargs="?")
-    p.add_argument("--message-file")
+    p = command(
+        "steer",
+        "send a follow-up message to a cloud worker",
+        "Send a follow-up message to a cloud worker: it continues on the same branch with its "
+        "context. Use it to answer a question or ask for changes. Not for queue jobs.",
+        "Examples:\n  cloudwork steer fix-login 'Yes, keep the old endpoint too.'\n"
+        "  cloudwork steer fix-login --message-file reply.md",
+    )
+    p.add_argument("name", help="the cloud worker")
+    p.add_argument("message", nargs="?", help="the message text")
+    p.add_argument("--message-file", help="read the message from this file (UTF-8)")
     p.set_defaults(func=cmd_steer)
 
-    p = sub.add_parser("pull", help="fetch the worker's branch (Claude) or apply its diff (Codex)")
-    p.add_argument("name")
+    p = command(
+        "pull",
+        "fetch the branch a cloud worker or queue agent task pushed",
+        "Fetch the branch a worker pushed into the local repo: cloudwork/NAME for cloud "
+        "workers, job/ID for queue agent tasks (run in the folder the job was submitted "
+        "from). Review and test it before merging.",
+        "Examples:\n  cloudwork pull fix-login\n  cloudwork pull j-3f9a1c",
+    )
+    p.add_argument("name", help="the worker or queue agent task")
     p.set_defaults(func=cmd_pull)
 
-    p = sub.add_parser("watch", help="notify owners when a worker finishes, asks or fails")
-    p.add_argument("--owner")
+    p = command(
+        "watch",
+        "message owners when cloud workers finish, ask or fail",
+        "Poll cloud workers and send each owner session one message (via `sessions send`) when "
+        "its worker becomes done, question, blocked, error, idle or permission. Queue jobs do "
+        "not need this: the dispatcher messages their owners itself.",
+        "Examples:\n  cloudwork watch --once\n  cloudwork watch --owner claude:SESSION_ID "
+        "--interval 120\n  cloudwork watch --once --no-send --json",
+    )
+    p.add_argument("--owner", help="only workers of this owner address")
     p.add_argument("--sender", help="--from address for sessions send (default: the owner)")
-    p.add_argument("--once", action="store_true")
-    p.add_argument("--interval", type=int, default=300)
-    p.add_argument("--no-send", action="store_true")
-    p.add_argument("--json", action="store_true")
+    p.add_argument("--once", action="store_true", help="check once and exit")
+    p.add_argument("--interval", type=int, default=300, help="seconds between checks (default 300)")
+    p.add_argument("--no-send", action="store_true", help="record changes without messaging")
+    p.add_argument("--json", action="store_true", help="print changed workers as JSON")
     p.set_defaults(func=cmd_watch, name=None)
     return parser
+
+
+def _queue():
+    from ..jobqueue import commands
+
+    return commands
 
 
 def main(argv: list[str] | None = None) -> int:

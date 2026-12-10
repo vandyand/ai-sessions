@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.38.0 — 2026-12-10
+
+- **Compute job queue in `cloudwork`.** `cloudwork start --where auto|local|elite|pro|hetzner-1|hetzner-2` queues a shell command (`--command`) or a headless agent task (`--task`: clone, branch `job/ID`, `claude -p`, commit, push) with an estimate (`--cpu`, `--mem`, `--minutes`, `--gpu`/`--vram`). Priorities 1-10 (sessions may use up to 7; the user and supervisor, manager or desk sessions up to 10), first come first served among equals, aging (+1 per 30 waiting minutes) and EASY backfill: short jobs fill gaps without delaying the next big job's reservation. GPU jobs run only on this PC; `--os` restricts the OS. Without `--where` (or `--where cloud`) `start` still starts a cloud worker.
+- **The machines are protected.** Each machine has a usable budget (this PC 0.5, the others 0.75) and a job starts only when the budget and the machine's measured load both leave room. Linux jobs are systemd transient units with a CPU quota, a 1.5x memory ceiling and Nice=10; Windows jobs run in a Job Object with a hard CPU cap, a 1.5x memory limit and below-normal priority. A job over its memory ceiling is stopped and reported as "stopped: exceeded memory". Nothing opens a window on any machine. Peak memory, CPU seconds and run time are recorded per job.
+- **`cloudwork queue`, `cloudwork machines`, `cloudwork cancel`**, and `status`/`log`/`pull` for queue jobs. Machines live in `machines.json` in the cloudwork folder (chained SSH hops supported), so adding one needs no code change. A hidden single-instance dispatcher runs the queue and tells the submitting session when its job ends; the Desk lists queue jobs with cloud workers. See docs/JOB_QUEUE.md.
+- **Every `cloudwork` command has full `--help`**: what it does, units and defaults, valid values and worked examples.
+
 ## 3.37.1 — 2026-12-10
 
 - **`ses layout` opens a new tab in the window you run it from**; `--new-window` opens its own window (two-thirds wide, full height). Panes are placed by focus direction, not pane numbers, so existing tabs no longer throw them off.
