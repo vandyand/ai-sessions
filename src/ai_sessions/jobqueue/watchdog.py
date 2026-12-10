@@ -700,11 +700,16 @@ def classify(tree, procs, reader, cfg, exempts, own_pid, tracker) -> dict:
         except Exception:
             pass
     folder = next((f for f in (reader.cwd(p) for p in [top, *first][:6]) if f), "")
-    out["project"] = re.split(r"[\\/]", folder.rstrip("\\/"))[-1] if folder else ""
+    out["project"] = project_of(folder)
     from_session = tree.kind == "session" or bool(env)
     if not from_session and cfg.get("exempt_user", True):
         out["exempt"] = USER_EXEMPT
     return out
+
+
+def project_of(folder: str) -> str:
+    """The last folder name of a Windows or POSIX path, on either OS."""
+    return re.split(r"[\\/]", folder.rstrip("\\/"))[-1] if folder else ""
 
 
 def message(record: dict, capped: bool) -> str:

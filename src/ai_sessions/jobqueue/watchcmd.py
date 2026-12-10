@@ -79,7 +79,7 @@ def queue_usage(since: float, now: float | None = None) -> list[dict]:
         else:
             continue
         who = job.owner_handle or job.owner or "user (no session)"
-        project = Path(job.cwd).name if job.cwd else ""
+        project = wd.project_of(job.cwd)  # Windows or POSIX paths, on either OS
         entry = totals.setdefault((who, project), dict(who=who, project=project, cpu_minutes=0.0))
         entry["cpu_minutes"] += seconds / 60
     return list(totals.values())
