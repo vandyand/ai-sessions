@@ -424,6 +424,9 @@ def run(tool, arguments):
         kwargs = {"env": env} if env is not None else {}
         with ExitStack() as rule_resources, ExitStack() as resources:
             attach_rules(adapter, argv, seeded, rule_resources)
+            from .folder_trust import trust_launch
+
+            trust_launch(adapter.name, cwd, argv)
             if adapter.contain_launch and os.name == "nt":
                 from .platforms.windows import KillOnCloseJob
 

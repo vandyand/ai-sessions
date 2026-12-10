@@ -2313,7 +2313,21 @@ def interactive_command(argv: list[str]) -> list[str]:
     return command(argv)
 
 
+def trust_folders(paths: list[str]) -> None:
+    """Pre-answer Codex's project trust prompt in config.toml."""
+    from ..folder_trust import append_toml_tables
+
+    append_toml_tables(
+        REGISTRY.get("codex").home / "config.toml",
+        "projects",
+        paths,
+        'trust_level = "trusted"',
+        fold=True,
+    )
+
+
 ADAPTER = HarnessAdapter(
+    trust_folders=trust_folders,
     rule_arguments=codex_arguments,
     attach_rules=attach_rules,
     interactive_command=interactive_command,

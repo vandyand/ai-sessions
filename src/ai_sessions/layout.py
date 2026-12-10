@@ -91,11 +91,17 @@ def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> lis
     tops = []
     first_project, first_team = teams[0]
     tops.append(pane("new-tab", desk_pane(first_project, first_team)))
-    for index, (project, members) in enumerate(teams[1:], start=1):
-        remaining = len(teams) - index
+    # The window always has room for four columns; with fewer projects a spare
+    # shell fills the unused width so each column keeps the same size.
+    spare = max(0, FULL_WIDTH_COLUMNS - len(teams))
+    weights = [1] * len(teams) + ([spare] if spare else [])
+    columns = [desk_pane(p, m) for p, m in teams[1:]]
+    if spare:
+        columns.append(["--title", "spare", shutil.which("pwsh") or "powershell", "-NoLogo"])
+    for index, args in enumerate(columns, start=1):
+        size = sum(weights[index:]) / sum(weights[index - 1 :])
         steps.append(["focus-pane", "--target", str(tops[-1])])
-        size = remaining / (remaining + 1)
-        tops.append(pane("split-pane", ["-V", "-s", f"{size:.4f}", *desk_pane(project, members)]))
+        tops.append(pane("split-pane", ["-V", "-s", f"{size:.4f}", *args]))
     for top, (project, members) in zip(tops, teams):
         sup = members["sup"]
         steps.append(["focus-pane", "--target", str(top)])
@@ -110,7 +116,7 @@ def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> lis
         )
         steps.append(["focus-pane", "--target", str(middle)])
         names = members["wrk"] or [None]
-        bottom = pane(
+        previous = pane(
             "split-pane",
             [
                 "-H",
@@ -121,17 +127,6 @@ def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> lis
                 ),
             ],
         )
-        steps.append(["focus-pane", "--target", str(middle)])
-        pane(
-            "split-pane",
-            [
-                "-V",
-                "-s",
-                "0.5",
-                *_pane(f"{sup or project} desk view", sup and f"ses desk view {sup}", preview),
-            ],
-        )
-        previous = bottom
         for index, handle in enumerate(names[1:], start=1):
             remaining = len(names) - index
             steps.append(["focus-pane", "--target", str(previous)])
@@ -144,13 +139,52 @@ def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> lis
                     *_pane(handle, f"ses open {handle}", preview),
                 ],
             )
+        steps.append(["focus-pane", "--target", str(middle)])
+        pane(
+            "split-pane",
+            [
+                "-V",
+                "-s",
+                "0.5",
+                *_pane(f"{sup or project} desk view", sup and f"ses desk view {sup}", preview),
+            ],
+        )
     return steps
+
+
+FULL_WIDTH_COLUMNS = 4
+WINDOW_WIDTH = 2 / 3
+# Windows Terminal cell size in pixels for the default font at 100% scale, and
+# the height of its tab bar and borders; measured on this PC's terminal.
+CELL = (9.0, 19.2)
+CHROME = 45
+
+
+def _window_size() -> list[str]:
+    """Two-thirds of the screen's width and its full height, at the top left."""
+    if os.name != "nt":
+        return ["--maximized"]
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        area = wintypes.RECT()
+        if not ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0):
+            return ["--maximized"]
+    except (AttributeError, OSError):
+        return ["--maximized"]
+    width, height = area.right - area.left, area.bottom - area.top
+    cols = int(width * WINDOW_WIDTH / CELL[0])
+    rows = int((height - CHROME) / CELL[1])
+    if cols < 40 or rows < 20:
+        return ["--maximized"]
+    return ["--size", f"{cols},{rows}", "--pos", f"{area.left},{area.top}"]
 
 
 def command(steps: list[list[str]], *, window: str = "new") -> list[str]:
     argv = [shutil.which("wt") or "wt", "-w", window]
     if window == "new":
-        argv.append("--maximized")
+        argv.extend(_window_size())
     for index, step in enumerate(steps):
         if index:
             argv.append(";")
@@ -196,7 +230,32 @@ def main(argv=None) -> int:
     if os.name != "nt":
         print("ses layout: needs Windows Terminal", file=sys.stderr)
         return 2
-    # Always a new window: Windows Terminal numbers panes across a whole window, so in a
-    # window that already has tabs the numbered splits would land on the wrong panes.
-    subprocess.Popen(command(steps, window="new"))
+    run(steps)
     return 0
+
+
+def run(steps: list[list[str]], *, pause: float = 0.4) -> None:
+    """Open a new named window, then send each split as its own command.
+
+    Windows Terminal numbers panes across a whole window, so the layout always
+    gets a window of its own. One long command line runs its splits with
+    unreliable focus, so each focus-and-split pair is sent separately, in order.
+    """
+    wt = shutil.which("wt") or "wt"
+    window = f"ses-layout-{int(time.time())}"
+    groups: list[list[list[str]]] = []
+    for step in steps:
+        if step[0] == "focus-pane" or not groups:
+            groups.append([step])
+        else:
+            groups[-1].append(step)
+    for index, group in enumerate(groups):
+        argv = [wt, "-w", window]
+        if index == 0:
+            argv.extend(_window_size())
+        for number, step in enumerate(group):
+            if number:
+                argv.append(";")
+            argv.extend(step)
+        subprocess.Popen(argv)
+        time.sleep(pause * (4 if index == 0 else 1))
