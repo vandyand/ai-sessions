@@ -182,6 +182,33 @@ class WindowsLocalJobTests(unittest.TestCase):
         status = self.wait("t-mem")
         self.assertEqual((status["state"], status["reason"]), ("stopped", "exceeded memory"))
 
+    def test_run_argv_inherits_env_and_folder_and_streams(self):
+        work = Path(self.tmp.name) / "proj"
+        work.mkdir()
+        script = "import os,sys;print('hi', os.getcwd(), os.environ['AISQ_TEST_VAR']);sys.exit(3)"
+        payload = dict(id="t-run", kind="command", command="x", cwd=str(work), cpu=1,
+                       mem_mb=256, minutes=1, argv=[sys.executable, "-c", script])  # fmt: skip
+        with patch.dict(os.environ, {"AISQ_TEST_VAR": "inherited"}):
+            remote.call(self.host, "launch", payload)
+        chunks, final = [], {}
+        for kind, data in remote.stream(self.host, "follow", {"id": "t-run"}):
+            if kind == "out":
+                chunks.append(data)
+            else:
+                final = data
+        text = b"".join(chunks).decode()
+        self.assertIn(f"hi {work} inherited", text)
+        self.assertEqual((final["state"], final["exit_code"]), ("failed", 3))
+
+    def test_resolve_argv(self):
+        work = Path(self.tmp.name)
+        (work / "tool.exe").write_bytes(b"")
+        self.assertEqual(runner.resolve_argv(["./tool", "a"], str(work), "")[0],
+                         os.path.join(str(work), "./tool.exe"))  # fmt: skip
+        self.assertEqual(runner.resolve_argv(["tool", "a"], "", str(work))[0].lower(),
+                         str(work / "tool.exe").lower())  # fmt: skip
+        self.assertEqual(runner.resolve_argv(["nope-xyz"], "", str(work)), ["nope-xyz"])
+
 
 if __name__ == "__main__":
     unittest.main()

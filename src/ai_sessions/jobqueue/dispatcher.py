@@ -27,6 +27,7 @@ from . import remote, scheduler, store
 
 INTERVAL = 30.0
 IDLE_EXIT = 15 * 60
+CLIENT_LAUNCH_TIMEOUT = 120.0
 
 
 def folder() -> Path:
@@ -75,6 +76,25 @@ def _notify(job: store.Job) -> None:
     )
 
 
+def launch_payload(record: store.Job, host) -> dict:
+    """What the runner's launch operation needs for one job."""
+    return dict(
+        id=record.id,
+        kind=record.kind,
+        command=record.command,
+        argv=list(record.argv or []),
+        task=record.task,
+        cwd=record.remote_cwd or (record.cwd if host.local and not record.repo else ""),
+        repo=record.repo,
+        ref=record.ref,
+        cpu=record.cpu,
+        mem_mb=record.mem_mb,
+        minutes=record.minutes,
+        author_name=record.author_name,
+        author_email=record.author_email,
+    )
+
+
 def apply_status(job: store.Job, status: dict) -> None:
     for key in ("reason", "exit_code", "summary", "branch", "pushed", "peak_mem_mb"):
         if key in status and status[key] is not None:
@@ -96,7 +116,7 @@ def headroom(spec: scheduler.Machine, probe: dict) -> scheduler.Res:
     share outside the budget always stays free for the machine's own users.
     """
     cpus = float(probe.get("cpus") or spec.cpus)
-    load = max(0.0, cpus - float(probe.get("cpu_free", 0)))
+    load = max(0.0, cpus - float(probe.get("cpu_free", 0))) + watchdog_hold(probe)
     total = float(probe.get("mem_total_mb") or spec.mem)
     available = float(probe.get("mem_free_mb", 0))
     return scheduler.Res(
@@ -105,10 +125,25 @@ def headroom(spec: scheduler.Machine, probe: dict) -> scheduler.Res:
     )
 
 
+def watchdog_hold(probe: dict) -> float:
+    """CPUs that heavy work outside the queue holds beyond what the load shows right now.
+
+    The measured load already includes such a tree's current use; a tree the
+    watchdog tracks also holds its sustained use (or its cap) through a quiet
+    moment, so the scheduler does not fill the machine in a lull."""
+    hold = 0.0
+    for tree in (probe.get("watchdog") or {}).get("trees", []):
+        if tree.get("state") != "flagged":
+            continue
+        sustained = float(tree.get("cap_cpu") if tree.get("capped") else tree.get("avg_cpu") or 0)
+        hold += max(0.0, sustained - float(tree.get("cpu_now") or 0))
+    return round(hold, 2)
+
+
 def busy_text(spec: scheduler.Machine, probe: dict) -> str:
     room = headroom(spec, probe)
     cpus = float(probe.get("cpus") or spec.cpus)
-    load = max(0.0, cpus - float(probe.get("cpu_free", 0)))
+    load = max(0.0, cpus - float(probe.get("cpu_free", 0))) + watchdog_hold(probe)
     return (
         f"actual load {load:.1f}/{cpus:g} CPUs leaves {room.cpu:.1f} CPU and "
         f"{room.mem / 1024:.1f}G within the {spec.budget:g} budget"
@@ -129,16 +164,48 @@ def measure(hosts, call=remote.call) -> tuple[dict, dict]:
     return measured, probes
 
 
+_WATCHDOG_TRIED: dict[str, float] = {}
+
+
+def ensure_watchdogs(hosts, probes, call=remote.call, log=print) -> None:
+    """Start the watchdog on remote machines that enable it in machines.json and whose
+    probe shows it is not running; at most once per 10 minutes per machine."""
+    from . import watchcmd
+
+    for name, probe in probes.items():
+        host = hosts.get(name)
+        if host is None or host.local or "error" in probe or not watchcmd.enabled(host):
+            continue
+        if (probe.get("watchdog") or {}).get("running"):
+            continue
+        if time.time() - _WATCHDOG_TRIED.get(name, 0) < 600:
+            continue
+        _WATCHDOG_TRIED[name] = time.time()
+        try:
+            result = watchcmd.start_on(host, call)
+            log(f"{name}: watchdog {'started' if result.get('running') else 'did not start'}")
+        except Exception as exc:
+            log(f"{name}: watchdog start failed: {exc}")
+
+
 def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print) -> dict:
     """One pass: refresh running jobs, then start whatever the scheduler allows."""
     hosts = machine_config.load() if hosts is None else hosts
     jobs = store.load()
     # 1. Cancel and refresh started jobs, per machine.
     by_machine: dict[str, list[store.Job]] = {}
+    updates: dict[str, dict] = {}
     for job in jobs.values():
+        if job.client_launch and job.state == "starting":
+            # `cloudwork run` launches this one itself; it only times out if that never happens.
+            if time.time() - (job.started or job.created) > CLIENT_LAUNCH_TIMEOUT:
+                updates[job.id] = {
+                    "state": "lost",
+                    "reason": "the waiting cloudwork run did not launch it",
+                }
+            continue
         if job.state in ("starting", "running") and job.machine:
             by_machine.setdefault(job.machine, []).append(job)
-    updates: dict[str, dict] = {}
     for name, started in by_machine.items():
         host = hosts.get(name)
         if host is None:
@@ -190,8 +257,18 @@ def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print) -> d
     if not waiting:
         return result
     now = time.time() if now is None else now
-    measured, probes = measure(hosts, call)
+    # Measure only machines some waiting job may use: a `--where local` job need not wait
+    # for SSH round trips to every other machine.
+    wanted = {
+        name
+        for name in hosts
+        if any(job.where in ("", "auto") or job.where == name for job in waiting)
+    }
+    measured, probes = measure({n: h for n, h in hosts.items() if n in wanted}, call)
+    for name in hosts:
+        measured.setdefault(name, None)
     result["probes"] = probes
+    ensure_watchdogs(hosts, probes, call, log)
     plan = scheduler.plan(
         [_sched_job(j) for j in waiting],
         [_sched_job(j) for j in running],
@@ -219,20 +296,11 @@ def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print) -> d
             starting.append(record)
     for record in starting:
         host = hosts[record.machine]
-        payload = dict(
-            id=record.id,
-            kind=record.kind,
-            command=record.command,
-            task=record.task,
-            cwd=record.remote_cwd or (record.cwd if host.local and not record.repo else ""),
-            repo=record.repo,
-            ref=record.ref,
-            cpu=record.cpu,
-            mem_mb=record.mem_mb,
-            minutes=record.minutes,
-            author_name=record.author_name,
-            author_email=record.author_email,
-        )
+        if record.client_launch:
+            log(f"{record.id} may start on {record.machine}; its cloudwork run launches it")
+            result["started"].append((record.id, record.machine, "starting"))
+            continue
+        payload = launch_payload(record, host)
         try:
             status = call(host, "launch", payload, timeout=180)
         except Exception as exc:

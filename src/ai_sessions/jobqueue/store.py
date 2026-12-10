@@ -11,7 +11,7 @@ import os
 import tempfile
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from ..cloudwork import store as cloud_store
@@ -62,6 +62,10 @@ class Job:
     folder: str = ""
     cancel_requested: bool = False
     notified_state: str = ""
+    # cloudwork run: the program and arguments exactly as given (no shell), and on this PC
+    # the waiting `cloudwork run` launches it itself so it inherits the caller's environment.
+    argv: list = field(default_factory=list)
+    client_launch: bool = False
 
 
 def _dir() -> Path:
@@ -146,6 +150,9 @@ def record_history(job: Job) -> None:
         if (job.command or job.task)
         else "",
         machine=job.machine,
+        owner=job.owner,
+        owner_handle=job.owner_handle,
+        cwd=job.cwd,
         state=job.state,
         reason=job.reason,
         est_cpu=job.cpu,
