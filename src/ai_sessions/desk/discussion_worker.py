@@ -302,6 +302,10 @@ def process_once(store, name, stop=None, runner=None):
     deliver_pending(store, name, stop)
 
 
+# Seconds between checks for desk discussions; each check opens the desk database.
+DISCUSSION_POLL = 5
+
+
 def serve(store, name, stop):
     while not stop.is_set():
         try:
@@ -310,4 +314,4 @@ def serve(store, name, stop):
             return
         except Exception:
             pass  # Durable states remain readable; no prompt/exception dumps.
-        stop.wait(1)
+        stop.wait(DISCUSSION_POLL)
