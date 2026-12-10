@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.41.1 — 2026-12-10
+
+- **Codex sessions resumed through the shared Codex daemon now get the permissions their launch flags ask for.** The daemon keeps a thread's stored sandbox and approval policy on resume and ignores the TUI's flags, so a session first created with defaults (for example one converted from Grok) kept asking for approval even when relaunched with `--dangerously-bypass-approvals-and-sandbox`. The launch now updates the idle thread's settings to match.
+
 ## 3.41.0 — 2026-12-10
 
 - **Job-queue progress alerts.** While a queue job runs, its owner session now gets a message when the job's log has had no new output for `--stall-min` minutes (default 15; 0 = off; one message, re-armed when output resumes), every `--heartbeat-min` minutes if set (default off), and once when it runs past 1.5x its `--minutes` estimate. A stall message gives minutes silent, run time against the estimate, CPU use over the silence ("silent but BUSY" versus "silent and IDLE"), the last 5 log lines and the next commands. Both flags work on `cloudwork start --where` and `cloudwork run`. `cloudwork queue` and `status` show "silent 17m"; every alert is kept on the job (`alerts`) and in `history.jsonl` (`"event": "alert"`). It costs no extra SSH call: the log size and tail ride on the status read the dispatcher already makes per machine, and Windows jobs now record live CPU seconds every 5 seconds. `AI_SESSIONS_QUEUE_NOTIFY_FILE=PATH` writes messages to a file instead of sending them (dry run).
