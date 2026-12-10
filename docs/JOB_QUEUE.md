@@ -258,7 +258,8 @@ the balance before and after it; the difference is its actual use, also written 
 `cost_estimate_units` and `cost_units`). `cloudwork machines` and `cloudwork queue`
 show the balance, units used this month, running jobs' worst case and use per
 project. Use by anything else on the account between the two readings counts toward
-the job.
+the job, and the balance lags by minutes: a short job often shows no drop, so its
+actual stays unknown and the estimate stands in.
 
 ## Paid GPUs: Modal
 

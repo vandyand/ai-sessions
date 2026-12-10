@@ -629,7 +629,9 @@ def _finish(host, work: Path, status: dict, state: str, reason: str, exit_code=N
     before = row.get("balance_before")
     actual = None
     if before is not None and after is not None:
-        actual = round(max(0.0, float(before) - float(after)), 4)
+        used = round(float(before) - float(after), 4)
+        # The balance lags a few minutes: no drop yet means unknown, not free.
+        actual = used if used > 0 else None
     status.update(
         state=state,
         reason=reason,
