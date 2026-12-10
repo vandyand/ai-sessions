@@ -173,6 +173,12 @@ def _write(path: Path, document: dict[str, dict[str, Any]]) -> None:
         pass
 
 
+def _plain_cwd(value: str) -> str:
+    from .app import strip_extended_prefix
+
+    return strip_extended_prefix(value or "")
+
+
 def remember(
     session: Session,
     tool: str,
@@ -215,7 +221,7 @@ def remember(
             "home": home,
             "tool": tool,
             "title": session.title,
-            "cwd": session.cwd,
+            "cwd": _plain_cwd(session.cwd),
             "pid": pid,
             "started": started,
             "at": time.time(),

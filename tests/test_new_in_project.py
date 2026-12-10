@@ -123,3 +123,111 @@ def test_project_add_defaults_to_current_folder(tmp_path, monkeypatch, capsys):
     assert cli.main(["project", "add", "cueb"]) == 0
     assert "cueb" in capsys.readouterr().out
     assert any(row["handle"] == "cueb" for row in store.projects())
+
+
+def _handle_store(handle):
+    store = Store([])
+
+    def assign(item, project, role=None):
+        item.handle = handle
+        return handle
+
+    store.assign = Mock(side_effect=assign)
+    return store
+
+
+def test_codex_conversation_is_renamed_before_the_harness_opens_it(monkeypatch):
+    """Codex titles its tab from the thread name it loads; renaming later is too late."""
+    store = _handle_store("exp-ses-1")
+    monkeypatch.setattr("ai_sessions.handles.HandleStore", lambda *a, **k: store)
+    synced = []
+    monkeypatch.setattr(
+        "ai_sessions.handle_titles.sync_quietly", lambda s, items: synced.extend(items)
+    )
+    monkeypatch.setattr("ai_sessions.app.UserState", lambda *a, **k: object())
+    new_session._assignment = ("exp", "ses", set())
+    seeded = SimpleNamespace(session_id="thread")
+    command = ["codex", "resume", "thread"]
+    adapter = SimpleNamespace(name="codex", new_session_args=lambda **k: [])
+    try:
+        assert new_session._name_before_launch(adapter, command, seeded, {}, "C:/x") == command
+        assert synced == [seeded]
+        new_session._assign(seeded)  # The launch loop's own assignment is a no-op now.
+        store.assign.assert_called_once()
+    finally:
+        new_session._assignment = None
+
+
+def _claude_adapter():
+    def args(*, session_id, name=""):
+        return (["--session-id", session_id] if session_id else []) + (
+            ["--name", name] if name else []
+        )
+
+    return SimpleNamespace(name="claude", label="Claude", new_session_args=args)
+
+
+def test_claude_starts_with_its_handle_as_name_and_chosen_id(monkeypatch):
+    store = _handle_store("exp-ses-2")
+    monkeypatch.setattr("ai_sessions.handles.HandleStore", lambda *a, **k: store)
+    monkeypatch.setattr(new_session, "_commands", lambda executable: frozenset({"mcp"}))
+    new_session._assignment = ("exp", "ses", set())
+    specs = {"--model": (True, False, False)}
+    try:
+        command = new_session._name_before_launch(
+            _claude_adapter(), ["claude", "--model", "x", "hi"], None, specs, "C:/x"
+        )
+        assert command[:2] == ["claude", "--session-id"]
+        native_id = command[2]
+        assert command[3:] == ["--name", "exp-ses-2", "--model", "x", "hi"]
+        assert new_session._prenamed[native_id] == "exp-ses-2"
+        item = SimpleNamespace(session_id=native_id, named=False, title="Claude session")
+        with patch("ai_sessions.detached.remember"):
+            new_session._remember(item, "claude", 1, 1.0, "")
+        assert item.title == "exp-ses-2"
+        store.assign.assert_called_once()
+    finally:
+        new_session._assignment = None
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["--resume", "abc"], ["-c"], ["--name=mine"], ["--session-id", "x"], ["mcp", "list"]],
+)
+def test_claude_arguments_that_choose_a_conversation_are_left_alone(monkeypatch, arguments):
+    store = _handle_store("exp-ses-3")
+    monkeypatch.setattr("ai_sessions.handles.HandleStore", lambda *a, **k: store)
+    monkeypatch.setattr(new_session, "_commands", lambda executable: frozenset({"mcp"}))
+    specs = {
+        "--resume": (True, False, True),
+        "-c": (False, False, False),
+        "--name": (True, False, False),
+        "--session-id": (True, False, False),
+    }
+    new_session._assignment = ("exp", "ses", set())
+    try:
+        command = ["claude", *arguments]
+        assert (
+            new_session._name_before_launch(_claude_adapter(), command, None, specs, "C:/x")
+            == command
+        )
+        store.assign.assert_not_called()
+    finally:
+        new_session._assignment = None
+
+
+def test_a_harness_that_ignores_the_name_is_named_after_launch(monkeypatch):
+    """Grok takes a chosen ID but not a name; its handle is still published later."""
+    store = _handle_store("exp-ses-4")
+    monkeypatch.setattr("ai_sessions.handles.HandleStore", lambda *a, **k: store)
+    adapter = SimpleNamespace(
+        name="grok",
+        label="Grok",
+        new_session_args=lambda *, session_id, name="": ["-s", session_id],
+    )
+    new_session._assignment = ("exp", "ses", set())
+    try:
+        assert new_session._name_before_launch(adapter, ["grok"], None, {}, "C:/x") == ["grok"]
+        store.assign.assert_not_called()
+    finally:
+        new_session._assignment = None

@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -94,14 +95,22 @@ def _started(pid):
 _assignment: tuple[str, str | None, set[str]] | None = None
 
 
+# Sessions started with their handle as the native name: session ID -> handle.
+_prenamed: dict[str, str] = {}
+
+
 def _remember(item, tool, pid, started, restart_error):
     from .detached import remember
 
     _assign(item)
+    handle = _prenamed.get(item.session_id)
+    if handle and not item.named:
+        # The harness has the name before its transcript exists to show it.
+        item.title = handle
     remember(item, tool, pid, started, restart_error=restart_error, new_launcher=True)
 
 
-def _assign(item):
+def _assign(item, *, publish=True):
     """File a newly identified session under the project it was started for."""
     if _assignment is None:
         return
@@ -116,10 +125,71 @@ def _assign(item):
     except (OSError, ValueError) as error:
         print(f"sessions: could not file the session under {project}: {error}", file=sys.stderr)
         return
+    if not publish:
+        return
     from .app import UserState
     from .handle_titles import sync_quietly
 
     sync_quietly(UserState(), [item])
+
+
+# Native options that already choose, name or skip an interactive conversation.
+_OWN_IDENTITY = frozenset(
+    ("--resume", "-r", "--continue", "-c", "--session-id", "--name", "-n", "--from-pr")
+    + ("--fork-session", "--print", "-p", "--help", "-h", "--version", "-v", "-V")
+)
+
+
+@lru_cache(maxsize=16)
+def _commands(executable):
+    help_text = subprocess.run(
+        [executable, "--help"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+    ).stdout
+    return frozenset(re.findall(r"^\s{2}([a-z][a-z-]+)\s{2,}", help_text, re.MULTILINE))
+
+
+def _name_before_launch(adapter, command, seeded, specs, cwd):
+    """Give a project session its handle before the harness starts.
+
+    A harness reads its conversation's name once, when it opens it, and titles
+    its tab from that; a rename after launch reaches its files but not the
+    running tab. A pre-created conversation (Codex) is renamed now; a harness
+    that accepts a chosen ID and name (Claude) is started with both.
+    """
+    if _assignment is None:
+        return command
+    if seeded is not None:
+        _assign(seeded)
+        return command
+    hook = adapter.new_session_args
+    if not callable(hook) or specs is None:
+        return command
+    native_id = str(uuid.uuid4())
+    arguments = command[1:]
+    before = arguments[: arguments.index("--")] if "--" in arguments else arguments
+    try:
+        probe = hook(session_id=native_id, name="handle-probe")
+        if native_id not in probe or "handle-probe" not in probe:
+            return command
+        if any(arg.split("=", 1)[0] in _OWN_IDENTITY for arg in before):
+            return command
+        positional = _positionals(before, specs)
+        if positional and positional[0] in _commands(command[0]):
+            return command
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return command
+    item = Session(adapter.name, native_id, f"{adapter.label} session", cwd, 0, 0, "", False, "")
+    # The harness writes the name itself from --name; nothing to publish yet.
+    _assign(item, publish=False)
+    if not getattr(item, "handle", ""):
+        return command
+    _prenamed[native_id] = item.handle
+    return [command[0], *hook(session_id=native_id, name=item.handle), *arguments]
 
 
 def _closed(pid):
@@ -410,6 +480,7 @@ def run(tool, arguments):
     seeded = None
     if not restart_error:
         command, seeded = _prepare_initial(adapter, executable, arguments, specs, cwd, resume)
+    command = _name_before_launch(adapter, command, seeded, None if restart_error else specs, cwd)
     while True:
         # Re-resolve after a restart so installing/disabling a renderer affects
         # the next client without ever changing the shared daemon executable.
@@ -506,7 +577,9 @@ def run(tool, arguments):
             native=True,
         )
         command = [executable, *reusable, *resume]
-        cwd = current.cwd or cwd
+        from .app import strip_extended_prefix
+
+        cwd = strip_extended_prefix(current.cwd) or cwd
         seeded = current
 
 

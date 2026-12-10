@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import tempfile
 import unittest
@@ -109,3 +110,39 @@ def test_detach_not_running(sample, monkeypatch, capsys):
     monkeypatch.setattr(detached, "live_entry", lambda tool, sid: None)
     assert app._main(["detach", sample[0].handle]) == 1
     assert "nothing to detach" in capsys.readouterr().err
+
+
+def test_plain_shell_finds_a_session_not_yet_in_the_catalog(sample, monkeypatch, capsys, tmp_path):
+    """Right after `ses new`, the handle filed at launch shows before any catalog refresh."""
+    from ai_sessions import new_session
+    from ai_sessions.model import NativeRef
+
+    items, state = sample, lookup.catalog()[1]
+    monkeypatch.setattr(lookup, "catalog", lambda: ([], state))
+    fresh = Session("codex", "fresh", "Codex session", str(tmp_path), 1, 1, "", False, "f")
+    state.handles.ensure([fresh])
+    real = REGISTRY.get("codex")
+    adapter = dataclasses.replace(real, resolve=lambda ident: NativeRef(ident, "f"))
+    monkeypatch.setattr(lookup.REGISTRY, "get", lambda name: adapter if name == "codex" else real)
+    monkeypatch.setattr(new_session, "_from_ref", lambda adapter, ref, cwd: fresh)
+    entry = {
+        "tool": "codex",
+        "session_id": "fresh",
+        "cwd": r"\\?\C:\work",
+        "closed": True,
+        "pid": 4,
+        "started": 1,
+    }
+    monkeypatch.setattr(lookup, "terminal_session", lambda: ("tab-1", entry))
+    fresh.cwd = r"\\?\C:\work"
+    row = _json(lookup.main, capsys)
+    assert row["handle"] and row["handle"] == fresh.handle
+    assert row["cwd"] == r"C:\work"
+    del items
+
+
+def test_remembered_directory_drops_the_extended_length_prefix(tmp_path):
+    path = tmp_path / "terminals.json"
+    item = Session("codex", "s1", "T", r"\\?\C:\work", 2, 1, "", True, "storage")
+    detached.remember(item, "codex", 41, 5.0, "tab", path=path)
+    assert json.loads(path.read_text(encoding="utf-8"))["tab"]["cwd"] == r"C:\work"
