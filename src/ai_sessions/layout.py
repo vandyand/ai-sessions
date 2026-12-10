@@ -1,24 +1,67 @@
 """Open a Windows Terminal tab with one column per project.
 
-Each column has three rows: the project's Desk conversation on top, the
+Each column follows a profile: rows top to bottom, cells left to right. The
+default ``team`` profile puts the project's Desk conversation on top, the
 supervisor and the Desk view in the middle, and up to three workers at the
-bottom. Every pane opens its session by handle, so after a reboot one command
-brings back both the shape and the running sessions. Windows Terminal's own
-restore replays saved splits and focus moves, which goes wrong in large
-layouts; here every split targets a pane by its number, so the shape is exact.
+bottom. Other profiles show one session, a new session, a shell, or any mix
+(``ses layout tran exp:solo lab:"sup / wrk"``). Every pane opens its session
+by handle, so after a reboot one command brings back both the shape and the
+running sessions. Splits rely on Windows Terminal focusing the pane it creates
+and on direction moves, never on pane numbers.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
+import textwrap
 import time
+from dataclasses import dataclass, field
+
+from .config import DEFAULT_NEW_LAYOUT_HARNESS
 
 ACTIVE_DAYS = 7
+
+BUILTIN_PROFILES = {
+    "team": "desk / sup view / wrk",
+    "solo": "ses",
+    "pair": "sup / wrk",
+    "shell": "sh",
+    "new": DEFAULT_NEW_LAYOUT_HARNESS,
+}
+TOKEN_HELP = {
+    "sup": "the project's supervisor",
+    "wrk": "one cell per recently active worker (up to --workers)",
+    "w1, w2, ...": "one specific worker (PROJECT-wrk-1, ...)",
+    "view": "the Desk view",
+    "desk": "the Desk conversation",
+    "claude, codex, grok": "a new session of that harness in the project folder",
+    "ses": "the project's most recent session",
+    "sh": "a plain shell in the project folder",
+}
+
+
+def harnesses() -> tuple[str, ...]:
+    """Harnesses ses new can start, such as the ones TOKEN_HELP names."""
+    from .registry import REGISTRY
+
+    return tuple(
+        adapter.name for adapter in REGISTRY.adapters() if callable(adapter.current_session)
+    )
+
+
+def tokens() -> tuple[str, ...]:
+    return ("sup", "wrk", "view", "desk", *harnesses(), "ses", "sh")
+
+
+SPARE_PROMPT = "Add column (PROJECT[:PROFILE], blank = shell): "
+SPARE_HINT = "Spare space. Type a project, such as mine or mine:solo, to add its column here."
 
 
 def _registry():
@@ -28,7 +71,7 @@ def _registry():
 
 
 def team(project: str, *, workers: int = 3, now: float | None = None) -> dict:
-    """The newest desk, supervisor and recently active workers of a project."""
+    """The newest desk, supervisor, recently active workers and newest session of a project."""
     now = time.time() if now is None else now
     path = _registry()
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
@@ -38,18 +81,21 @@ def team(project: str, *, workers: int = 3, now: float | None = None) -> dict:
             "LEFT JOIN handle_members m ON m.logical_id = l.id "
             "LEFT JOIN handle_activity a ON a.tool = m.tool AND a.session_id = m.session_id "
             "AND a.home = m.home "
-            "WHERE p.handle = ? COLLATE NOCASE AND l.role IN ('desk', 'sup', 'wrk') "
+            "WHERE p.handle = ? COLLATE NOCASE "
             "GROUP BY l.id ORDER BY 3 DESC",
             (project,),
         ).fetchall()
     if not rows and not db_has_project(path, project):
         raise ValueError(f"no project named {project}")
-    pick = {"desk": None, "sup": None, "wrk": []}
+    pick = {"desk": None, "sup": None, "wrk": [], "all_wrk": [], "newest": None}
     for handle, role, updated in rows:
+        if pick["newest"] is None and role != "desk":
+            pick["newest"] = handle
         if role == "wrk":
+            pick["all_wrk"].append(handle)
             if len(pick["wrk"]) < workers and now - (updated or 0) <= ACTIVE_DAYS * 86400:
                 pick["wrk"].append(handle)
-        elif pick[role] is None:
+        elif role in ("desk", "sup") and pick[role] is None:
             pick[role] = handle
     pick["wrk"].sort(key=lambda handle: (len(handle), handle))
     return pick
@@ -64,95 +110,371 @@ def db_has_project(path, project) -> bool:
         )
 
 
+# ---------------------------------------------------------------- profiles
+
+
+def parse_profile(spec: str) -> list[list[str]]:
+    """Rows top to bottom (split on /), cells left to right (split on spaces or +)."""
+    rows = []
+    valid = tokens()
+    for text in spec.replace('"', "").replace("'", "").split("/"):
+        cells = [cell for cell in re.split(r"[\s+]+", text.strip().lower()) if cell]
+        for cell in cells:
+            if cell not in valid and not re.fullmatch(r"w[1-9][0-9]?", cell):
+                raise ValueError(
+                    f"unknown cell {cell!r} in profile {spec!r}; valid cells: "
+                    + ", ".join([*valid[:2], "w1, w2...", *valid[2:]])
+                )
+        if cells:
+            rows.append(cells)
+    if not rows:
+        raise ValueError(f"profile {spec!r} has no cells")
+    return rows
+
+
+def _profiles_file():
+    from .paths import APP_CONFIG_DIR, env_path
+
+    return env_path("AI_SESSIONS_LAYOUT_PROFILES", APP_CONFIG_DIR / "layout-profiles.json")
+
+
+def saved_profiles() -> dict[str, str]:
+    try:
+        data = json.loads(_profiles_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(name): str(spec) for name, spec in data.items()} if isinstance(data, dict) else {}
+
+
+def _write_profiles(profiles: dict[str, str]) -> None:
+    path = _profiles_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(profiles, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def set_profile(name: str, spec: str) -> None:
+    name = name.lower()
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", name):
+        raise ValueError("a profile name is 1-24 letters, digits, - or _, starting with a letter")
+    if name in BUILTIN_PROFILES:
+        raise ValueError(f"{name} is a built-in profile and can't be changed")
+    if name in tokens() or re.fullmatch(r"w[0-9]+", name):
+        raise ValueError(f"{name} is a cell name; choose another profile name")
+    parse_profile(spec)
+    profiles = saved_profiles()
+    profiles[name] = " ".join(spec.replace('"', "").split())
+    _write_profiles(profiles)
+
+
+def remove_profile(name: str) -> None:
+    name = name.lower()
+    if name in BUILTIN_PROFILES:
+        raise ValueError(f"{name} is a built-in profile and can't be removed")
+    profiles = saved_profiles()
+    if name not in profiles:
+        raise ValueError(f"no saved profile named {name}")
+    del profiles[name]
+    _write_profiles(profiles)
+
+
+def resolve_profile(text: str) -> tuple[str, str]:
+    """(name, spec) for a profile name or an inline spec; name is "" for inline specs."""
+    key = text.strip().replace('"', "").lower()
+    if key in BUILTIN_PROFILES:
+        return key, BUILTIN_PROFILES[key]
+    saved = saved_profiles()
+    if key in saved:
+        return key, saved[key]
+    parse_profile(text)
+    return "", " ".join(key.split())
+
+
+def split_spec(text: str) -> tuple[str, str]:
+    """PROJECT[:PROFILE] -> (project, profile or ""); a drive letter's colon is part of the path."""
+    text = text.strip()
+    start = 2 if re.match(r"^[A-Za-z]:[\\/]", text) else 0
+    index = text.find(":", start)
+    if index < 0:
+        return text, ""
+    return text[:index], text[index + 1 :]
+
+
+def is_folder(project: str) -> bool:
+    return bool(re.search(r"[\\/]", project) or project in (".", "..") or project.startswith("~"))
+
+
+# ---------------------------------------------------------------- columns
+
+
+@dataclass
+class Cell:
+    """One pane: a command to run, a plain shell, or a note when there is nothing to open."""
+
+    label: str
+    argv: list[str] | None = None  # e.g. ["ses", "open", "mine-sup-1"]
+    cwd: str = ""
+    shell: bool = False  # a plain shell (argv is None)
+
+    @property
+    def command(self) -> str | None:
+        return " ".join(self.argv) if self.argv else None
+
+
+@dataclass
+class Column:
+    project: str  # the handle, or the folder for a folder column
+    name: str  # what the panes are labelled with
+    profile: str  # profile name, "" for inline specs
+    spec: str
+    rows: list[list[Cell]] = field(default_factory=list)
+    wrk_rows: set[int] = field(default_factory=set)  # rows that are exactly `wrk`
+    members: dict | None = None
+
+    def describe(self) -> list[str]:
+        title = f"{self.profile}: {self.spec}" if self.profile else self.spec
+        lines = [f"{self.name} ({title})"]
+        if self.members and (self.members["desk"] or self.members["sup"]):
+            members = self.members
+            workers = ", ".join(members["wrk"]) or "none active in the last week"
+            lines.append(
+                f"  desk {members['desk'] or 'none'}; supervisor {members['sup'] or 'none'}; "
+                f"workers {workers}"
+            )
+        elif self.project != self.name:
+            lines.append(f"  folder {self.project} (no project)")
+        for number, row in enumerate(self.rows, start=1):
+            lines.append(f"  row {number}: " + " | ".join(_describe_cell(cell) for cell in row))
+        return lines
+
+
+def _describe_cell(cell: Cell) -> str:
+    if cell.shell:
+        return f"shell in {cell.cwd or 'the current folder'}"
+    if not cell.argv:
+        return f"{cell.label} (none)"
+    where = f" in {cell.cwd}" if cell.cwd else ""
+    return f"{cell.command}{where}"
+
+
+def project_folder(project: str) -> str:
+    """The folder a project's new sessions and shells start in, or ""."""
+    try:
+        from .handles import HandleStore
+        from .handles_cli import find_project, project_folder_for
+
+        return project_folder_for(find_project(HandleStore(), project))
+    except (OSError, ValueError, sqlite3.Error):
+        return ""
+
+
+def project_for_folder(folder: str) -> str:
+    """The handle of the project that has exactly this folder, or ""."""
+    try:
+        from .handles import HandleStore
+        from .handles_cli import project_folders
+
+        wanted = os.path.normcase(os.path.abspath(folder))
+        for project in HandleStore().projects():
+            for candidate in project_folders(project):
+                if os.path.normcase(os.path.abspath(candidate)) == wanted:
+                    return str(project["handle"])
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    return ""
+
+
+def column(text: str, *, workers: int = 3) -> Column:
+    """Resolve one PROJECT[:PROFILE] column spec into rows of cells."""
+    project, profile_text = split_spec(text)
+    if not project:
+        raise ValueError(f"no project in {text!r}; use PROJECT or PROJECT:PROFILE")
+    folder = ""
+    handle = project
+    if is_folder(project):
+        folder = os.path.abspath(os.path.expanduser(project))
+        if not os.path.isdir(folder):
+            raise ValueError(f"no folder {folder}")
+        handle = project_for_folder(folder)
+    explicit = resolve_profile(profile_text) if profile_text.strip() else None
+    members = team(handle, workers=workers) if handle else None
+    if explicit:
+        name, spec = explicit
+    elif members and (members["desk"] or members["sup"]):
+        name, spec = "team", BUILTIN_PROFILES["team"]
+    elif members:
+        name, spec = "solo", BUILTIN_PROFILES["solo"]
+    else:
+        name, spec = "shell", BUILTIN_PROFILES["shell"]
+    label = handle or os.path.basename(folder.rstrip("\\/")) or folder
+    result = Column(
+        project=handle or folder,
+        name=label,
+        profile=name,
+        spec=spec,
+        members=members,
+    )
+    home = folder or (project_folder(handle) if handle else "")
+    empty = {"desk": None, "sup": None, "wrk": [], "all_wrk": [], "newest": None}
+    members = members or empty
+    for tokens in parse_profile(spec):
+        row: list[Cell] = []
+        for token in tokens:
+            row.extend(_cells(token, label, handle, home, folder, members))
+        if row:
+            if tokens == ["wrk"]:
+                result.wrk_rows.add(len(result.rows))
+            result.rows.append(row)
+    if not result.rows:
+        result.rows.append([Cell(f"{label}: nothing for {spec}")])
+    return result
+
+
+def _cells(token, label, handle, home, folder, members) -> list[Cell]:
+    sup = members["sup"]
+    if token == "desk":
+        desk = members["desk"]
+        return [Cell(desk or f"{label} desk", desk and ["ses", "open", desk])]
+    if token == "sup":
+        return [Cell(sup or f"{label} supervisor", sup and ["ses", "open", sup])]
+    if token == "view":
+        return [Cell(f"{sup or label} desk view", sup and ["ses", "desk", "view", sup])]
+    if token == "wrk":
+        return [Cell(worker, ["ses", "open", worker]) for worker in members["wrk"]]
+    if re.fullmatch(r"w[0-9]+", token):
+        suffix = f"-wrk-{token[1:]}"
+        found = next((h for h in members["all_wrk"] if h.lower().endswith(suffix)), None)
+        return [Cell(found or f"{label}{suffix}", found and ["ses", "open", found])]
+    if token == "ses":
+        newest = members["newest"]
+        return [Cell(newest or f"{label} session", newest and ["ses", "open", newest])]
+    if token in harnesses():
+        if folder:
+            # A folder column starts in that folder; ses new files it under its project.
+            return [Cell(f"{label} new {token}", ["ses", "new", token], cwd=folder)]
+        return [Cell(f"{label} new {token}", ["ses", "new", token, "-p", handle])]
+    return [Cell(f"{label} shell", None, cwd=home, shell=True)]
+
+
+# ---------------------------------------------------------------- panes and steps
+
+
+def _shell() -> str:
+    return shutil.which("pwsh") or "powershell"
+
+
+def _quote(text: str) -> str:
+    return text.replace("'", "''")
+
+
 def _pane(label: str, command: str | None, preview: bool) -> list[str]:
-    shell = shutil.which("pwsh") or "powershell"
+    shell = _shell()
     if preview or not command:
         text = label if command else f"{label} (none in this project)"
-        return ["--title", label, shell, "-NoExit", "-Command", f"Write-Host '{text}'"]
+        return ["--title", label, shell, "-NoExit", "-Command", f"Write-Host '{_quote(text)}'"]
     return ["--title", label, shell, "-NoExit", "-Command", command]
 
 
-SPARE_HINT = "Spare space. Add a project column here: ses layout add PROJECT"
+def _cell_pane(cell: Cell, preview: bool) -> list[str]:
+    where = ["-d", cell.cwd] if cell.cwd else []
+    if cell.shell:
+        if preview:
+            return [*where, *_pane(cell.label, "shell", True)]
+        return ["--title", cell.label, *where, _shell(), "-NoExit"]
+    return [*where, *_pane(cell.label, cell.command, preview)]
 
 
-def _spare_pane() -> list[str]:
-    shell = shutil.which("pwsh") or "powershell"
-    return ["--title", "spare", shell, "-NoExit", "-Command", f"Write-Host '{SPARE_HINT}'"]
+def spare_command(*, workers: int = 3, preview: bool = False) -> str:
+    """What the spare pane runs: a prompt that turns it into a column."""
+    flags = (f" --workers {workers}" if workers != 3 else "") + (" --preview" if preview else "")
+    return f"ses layout spare{flags}"
 
 
-def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> list[list[str]]:
-    """Windows Terminal subcommands for one tab, using no pane numbers.
+def _spare_pane(*, workers: int = 3, preview: bool = False) -> list[str]:
+    command = spare_command(workers=workers, preview=preview)
+    return ["--title", "spare", _shell(), "-NoExit", "-Command", command]
 
-    Pane numbers count across a whole window, so they break in a window that
-    already has tabs. Instead every split relies on Windows Terminal focusing
-    the pane it creates, and focus moves by direction: "first" is the tab's
-    first pane, and the top row's desks sit side by side.
+
+def _size(fraction: float, compact: bool) -> str:
+    # Halves are written "0.5" except in worker rows; that keeps the default
+    # team layout's commands exactly as they were before profiles.
+    if compact and abs(fraction - 0.5) < 1e-9:
+        return "0.5"
+    return f"{fraction:.4f}"
+
+
+def column_steps(col: Column, preview: bool) -> list[list[str]]:
+    """Splits that build a column from its top-left pane, which has focus.
+
+    Rows are split off top to bottom, each a full-width pane. Then cells are
+    split into rows from the bottom up: "up" from a row always lands on the
+    single, still unsplit pane of the row above.
     """
-    teams = [(project, team(project, workers=workers)) for project in projects]
+    rows = col.rows
+    total = len(rows)
     steps: list[list[str]] = []
-
-    def desk_pane(project, members):
-        handle = members["desk"]
-        return _pane(handle or f"{project} desk", handle and f"ses open {handle}", preview)
-
-    # The tab always has room for four columns; with fewer projects a spare
-    # shell fills the unused width so each column keeps the same size.
-    spare = max(0, FULL_WIDTH_COLUMNS - len(teams))
-    weights = [1] * len(teams) + ([spare] if spare else [])
-    first_project, first_team = teams[0]
-    steps.append(["new-tab", *desk_pane(first_project, first_team)])
-    columns = [desk_pane(p, m) for p, m in teams[1:]]
-    if spare:
-        columns.append(_spare_pane())
-    for index, args in enumerate(columns, start=1):
-        size = sum(weights[index:]) / sum(weights[index - 1 :])
-        steps.append(["split-pane", "-V", "-s", f"{size:.4f}", *args])
-    for position, (project, members) in enumerate(teams):
-        steps.append(["move-focus", "first"])
-        steps.extend(["move-focus", "right"] for _ in range(position))
-        sup = members["sup"]
+    for index in range(1, total):
+        size = (total - index) / (total - index + 1)
         steps.append(
-            [
-                "split-pane",
-                "-H",
-                "-s",
-                "0.6667",
-                *_pane(sup or f"{project} supervisor", sup and f"ses open {sup}", preview),
-            ]
+            ["split-pane", "-H", "-s", _size(size, True), *_cell_pane(rows[index][0], preview)]
         )
-        names = members["wrk"] or [None]
-        steps.append(
-            [
-                "split-pane",
-                "-H",
-                "-s",
-                "0.5",
-                *_pane(
-                    names[0] or f"{project} workers", names[0] and f"ses open {names[0]}", preview
-                ),
-            ]
-        )
-        for index, handle in enumerate(names[1:], start=1):
-            remaining = len(names) - index
+    wide = [index for index, row in enumerate(rows) if len(row) > 1]
+    if not wide:
+        return steps
+    for index in range(total - 1, min(wide) - 1, -1):
+        if index < total - 1:
+            steps.append(["move-focus", "up"])
+        cells = rows[index]
+        for position in range(1, len(cells)):
+            remaining = len(cells) - position
+            size = remaining / (remaining + 1)
             steps.append(
                 [
                     "split-pane",
                     "-V",
                     "-s",
-                    f"{remaining / (remaining + 1):.4f}",
-                    *_pane(handle, f"ses open {handle}", preview),
+                    _size(size, index not in col.wrk_rows),
+                    *_cell_pane(cells[position], preview),
                 ]
             )
-        steps.append(["move-focus", "up"])
-        steps.append(
-            [
-                "split-pane",
-                "-V",
-                "-s",
-                "0.5",
-                *_pane(f"{sup or project} desk view", sup and f"ses desk view {sup}", preview),
-            ]
-        )
+    return steps
+
+
+def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> list[list[str]]:
+    """Windows Terminal subcommands for one tab, using no pane numbers."""
+    return plan_columns(
+        [column(spec, workers=workers) for spec in projects], workers=workers, preview=preview
+    )
+
+
+def plan_columns(
+    columns: list[Column], *, workers: int = 3, preview: bool = False
+) -> list[list[str]]:
+    # The tab always has room for four columns; with fewer projects a spare
+    # pane fills the unused width so each column keeps the same size.
+    spare = max(0, FULL_WIDTH_COLUMNS - len(columns))
+    weights = [1] * len(columns) + ([spare] if spare else [])
+    steps: list[list[str]] = [["new-tab", *_cell_pane(columns[0].rows[0][0], preview)]]
+    tops = [_cell_pane(col.rows[0][0], preview) for col in columns[1:]]
+    if spare:
+        tops.append(_spare_pane(workers=workers, preview=preview))
+    for index, args in enumerate(tops, start=1):
+        size = sum(weights[index:]) / sum(weights[index - 1 :])
+        steps.append(["split-pane", "-V", "-s", f"{size:.4f}", *args])
+    # With equal row counts the top rows line up, so columns are built left to
+    # right, stepping across each built column's top row. Otherwise they are
+    # built right to left, so focus only ever crosses unsplit columns.
+    aligned = len({len(col.rows) for col in columns}) == 1
+    order = range(len(columns)) if aligned else reversed(range(len(columns)))
+    for position in order:
+        built = column_steps(columns[position], preview)
+        if not built:
+            continue
+        rights = sum(len(col.rows[0]) for col in columns[:position]) if aligned else position
+        steps.append(["move-focus", "first"])
+        steps.extend(["move-focus", "right"] for _ in range(rights))
+        steps.extend(built)
     return steps
 
 
@@ -206,69 +528,129 @@ def _spare_columns() -> int:
     return max(1, round(pane_cols / (window_cols / FULL_WIDTH_COLUMNS)))
 
 
-def add_steps(project: str, *, workers: int, preview: bool, spare: int) -> tuple[list, list]:
-    """Splits that build one project column inside the current pane.
+def add_steps(
+    project: str, *, workers: int, preview: bool, spare: int
+) -> tuple[list, Cell, Column]:
+    """Splits that build one column inside the current pane.
 
     Each split focuses the pane it creates, so the steps only move focus by
-    direction. Returns the splits and the command this pane then runs itself.
+    direction. Returns the splits, the top-left cell this pane then becomes
+    itself, and the resolved column.
     """
-    members = team(project, workers=workers)
+    col = column(project, workers=workers)
     steps: list[list[str]] = []
     if spare > 1:
-        steps.append(["split-pane", "-V", "-s", f"{(spare - 1) / spare:.4f}", *_spare_pane()])
-        steps.append(["move-focus", "left"])
-    sup = members["sup"]
-    steps.append(
-        [
-            "split-pane",
-            "-H",
-            "-s",
-            "0.6667",
-            *_pane(sup or f"{project} supervisor", sup and f"ses open {sup}", preview),
-        ]
-    )
-    names = members["wrk"] or [None]
-    steps.append(
-        [
-            "split-pane",
-            "-H",
-            "-s",
-            "0.5",
-            *_pane(names[0] or f"{project} workers", names[0] and f"ses open {names[0]}", preview),
-        ]
-    )
-    for index, handle in enumerate(names[1:], start=1):
-        remaining = len(names) - index
         steps.append(
             [
                 "split-pane",
                 "-V",
                 "-s",
-                f"{remaining / (remaining + 1):.4f}",
-                *_pane(handle, f"ses open {handle}", preview),
+                f"{(spare - 1) / spare:.4f}",
+                *_spare_pane(workers=workers, preview=preview),
             ]
         )
-    steps.append(["move-focus", "up"])
-    steps.append(
-        [
-            "split-pane",
-            "-V",
-            "-s",
-            "0.5",
-            *_pane(f"{sup or project} desk view", sup and f"ses desk view {sup}", preview),
-        ]
+        steps.append(["move-focus", "left"])
+    steps.extend(column_steps(col, preview))
+    return steps, col.rows[0][0], col
+
+
+def print_plan(columns: list[Column], steps: list[list[str]], *, spare: int, here=None) -> None:
+    for col in columns:
+        for line in col.describe():
+            print(line)
+    if spare:
+        print(
+            f"spare ({spare} column{'s' if spare != 1 else ''} wide): prompts {SPARE_PROMPT.strip()}"
+        )
+    if here is not None:
+        print(f"this pane becomes: {_describe_cell(here)}")
+    print("steps:")
+    for step in steps:
+        print("  wt -w 0 " + subprocess.list2cmdline(step))
+
+
+def become(cell: Cell, *, preview: bool) -> int:
+    """Turn this pane into a column's top-left cell."""
+    if preview or (not cell.argv and not cell.shell):
+        print(cell.label if preview else f"{cell.label} (none in this project)")
+        return 0
+    cwd = cell.cwd if cell.cwd and os.path.isdir(cell.cwd) else None
+    if cell.shell:
+        return subprocess.call([_shell(), "-NoLogo"], cwd=cwd)
+    executable = shutil.which("ses") or "ses"
+    return subprocess.call([executable, *cell.argv[1:]], cwd=cwd)
+
+
+def _in_terminal(prog: str) -> bool:
+    if os.name != "nt" or not os.environ.get("WT_SESSION"):
+        print(f"{prog}: run it inside a Windows Terminal pane", file=sys.stderr)
+        return False
+    return True
+
+
+def add_column(
+    spec: str, *, workers: int, preview: bool, columns: int | None, dry_run: bool, prog: str
+) -> int:
+    spare = columns or _spare_columns()
+    steps, here, col = add_steps(spec, workers=workers, preview=preview, spare=spare)
+    if dry_run:
+        print_plan([col], steps, spare=spare - 1, here=here)
+        return 0
+    if not _in_terminal(prog):
+        return 2
+    wt = shutil.which("wt") or "wt"
+    for step in steps:
+        subprocess.run([wt, "-w", "0", *step])
+        time.sleep(0.5)
+    return become(here, preview=preview)
+
+
+SPEC_HELP = (
+    textwrap.dedent(
+        """
+    Column specs: PROJECT[:PROFILE]
+      PROJECT   a project handle (ses project list) or a folder path for an
+                ad-hoc experiment, such as C:\\Users\\me\\workpad\\exp1
+      PROFILE   a profile name (ses layout profile list) or an inline profile
+                in quotes, such as lab:"sup / wrk"
+      Default: team for projects with a desk or supervisor, solo for other
+      projects, shell for folders that are not a project.
+
+    Profiles: rows top to bottom separated by /, cells left to right separated
+    by spaces or +. Rows split the column evenly and cells split a row evenly;
+    resize by hand with Shift+Alt+arrows. Rows left empty (wrk with no active
+    workers) are dropped. Cells:
+    """
     )
-    desk = members["desk"]
-    here = ["ses", "open", desk] if desk and not preview else []
-    return steps, here
+    + "".join(f"  {name:<20} {text}\n" for name, text in TOKEN_HELP.items())
+    + (
+        "\nBuilt-in profiles:\n"
+        + "".join(f"  {name:<8} {spec}\n" for name, spec in BUILTIN_PROFILES.items())
+    )
+)
 
 
 def add_main(argv) -> int:
     parser = argparse.ArgumentParser(
         prog="ses layout add",
-        description="Run inside a spare pane: turn it into a project column, keeping any extra width spare.",
+        description=(
+            "Run inside a spare pane: turn it into a project column, keeping any extra width "
+            "spare. The spare pane's own prompt does the same when you type a spec into it."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=SPEC_HELP
+        + textwrap.dedent(
+            """
+            Examples:
+              ses layout add mine                    team column (or solo with no team)
+              ses layout add exp:solo                the project's most recent session
+              ses layout add lab:"sup / wrk"         supervisor over its workers
+              ses layout add C:\\Users\\me\\workpad\\exp1:new   new Claude session there
+              ses layout add mine --dry-run          print the splits instead
+            """
+        ),
     )
-    parser.add_argument("project", help="project handle, such as mine")
+    parser.add_argument("project", help="PROJECT[:PROFILE], such as mine or exp:solo")
     parser.add_argument("--workers", type=int, default=3, help="workers (default 3)")
     parser.add_argument(
         "--preview", action="store_true", help="label the panes without opening any session"
@@ -276,45 +658,157 @@ def add_main(argv) -> int:
     parser.add_argument(
         "--columns", type=int, help="how many columns wide this pane is (default: measured)"
     )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="print the plan instead of splitting this pane"
+    )
     args = parser.parse_args(argv)
-    if os.name != "nt" or not os.environ.get("WT_SESSION"):
-        print("ses layout add: run it inside a Windows Terminal pane", file=sys.stderr)
-        return 2
     try:
-        steps, here = add_steps(
+        return add_column(
             args.project,
             workers=args.workers,
             preview=args.preview,
-            spare=args.columns or _spare_columns(),
+            columns=args.columns,
+            dry_run=args.dry_run,
+            prog="ses layout add",
         )
     except ValueError as error:
         print(f"ses layout add: {error}", file=sys.stderr)
         return 2
-    wt = shutil.which("wt") or "wt"
-    for step in steps:
-        subprocess.run([wt, "-w", "0", *step])
-        time.sleep(0.5)
-    if not here:
-        print(f"{args.project} desk" + ("" if args.preview else " (none in this project)"))
-        return 0
-    executable = shutil.which("ses") or "ses"
-    return subprocess.call([executable, *here[1:]])
+
+
+def spare_main(argv, *, read=input) -> int:
+    """The spare pane's prompt: type a column spec and the pane becomes that column."""
+    parser = argparse.ArgumentParser(
+        prog="ses layout spare",
+        description=(
+            "The prompt the spare pane runs. Type PROJECT[:PROFILE] to turn the pane into "
+            "that column (any extra width becomes a new spare pane with its own prompt); a "
+            "blank line or Ctrl+C leaves a normal shell."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=SPEC_HELP,
+    )
+    parser.add_argument("--workers", type=int, default=3, help="workers (default 3)")
+    parser.add_argument(
+        "--preview", action="store_true", help="label the panes without opening any session"
+    )
+    parser.add_argument(
+        "--columns", type=int, help="how many columns wide this pane is (default: measured)"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="print the plan for the spec typed, then stop"
+    )
+    args = parser.parse_args(argv)
+    print(SPARE_HINT)
+    while True:
+        try:
+            text = read(SPARE_PROMPT)
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        spec = " ".join(text.replace('"', "").split())
+        if not spec:
+            return 0
+        try:
+            return add_column(
+                spec,
+                workers=args.workers,
+                preview=args.preview,
+                columns=args.columns,
+                dry_run=args.dry_run,
+                prog="ses layout spare",
+            )
+        except ValueError as error:
+            print(f"ses layout: {error}", file=sys.stderr)
+
+
+def profile_main(argv) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ses layout profile",
+        description="List, save and remove layout profiles (how a project's column is split).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=SPEC_HELP
+        + textwrap.dedent(
+            """
+            Examples:
+              ses layout profile list
+              ses layout profile set review "sup view / wrk"
+              ses layout profile set duo "claude codex"
+              ses layout lab:review mine:duo
+              ses layout profile rm review
+
+            Saved profiles live in layout-profiles.json in the ai-sessions config folder.
+            """
+        ),
+    )
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="built-in and saved profiles with their specs")
+    setter = actions.add_parser("set", help="save a profile (replaces a saved one of that name)")
+    setter.add_argument("name", help="profile name, such as review")
+    setter.add_argument("spec", nargs="+", help='profile spec in quotes, such as "sup / wrk"')
+    remover = actions.add_parser("rm", help="remove a saved profile")
+    remover.add_argument("name")
+    args = parser.parse_args(argv)
+    try:
+        if args.action == "set":
+            spec = " ".join(args.spec)
+            set_profile(args.name, spec)
+            print(f"saved {args.name.lower()}: {saved_profiles()[args.name.lower()]}")
+        elif args.action == "rm":
+            remove_profile(args.name)
+            print(f"removed {args.name.lower()}")
+        else:
+            for name, spec in BUILTIN_PROFILES.items():
+                print(f"{name:<12} {spec:<28} built in")
+            for name, spec in sorted(saved_profiles().items()):
+                print(f"{name:<12} {spec:<28} saved")
+    except ValueError as error:
+        print(f"ses layout profile: {error}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "add":
         return add_main(argv[1:])
+    if argv and argv[0] == "spare":
+        return spare_main(argv[1:])
+    if argv and argv[0] in ("profile", "profiles"):
+        return profile_main(argv[1:])
     parser = argparse.ArgumentParser(
         prog="ses layout",
+        usage="ses layout [OPTIONS] PROJECT[:PROFILE] ...\n"
+        "       ses layout add PROJECT[:PROFILE]   (inside a spare pane)\n"
+        "       ses layout profile list|set|rm",
         description=(
-            "Open a Windows Terminal tab with one column per project: the Desk conversation on "
-            "top, the supervisor and Desk view in the middle, workers at the bottom."
+            "Open a Windows Terminal tab with one column per project. By default a column shows "
+            "the Desk conversation on top, the supervisor and Desk view in the middle and "
+            "workers at the bottom; a profile after the project picks other panes. With fewer "
+            "than four columns the unused width is a spare pane whose prompt adds more columns."
         ),
-        epilog="Inside the spare pane, ses layout add PROJECT turns it into that project's column.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=SPEC_HELP
+        + textwrap.dedent(
+            """
+            Examples:
+              ses layout mine lego                    two team columns
+              ses layout tran exp:solo lab:"sup / wrk"
+              ses layout C:\\Users\\me\\workpad\\exp1:new   new Claude session in a folder
+              ses layout mine "exp:claude codex"      two new sessions side by side
+              ses layout mine --dry-run               print who goes where and the splits
+              ses layout mine --new-window --take-over
+
+            In the spare pane, type a spec such as exp:solo at its prompt, or run
+            ses layout add exp:solo, to turn it into that column.
+            """
+        ),
     )
     parser.add_argument(
-        "projects", nargs="+", help="project handles, left to right, such as mine lego"
+        "projects",
+        nargs="+",
+        metavar="PROJECT[:PROFILE]",
+        help="columns left to right, such as mine lego:pair",
     )
     parser.add_argument("--workers", type=int, default=3, help="workers per column (default 3)")
     parser.add_argument(
@@ -337,24 +831,19 @@ def main(argv=None) -> int:
     if args.workers < 1:
         parser.error("--workers must be at least 1")
     try:
-        steps = plan(args.projects, workers=args.workers, preview=args.preview)
+        columns = [column(spec, workers=args.workers) for spec in args.projects]
     except ValueError as error:
         print(f"ses layout: {error}", file=sys.stderr)
         return 2
+    steps = plan_columns(columns, workers=args.workers, preview=args.preview)
+    if args.take_over:
+        steps = take_over(steps)
     if args.dry_run:
-        for project in args.projects:
-            members = team(project, workers=args.workers)
-            workers = ", ".join(members["wrk"]) or "none active in the last week"
-            print(
-                f"{project}: desk {members['desk'] or 'none'}; supervisor {members['sup'] or 'none'}; "
-                f"workers {workers}"
-            )
+        print_plan(columns, steps, spare=max(0, FULL_WIDTH_COLUMNS - len(columns)))
         return 0
     if os.name != "nt":
         print("ses layout: needs Windows Terminal", file=sys.stderr)
         return 2
-    if args.take_over:
-        steps = take_over(steps)
     run(steps, new_window=args.new_window)
     return 0
 
