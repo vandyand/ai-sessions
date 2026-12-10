@@ -1,7 +1,8 @@
 """The job queue's records: jobs.json under the cloudwork folder, changed only under a file lock.
 
 history.jsonl gets one line per finished job (estimate against actual peak
-memory, CPU seconds and run time), kept for learning better estimates later.
+memory, CPU seconds and run time), kept for learning better estimates later,
+and one line per progress alert (``"event": "alert"``: stall, heartbeat, overdue).
 """
 
 from __future__ import annotations
@@ -66,6 +67,17 @@ class Job:
     # the waiting `cloudwork run` launches it itself so it inherits the caller's environment.
     argv: list = field(default_factory=list)
     client_launch: bool = False
+    # Progress alerts (jobqueue/alerts.py): thresholds in minutes, 0 = off.
+    stall_min: float = 15.0
+    heartbeat_min: float = 0.0
+    log_size: int = -1  # output log size at the last status read; -1 = not read yet
+    log_changed: float = 0.0  # when the dispatcher last saw the log grow
+    cpu_at_change: float | None = None  # cpu_seconds then, for CPU use over a silence
+    stall_alerted: bool = False
+    heartbeat_at: float = 0.0
+    heartbeat_cpu: float | None = None
+    overdue_alerted: bool = False
+    alerts: list = field(default_factory=list)  # {"at", "kind", "text"} per alert
 
 
 def _dir() -> Path:
@@ -140,6 +152,15 @@ def update(job_id: str, **changes) -> Job:
         for key, value in changes.items():
             setattr(job, key, value)
     return job
+
+
+def record_alert(job: Job, kind: str, text: str, at: float) -> None:
+    """One history.jsonl line per progress alert ("event": "alert"; end lines have none)."""
+    line = dict(
+        event="alert", id=job.id, kind=kind, machine=job.machine, owner=job.owner, text=text, at=at
+    )
+    with open(_dir() / "history.jsonl", "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(line) + "\n")
 
 
 def record_history(job: Job) -> None:

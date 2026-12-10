@@ -3,7 +3,9 @@
 Every ~30 seconds (sooner when ``cloudwork start`` or ``cancel`` pokes it) it
 reads each machine's running jobs over SSH, measures free CPU and memory on
 machines that could take waiting work, asks the scheduler what may start, and
-starts it. It exits after 15 idle minutes with nothing queued or running;
+starts it. The same status read carries each running job's log size and last
+lines, from which ``alerts`` sends the owner stall, heartbeat and overdue
+messages. It exits after 15 idle minutes with nothing queued or running;
 ``cloudwork start`` and ``cloudwork queue`` start it again. Its log is
 ``dispatcher.log`` in the cloudwork folder.
 """
@@ -22,8 +24,8 @@ from pathlib import Path
 
 from .. import __version__
 from ..cloudwork import store as cloud_store
+from . import alerts, remote, scheduler, store
 from . import machines as machine_config
-from . import remote, scheduler, store
 
 INTERVAL = 30.0
 IDLE_EXIT = 15 * 60
@@ -55,10 +57,37 @@ def _sched_job(job: store.Job) -> scheduler.Job:
     )
 
 
+def send_owner(owner: str | None, text: str) -> None:
+    """Message a job's owner session (best effort, hidden, with a timeout).
+
+    ``AI_SESSIONS_QUEUE_NOTIFY_FILE=PATH`` is a dry run: each message is appended to PATH
+    as a JSON line instead of being sent. ``AI_SESSIONS_QUEUE_NOTIFY=0`` sends nothing.
+    """
+    if not owner:
+        return
+    dry_run = os.environ.get("AI_SESSIONS_QUEUE_NOTIFY_FILE")
+    if dry_run:
+        with open(dry_run, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": time.time(), "to": owner, "text": text}) + "\n")
+        return
+    if os.environ.get("AI_SESSIONS_QUEUE_NOTIFY", "1") == "0":
+        return
+    sessions = shutil.which("sessions") or "sessions"
+    subprocess.run(
+        [sessions, "send", owner, "--from", owner, "--message", text],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def _alert(job: store.Job, text: str) -> None:
+    send_owner(job.owner, text)
+
+
 def _notify(job: store.Job) -> None:
     """Tell the submitting session once that its job ended (best effort)."""
-    if not job.owner or os.environ.get("AI_SESSIONS_QUEUE_NOTIFY", "1") == "0":
-        return
     text = (
         f"cloudwork: queue job {job.id} on {job.machine} is {job.state.upper()}"
         + (f" ({job.reason})" if job.reason else "")
@@ -66,14 +95,7 @@ def _notify(job: store.Job) -> None:
         + f" | next: cloudwork log {job.id}"
         + (f" / cloudwork pull {job.id}" if job.kind == "task" else "")
     )
-    sessions = shutil.which("sessions") or "sessions"
-    subprocess.run(
-        [sessions, "send", job.owner, "--from", job.owner, "--message", text],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    send_owner(job.owner, text)
 
 
 def launch_payload(record: store.Job, host) -> dict:
@@ -188,8 +210,10 @@ def ensure_watchdogs(hosts, probes, call=remote.call, log=print) -> None:
             log(f"{name}: watchdog start failed: {exc}")
 
 
-def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print) -> dict:
-    """One pass: refresh running jobs, then start whatever the scheduler allows."""
+def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print, alert=_alert) -> dict:
+    """One pass: refresh running jobs (and send their progress alerts), then start whatever
+    the scheduler allows."""
+    now = time.time() if now is None else now
     hosts = machine_config.load() if hosts is None else hosts
     jobs = store.load()
     # 1. Cancel and refresh started jobs, per machine.
@@ -221,7 +245,8 @@ def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print) -> d
                 updates.update(call(host, "status", {"ids": ids}))
         except Exception as exc:
             log(f"{name}: status failed: {exc}")
-    finished = []
+    finished, alerting = [], []
+    unit = alerts.minute()
     with store.transaction() as current:
         for job_id, status in updates.items():
             job = current.get(job_id)
@@ -230,6 +255,10 @@ def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print) -> d
             apply_status(job, status)
             if job.state in store.FINAL:
                 finished.append(job)
+                continue
+            if alerts.observe(job, status, now):
+                alerting.append((job, "resumed", ""))
+            alerting += [(job, kind, text) for kind, text in alerts.due(job, status, now, unit)]
         for job in current.values():
             if job.state == "queued" and job.cancel_requested:
                 job.state, job.reason, job.ended = (
@@ -250,13 +279,27 @@ def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print) -> d
             except Exception as exc:
                 log(f"{job.id}: notify failed: {exc}")
             store.update(job.id, notified_state=job.state)
+    for job, kind, text in alerting:
+        try:
+            store.record_alert(job, kind, text or alerts.RESUMED, now)
+        except OSError:
+            pass
+        if not text:  # output resumed: recorded and re-armed, no message
+            continue
+        try:
+            alert(job, text)
+        except Exception as exc:
+            log(f"{job.id}: {kind} alert failed: {exc}")
     # 2. Schedule.
     waiting = [j for j in jobs.values() if j.state == "queued" and not j.cancel_requested]
     running = [j for j in jobs.values() if j.state in ("starting", "running")]
-    result = {"started": [], "probes": {}}
+    result = {
+        "started": [],
+        "probes": {},
+        "alerts": [(j.id, kind) for j, kind, text in alerting if text],
+    }
     if not waiting:
         return result
-    now = time.time() if now is None else now
     # Measure only machines some waiting job may use: a `--where local` job need not wait
     # for SSH round trips to every other machine.
     wanted = {

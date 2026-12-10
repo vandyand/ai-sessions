@@ -24,6 +24,7 @@ MIN_PRIORITY, MAX_PRIORITY, DEFAULT_PRIORITY = 1, 10, 5
 DEFAULT_AGING_MINUTES = 30.0
 OVERDUE_GRACE = 60.0  # seconds
 OVERDUE_STRETCH = 1.25
+OVERDUE_ALERT = 1.5  # the owner gets one message when a job runs this many times its estimate
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,11 @@ def expected_end(job: Job, now: float) -> float:
     if end > now:
         return end
     return max(job.started + job.minutes * 60 * OVERDUE_STRETCH, now + OVERDUE_GRACE)
+
+
+def overdue(started: float, minutes: float, now: float, factor: float = 1.0) -> bool:
+    """Whether a job started at ``started`` has run past ``factor`` times its estimate."""
+    return bool(started) and now - started > minutes * 60 * factor
 
 
 def eligible(job: Job, machine: Machine) -> str:

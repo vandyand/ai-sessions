@@ -36,6 +36,8 @@ OUT = "AISQ-OUT:"  # a base64 chunk of job output, streamed by the follow operat
 WATCHDOG_DIR = ".watchdog"
 MEMORY_HEADROOM = 1.5  # the OS limit is this many times the job's estimate
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
+CPU_REPORT_SECONDS = 5  # how often a Windows supervisor records live CPU seconds
+TAIL_LINES, TAIL_BYTES, TAIL_WIDTH = 5, 4096, 240  # log tail returned with a running status
 
 
 def default_base() -> Path:
@@ -491,6 +493,7 @@ def supervise(folder: Path) -> int:  # pragma: no cover - Windows only, exercise
     exceeded = cancelled = False
     message, key, overlapped = wintypes.DWORD(), ctypes.c_size_t(), ctypes.c_void_p()
     accounting = ACCOUNTING()
+    reported = time.monotonic()
     while True:
         got = kernel.GetQueuedCompletionStatus(
             port, ctypes.byref(message), ctypes.byref(key), ctypes.byref(overlapped), 1000
@@ -508,6 +511,11 @@ def supervise(folder: Path) -> int:  # pragma: no cover - Windows only, exercise
         )
         if child.poll() is not None and accounting.ActiveProcesses == 0:
             break
+        if time.monotonic() - reported >= CPU_REPORT_SECONDS:
+            # Live CPU use for the dispatcher's stall and heartbeat messages.
+            reported = time.monotonic()
+            used = (accounting.TotalUserTime + accounting.TotalKernelTime) / 1e7
+            _update_status(folder, cpu_seconds=round(used, 2))
     exit_code = child.wait()
     output.close()
     kernel.QueryInformationJobObject(
@@ -824,9 +832,31 @@ def _pid_alive(pid) -> bool:
     return code.value == 259  # STILL_ACTIVE
 
 
+def log_activity(folder: Path) -> dict:
+    """The output log's size and last few lines (one small read), for stall detection."""
+    try:
+        with open(folder / "output.log", "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - TAIL_BYTES))
+            chunk = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return {"log_size": 0, "log_tail": []}
+    lines = [line.rstrip() for line in chunk.replace("\r", "\n").splitlines() if line.strip()]
+    if size > TAIL_BYTES and lines:
+        lines = lines[1:]  # the first line is probably cut
+    return {"log_size": size, "log_tail": [line[:TAIL_WIDTH] for line in lines[-TAIL_LINES:]]}
+
+
 def status_of(payload: dict, job_id: str) -> dict:
     folder = _base(payload) / _check_id(job_id)
-    status = _read_json(folder / "status.json")
+    status = _status_of(folder, job_id, _read_json(folder / "status.json"))
+    if status.get("state") == "running":
+        status = dict(status, **log_activity(folder))
+    return status
+
+
+def _status_of(folder: Path, job_id: str, status: dict) -> dict:
     if not status:
         return {"id": job_id, "state": "lost", "reason": "no job folder on this machine"}
     status.setdefault("id", job_id)

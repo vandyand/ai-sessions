@@ -11,7 +11,7 @@ import time
 import uuid
 from dataclasses import asdict
 
-from . import dispatcher, identity, remote, store
+from . import alerts, dispatcher, identity, remote, store
 from . import machines as machine_config
 from .machines import format_mb, parse_size
 from .scheduler import MAX_PRIORITY, MIN_PRIORITY
@@ -64,6 +64,14 @@ def _submitter(priority: int) -> tuple[str, str]:
     return detected, handle
 
 
+def _alert_settings(args) -> dict:
+    stall = float(getattr(args, "stall_min", alerts.DEFAULT_STALL_MIN))
+    heartbeat = float(getattr(args, "heartbeat_min", 0.0))
+    if stall < 0 or heartbeat < 0:
+        raise SystemExit("--stall-min and --heartbeat-min must be 0 (off) or more minutes")
+    return {"stall_min": stall, "heartbeat_min": heartbeat}
+
+
 def submit(args, task: str, github_remote, taken: set[str]) -> int:
     hosts = machine_config.load()
     where = args.where
@@ -84,6 +92,7 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
         raise SystemExit("--cpu, --mem and --minutes must be positive")
     if args.gpu and where not in ("auto", "local"):
         raise SystemExit("GPU jobs run only on local (the only GPU); use --where local or auto")
+    watch = _alert_settings(args)
     job_id = args.name or f"j-{uuid.uuid4().hex[:6]}"
     existing = store.load().get(job_id)
     if job_id in taken or (existing and not (args.replace and existing.state in store.FINAL)):
@@ -119,6 +128,7 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
         owner_handle=handle,
         author_name=_git_config(cwd, "user.name"),
         author_email=_git_config(cwd, "user.email"),
+        **watch,
     )
     with store.transaction() as jobs:
         jobs[job.id] = job
@@ -161,6 +171,8 @@ def describe(job: store.Job, now: float) -> dict:
         eta = (eta + " " if eta else "") + (f"- {job.waiting}" if job.waiting else "")
     elif job.state in store.FINAL:
         eta = job.reason or ("" if job.state == "done" else job.state)
+    elif job.state == "running":
+        eta = alerts.silent_note(job, now)
     over = job.state == "running" and elapsed > job.minutes * 60
     return dict(
         id=job.id,
@@ -328,6 +340,8 @@ def refresh_job(job: store.Job, call=remote.call) -> store.Job:
     status = call(host, "status", {"ids": [job.id]}).get(job.id, {})
     with store.transaction() as jobs:
         dispatcher.apply_status(jobs[job.id], status)
+        if jobs[job.id].state == "running":
+            alerts.observe(jobs[job.id], status, time.time())
         return jobs[job.id]
 
 
@@ -511,6 +525,7 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
         raise SystemExit("--cpu, --mem and --minutes must be positive")
     if args.gpu and where not in ("auto", "local"):
         raise SystemExit("GPU jobs run only on local (the only GPU); use --where local or auto")
+    watch = _alert_settings(args)
     job_id = args.name or f"r-{uuid.uuid4().hex[:6]}"
     cwd = os.getcwd()
     job = store.Job(
@@ -531,6 +546,7 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
         owner=detected or None,
         owner_handle=handle,
         client_launch=True,
+        **watch,
     )
     with store.transaction() as jobs:
         existing = jobs.get(job_id)
