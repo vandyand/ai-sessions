@@ -2,6 +2,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -155,8 +156,8 @@ class ProbeHelperTests(unittest.TestCase):
         self.assertTrue(all(argv[-1].startswith(":refs/heads/") for argv in pushes))
 
     def test_exec_runs_steps_and_keeps_going(self):
-        ok = ["python", "-c", "print('hi')"]
-        bad = ["python", "-c", "raise SystemExit(3)"]
+        ok = [sys.executable, "-c", "print('hi')"]
+        bad = [sys.executable, "-c", "raise SystemExit(3)"]
         reply = capprobe.execute(
             {"steps": [{"label": "a", "argv": bad}, {"label": "b", "argv": ok}], "keep_going": True}
         )
