@@ -72,18 +72,17 @@ def _question(name: str, arguments) -> dict:
     return dict(tool=name, questions=asked)
 
 
-def scan(storage, *, now=None) -> dict:
-    """Last write, last agent line, and unanswered tool calls from a JSONL tail."""
-    now = time.time() if now is None else now
-    path = Path(storage)
-    try:
-        stat = path.stat()
-        with path.open("rb") as handle:
-            handle.seek(max(0, stat.st_size - TAIL_BYTES))
-            raw = handle.read()
-    except OSError:
-        return dict(readable=False)
-    last_line, last_at = "", None
+# Parsed tails keyed by path, reused while the file's size and mtime are unchanged:
+# an idle team's transcripts are not re-read and re-parsed every minute.
+_PARSED: dict = {}
+# A transcript whose last row is a prompt or a tool result counts as mid-turn
+# (the model is working) for this long without a new write.
+MID_TURN_SECONDS = 30 * 60
+
+
+def _parse(raw: bytes) -> dict:
+    """Time-independent facts from a transcript tail."""
+    last_line, last_at, agent_at, last_kind = "", None, None, ""
     calls: dict[str, dict] = {}
     background: set[str] = set()
     for line in raw.splitlines():
@@ -96,6 +95,7 @@ def scan(storage, *, now=None) -> dict:
         at = _stamp(row.get("timestamp"))
         message = row.get("message") if isinstance(row.get("message"), dict) else None
         payload = row.get("payload") if isinstance(row.get("payload"), dict) else None
+        params = row.get("params") if isinstance(row.get("params"), dict) else None
         if message is not None and isinstance(message.get("content"), list):
             for block in message["content"]:
                 if not isinstance(block, dict):
@@ -105,17 +105,25 @@ def scan(storage, *, now=None) -> dict:
                     text = str(block.get("text") or "").strip()
                     if text:
                         last_line, last_at = text, at
+                    agent_at, last_kind = at or agent_at, "agent"
                 elif kind == "tool_use" and block.get("id"):
                     calls[block["id"]] = dict(
                         name=block.get("name", ""), args=block.get("input"), at=at
                     )
+                    agent_at, last_kind = at or agent_at, "agent"
                 elif kind == "tool_result":
                     calls.pop(block.get("tool_use_id"), None)
+                    last_kind = "user"
                     if any(mark in _text(block.get("content")) for mark in BACKGROUND_MARKERS):
                         background.add(block.get("tool_use_id"))
                 elif kind == "text":
+                    last_kind = "user"
                     background.difference_update(NOTIFIED.findall(str(block.get("text") or "")))
         if message is not None and isinstance(message.get("content"), str):
+            if message.get("role") == "user":
+                last_kind = "user"
+            elif message.get("role") == "assistant":
+                agent_at, last_kind = at or agent_at, "agent"
             background.difference_update(NOTIFIED.findall(message["content"]))
         elif payload is not None:
             kind = payload.get("type")
@@ -127,18 +135,83 @@ def scan(storage, *, now=None) -> dict:
                 ).strip()
                 if text:
                     last_line, last_at = text, at
+                agent_at, last_kind = at or agent_at, "agent"
+            elif kind == "message" and payload.get("role") == "user":
+                last_kind = "user"
             elif kind in ("function_call", "custom_tool_call") and payload.get("call_id"):
                 calls[payload["call_id"]] = dict(
                     name=payload.get("name", ""), args=payload.get("arguments"), at=at
                 )
+                agent_at, last_kind = at or agent_at, "agent"
             elif kind in ("function_call_output", "custom_tool_call_output"):
                 calls.pop(payload.get("call_id"), None)
+                last_kind = "user"
+        elif params is not None and isinstance(params.get("update"), dict):
+            # Grok's update stream: a prompt opens a turn, turn_completed closes it.
+            update = params["update"]
+            kind = update.get("sessionUpdate")
+            try:
+                at = float(row.get("timestamp"))
+            except (TypeError, ValueError):
+                at = None
+            if kind == "user_message_chunk":
+                last_kind = "user"
+            elif kind in ("agent_message_chunk", "tool_call", "tool_call_update"):
+                agent_at, last_kind = at or agent_at, last_kind or "user"
+            elif kind == "turn_completed":
+                agent_at, last_kind = at or agent_at, "agent"
+            elif kind == "task_backgrounded" and update.get("task_id"):
+                background.add(update["task_id"])
+            elif kind == "task_completed":
+                snapshot = update.get("task_snapshot")
+                task = snapshot.get("task_id") if isinstance(snapshot, dict) else None
+                background.discard(task)
+        elif row.get("type") == "turn":
+            last_kind = "agent"
+    return dict(
+        last_line=last_line[:400],
+        last_at=last_at,
+        agent_at=agent_at,
+        last_kind=last_kind,
+        calls=calls,
+        background=len(background),
+    )
+
+
+def scan(storage, *, now=None) -> dict:
+    """Last write, last agent line, and unanswered tool calls from a JSONL tail."""
+    now = time.time() if now is None else now
+    path = Path(storage)
+    try:
+        stat = path.stat()
+        key = str(path)
+        cached = _PARSED.get(key)
+        stamp = (stat.st_size, stat.st_mtime_ns)
+        if cached is not None and cached[0] == stamp:
+            parsed = cached[1]
+        else:
+            with path.open("rb") as handle:
+                handle.seek(max(0, stat.st_size - TAIL_BYTES))
+                raw = handle.read()
+            parsed = _parse(raw)
+            _PARSED[key] = (stamp, parsed)
+    except OSError:
+        return dict(readable=False)
+    calls = parsed["calls"]
+    background = parsed["background"]
+    # Mid-turn: a tool call is still running, or the last row hands the turn to
+    # the model (a prompt or a tool result) and it has not gone quiet for long.
+    mid_turn = bool(calls) or (
+        parsed["last_kind"] == "user" and now - stat.st_mtime < MID_TURN_SECONDS
+    )
     result = dict(
         readable=True,
         modified=stat.st_mtime,
-        last_line=last_line[:400],
-        last_at=last_at,
-        background=len(background),
+        last_line=parsed["last_line"],
+        last_at=parsed["last_at"],
+        agent_at=parsed["agent_at"],
+        mid_turn=mid_turn,
+        background=background,
     )
     asking = [(cid, c) for cid, c in calls.items() if c["name"] in ASK_TOOLS]
     if asking:
@@ -366,6 +439,11 @@ def markdown(activity, *, now=None) -> str:
         )
         repeated = now - row.get("same_since", now) >= REPEAT_SECONDS
         note = " · same status for over an hour" if repeated else ""
+        nudged = (activity.get("nudges") or {}).get(row.get("address"))
+        if nudged:
+            note += f" · nudged {_when(nudged['nudged_at'])}" + (
+                ", supervisor told" if nudged.get("escalated_at") else ""
+            )
         last = " ".join(str(row.get("last_line") or "").split())[:160]
         lines.append(
             f"- {row['handle']} ({row['role']}): {state}, last write {_when(row['modified'])}{note}"
@@ -381,10 +459,15 @@ def markdown(activity, *, now=None) -> str:
             "started "
             f"{_when(row['created'], dated=True)}{summary}"
         )
+    from .idle import markdown as worker_time
+
+    extra = worker_time(activity)
+    if extra:
+        lines.extend(["", extra])
     return "\n".join(lines)
 
 
-def refresh(store, name, *, notify=None, now=None) -> dict:
+def refresh(store, name, *, notify=None, now=None, send=None) -> dict:
     """Rescan the team, save it, re-export when a question appears or clears, and notify once."""
     now = time.time() if now is None else now
     previous = load(store, name)
@@ -403,6 +486,12 @@ def refresh(store, name, *, notify=None, now=None) -> dict:
     value = dict(
         checked_at=now, team=rows, notified=notified, cloud=clouds, cloud_checked=cloud_checked
     )
+    try:
+        from . import idle
+
+        value.update(idle.process(store, name, snapshot, rows, previous, now=now, send=send))
+    except Exception:
+        value.update(idle_time=previous.get("idle_time", {}), nudges=previous.get("nudges", {}))
     _save(store, name, value)
     if sorted(asking) != sorted(
         f"{row['address']}:{row['asking']['id']}"

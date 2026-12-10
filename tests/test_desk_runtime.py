@@ -187,7 +187,7 @@ def test_worker_stop_reaches_owned_watch_and_busy_state(tmp_path):
     store.create("desk", [{"tool": "codex", "session_id": "ops", "storage": "log"}], str(tmp_path))
     location = runtime.folder(store, "desk")
 
-    def watcher(store, name, interval, stop, activity):
+    def watcher(store, name, interval, stop, activity, dormancy=None):
         import json
 
         activity["busy"] = True
