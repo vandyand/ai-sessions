@@ -5,6 +5,13 @@
 - **`cloudwork run [--cpu N --mem SIZE --minutes M ...] -- COMMAND ARGS...`** runs a command through the job queue as if you ran it directly: one line says why it waits and the ETA, then the output streams live and `cloudwork run` exits with the command's exit code (130 after Ctrl+C, which cancels only the job's own processes). On this PC the command runs exactly as given, without a shell, in the current folder and with the caller's exact environment (PATH, VIRTUAL_ENV, CONDA_*, PYTHONPATH, everything), passed by process inheritance and never written to disk. `--where auto|NAME` runs it in that machine's own environment and streams the log back over SSH. Defaults: 2 CPUs, 4G, 30 minutes, local.
 - **Watchdog for heavy work outside the queue** (`cloudwork watchdog status|start|stop|exempt|unexempt|release`). A hidden single-instance loop per machine takes one pass over the process table every 30 seconds and flags process trees outside the queue that average more than 4 CPUs over 5 minutes or hold more than 8G. It attributes each tree to the agent session that started it, sends that session one message pointing at `cloudwork run`, records it, and counts the tree in the machine's load for the scheduler. It is message-only by default and never stops or slows anything. Capping (`"cap": true`) is opt-in and EXPERIMENTAL. Exempt: user-started work outside any session, queue jobs, ai-sessions loops, harnesses, other users' and system processes, and configured patterns. `status` adds a 24-hour summary of heavy CPU-minutes run through the queue versus outside it, per session and project. It is on for this PC by default (`"watchdog"` in machines.json; other machines opt in) and costs about 0.25% of one core. `cloudwork machines` lists the flagged trees.
 - Job history lines now record the owner, the owner's handle and the folder.
+## 3.38.2 — 2026-12-10
+
+- **Desk background processes no longer search every Claude project folder on each pass.** A watched session's transcript location is reused while the file exists.
+
+## 3.38.1 — 2026-12-10
+
+- **Desk background processes stop burning CPU while idle.** Each re-read `stop.json` ten times a second from every waiting thread and checked for discussions every second, which cost up to most of a core per desk. The stop file is now re-read only when it changes, waits check it about once a second, and discussions are checked every 5 seconds.
 
 ## 3.38.0 — 2026-12-10
 
