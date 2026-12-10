@@ -302,6 +302,8 @@ class HarnessAdapter:
     )
     # Launch arguments that switch off a question dialog which blocks the session.
     no_question_args: tuple[str, ...] = ()
+    # Records "trusted" for folders in the harness's own trust file before a launch.
+    trust_folders: object = None
     publish_name: PublishNameHook | Unsupported = Unsupported("rename is not supported")
     inspect_liveness: LivenessHook | Unsupported = Unsupported("liveness is not installed")
     prepare_target: PrepareTargetHook | Unsupported = Unsupported(

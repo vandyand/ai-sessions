@@ -304,11 +304,14 @@ def _save(store, name, value) -> None:
     os.replace(temp, path)
 
 
-def _when(stamp) -> str:
+def _when(stamp, *, dated: bool = False) -> str:
     from .time_format import EASTERN
 
     local = datetime.fromtimestamp(stamp, timezone.utc).astimezone(EASTERN)
-    return local.strftime("%I:%M %p").lstrip("0") + " ET"
+    text = local.strftime("%I:%M %p").lstrip("0") + " ET"
+    if dated and local.date() != datetime.now(EASTERN).date():
+        text = local.strftime("%b ") + str(local.day) + ", " + text
+    return text
 
 
 def asking_text(row, *, now=None) -> str:
@@ -369,7 +372,7 @@ def markdown(activity, *, now=None) -> str:
         summary = f". {row['summary']}" if row.get("summary") else ""
         lines.append(
             f"- {row['name']} ({row['harness']} cloud worker): {state}, started "
-            f"{_when(row['created'])}{summary}"
+            f"{_when(row['created'], dated=True)}{summary}"
         )
     return "\n".join(lines)
 

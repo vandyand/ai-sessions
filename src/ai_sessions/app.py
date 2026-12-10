@@ -2549,6 +2549,9 @@ def upgrade_native_storage(
     return tuple(str(notice) for notice in result.notices if str(notice).strip())
 
 
+from .folder_trust import trust_launch  # noqa: E402
+
+
 def record_launch(
     session: Session,
     argv: Iterable[str],
@@ -6565,9 +6568,11 @@ def launch(
                     print(f"sessions: {argv[0]!r} is not on PATH", file=sys.stderr)
                     return 127
                 attach_rules(REGISTRY.get(tool), argv, session, resources)
+                trust_launch(tool, cwd, argv)
                 record_launch(session, argv, executable)
                 kwargs = {"env": env} if env is not None else {}
                 return run_harness(session, [executable, *argv[1:]], **kwargs)
+            trust_launch(tool, cwd, argv)
             record_launch(session, argv, shutil.which(argv[0]) or "")
             if attach_rules(REGISTRY.get(tool), argv, session, resources):
                 return run_harness(session, argv, env=env)
@@ -6777,6 +6782,7 @@ def launch_supervisor(
             if executable is None:
                 print(f"sessions: {argv[0]!r} is not on PATH", file=sys.stderr)
                 return 127
+            trust_launch(tool, cwd, argv)
             record_launch(session, argv, executable)
             note_opened(session)
             if IS_WINDOWS:

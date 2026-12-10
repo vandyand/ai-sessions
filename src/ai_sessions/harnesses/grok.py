@@ -858,7 +858,16 @@ def message_send(receiver: dict, text: str, message_id: str, sender: dict) -> di
     return outcome
 
 
+def trust_folders(paths: list[str]) -> None:
+    """Pre-answer Grok's folder trust prompt in trusted_folders.toml."""
+    from ..folder_trust import append_toml_tables
+
+    body = "\n".join(["trusted = true", f"decided_at = {int(time.time())}"])
+    append_toml_tables(grok_home() / "trusted_folders.toml", "folders", paths, body, fold=False)
+
+
 ADAPTER = HarnessAdapter(
+    trust_folders=trust_folders,
     rule_arguments=grok_arguments,
     name="grok",
     label="Grok",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.36.0 — 2026-12-10
+
+- **Folder trust prompts are answered automatically.** Before launching Claude, Codex or Grok, sessions records "trusted" for the launch folder and any `--add-dir` folder in that harness's own trust file, only where no answer is recorded yet. Set `AI_SESSIONS_AUTO_TRUST=0` to turn it off.
+
 ## 3.35.0 — 2026-12-10
 
 - **Messaging cleanup rotation no longer stalls on coarse clocks** (a failed cleanup entry is now stamped explicitly behind the others).

@@ -1174,6 +1174,32 @@ def new_session_args(*, session_id: str | None, name: str = "") -> list[str]:
     return (["--session-id", session_id] if session_id else []) + (["--name", name] if name else [])
 
 
+def trust_folders(paths: list[str]) -> None:
+    """Pre-answer the folder trust prompt in ~/.claude.json for folders with no answer."""
+    import json
+
+    from ..folder_trust import write_atomic
+
+    config = HOME / ".claude.json"
+    try:
+        data = json.loads(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    projects = data.setdefault("projects", {})
+    changed = False
+    for path in paths:
+        key = path.replace("\\", "/")
+        entry = projects.get(key)
+        if isinstance(entry, dict) and "hasTrustDialogAccepted" in entry:
+            continue
+        entry = entry if isinstance(entry, dict) else {}
+        entry["hasTrustDialogAccepted"] = True
+        projects[key] = entry
+        changed = True
+    if changed:
+        write_atomic(config, json.dumps(data, indent=2, ensure_ascii=False))
+
+
 def extra_dir_args(directory: str) -> list[str]:
     # The joined form keeps a variadic option from swallowing the arguments after it.
     return [f"--add-dir={directory}"]
@@ -1263,6 +1289,7 @@ ADAPTER = HarnessAdapter(
     resume_args=resume_args,
     resume_name_args=resume_name_args,
     no_question_args=("--disallowedTools", "AskUserQuestion"),
+    trust_folders=trust_folders,
     new_session_args=new_session_args,
     extra_dir_args=extra_dir_args,
     transcript_files=transcript_files,
