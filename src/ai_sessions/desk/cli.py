@@ -721,10 +721,11 @@ def main(argv=None) -> int:
                 else "\n".join(row["name"] for row in rows) or "No project desks yet."
             )
         elif args.action == "activity":
-            from .activity import markdown, team
+            from .activity import cloud, load, markdown, team
 
             snapshot = store.get(args.name)
-            value = dict(checked_at=time.time(), team=team(snapshot))
+            clouds, _ = cloud(snapshot, previous=load(store, args.name))
+            value = dict(checked_at=time.time(), team=team(snapshot), cloud=clouds)
             if args.json:
                 print(json.dumps(dict(name=args.name, **value), ensure_ascii=False))
             else:

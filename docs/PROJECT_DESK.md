@@ -378,3 +378,12 @@ other work continues. Claude Code team sessions also launch with the
 AskUserQuestion dialog switched off, since it blocks the session until answered.
 Message headers say the same. `AI_SESSIONS_TEAM_RULE=0` turns this off.
 
+## Cloud workers
+
+Team activity also lists cloud workers (`cloudwork`) started in the last three
+days by any watched session, with their state. The Desk fetches their remote
+state at most every five minutes. When one waits on a question, a permission or
+a blocker, the session that started it gets one message saying so; it answers
+with `cloudwork steer NAME MESSAGE`. Watch the session that starts cloud work
+(`ses desk sources NAME --add HANDLE`) so its workers appear.
+

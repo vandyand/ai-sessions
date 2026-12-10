@@ -147,7 +147,7 @@ def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> lis
     return steps
 
 
-def command(steps: list[list[str]], *, window: str = "0") -> list[str]:
+def command(steps: list[list[str]], *, window: str = "new") -> list[str]:
     argv = [shutil.which("wt") or "wt", "-w", window]
     if window == "new":
         argv.append("--maximized")
@@ -173,7 +173,6 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--preview", action="store_true", help="label the panes without opening any session"
     )
-    parser.add_argument("--new-window", action="store_true", help="open in a new window")
     parser.add_argument(
         "--dry-run", action="store_true", help="print the plan instead of opening it"
     )
@@ -197,5 +196,7 @@ def main(argv=None) -> int:
     if os.name != "nt":
         print("ses layout: needs Windows Terminal", file=sys.stderr)
         return 2
-    subprocess.Popen(command(steps, window="new" if args.new_window else "0"))
+    # Always a new window: Windows Terminal numbers panes across a whole window, so in a
+    # window that already has tabs the numbered splits would land on the wrong panes.
+    subprocess.Popen(command(steps, window="new"))
     return 0

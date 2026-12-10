@@ -25,6 +25,9 @@ STALL_SECONDS = 10 * 60
 REPEAT_SECONDS = 60 * 60
 INTERVAL = 60
 FILE = "activity.json"
+CLOUD_REFRESH = 5 * 60
+CLOUD_DAYS = 3
+CLOUD_NEEDS = {"question", "blocked", "permission"}
 BACKGROUND_MARKERS = ("Async agent launched", "running in background")
 NOTIFIED = re.compile(r"<task-notification>.*?<tool-use-id>([^<]+)</tool-use-id>", re.S)
 
@@ -190,6 +193,99 @@ def team(snapshot, *, previous=None, now=None) -> list[dict]:
     return rows
 
 
+def _cloud_refresh(worker):
+    from ..cloudwork.cli import refresh as fetch
+
+    return fetch(worker)
+
+
+def cloud(snapshot, *, previous=None, now=None, refresh_fn=None, notify=None):
+    """Cloud workers started by a watched session in the last few days.
+
+    Remote state is fetched at most every five minutes. When a worker starts
+    waiting on a question, a permission or a blocker, the session that started
+    it is told once, since it can answer with `cloudwork steer`.
+    """
+    from ..cloudwork import store as cloud_store
+
+    now = time.time() if now is None else now
+    previous = previous or {}
+    owners = {
+        f"{source['tool']}:{source['session_id']}"
+        for source in snapshot.get("sources", [])
+        if source.get("tool") and source.get("session_id")
+    }
+    try:
+        workers = [
+            worker
+            for worker in cloud_store.load().values()
+            if worker.owner in owners and now - worker.created <= CLOUD_DAYS * 86400
+        ]
+    except Exception:
+        return [], previous.get("cloud_checked", 0)
+    due = now - previous.get("cloud_checked", 0) >= CLOUD_REFRESH
+    rows = []
+    for worker in sorted(workers, key=lambda item: item.created):
+        if due and worker.state not in ("done", "error"):
+            try:
+                worker = (refresh_fn or _cloud_refresh)(worker)
+            except Exception:
+                pass
+            if worker.state in CLOUD_NEEDS and worker.notified_state != worker.state:
+                try:
+                    (notify or _tell_owner)(worker)
+                    worker = cloud_store.update(worker.name, notified_state=worker.state)
+                except Exception:
+                    pass
+        rows.append(
+            dict(
+                name=worker.name,
+                harness=worker.harness,
+                state=worker.state,
+                summary=" ".join(str(worker.summary or "").split())[:200],
+                created=worker.created,
+                url=worker.url,
+            )
+        )
+    return rows, (now if due else previous.get("cloud_checked", 0))
+
+
+def _tell_owner(worker) -> None:
+    """Message the session that started a cloud worker, if it is reachable."""
+    from ..messaging import cli as messaging
+
+    tool, _, session_id = str(worker.owner).partition(":")
+    matches = [
+        row
+        for row in messaging.reachable(enrich=False)
+        if row.get("home")
+        and row.get("generation")
+        and row.get("tool") == tool
+        and row.get("session_id") == session_id
+    ]
+    if len(matches) != 1:
+        return
+    sender = {"tool": "system", "session_id": "desk", "name": "Desk"}
+    key = f"desk:cloud:{worker.name}:{worker.state}:{worker.created}"
+    message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+    metadata = dict(message_id=message_id, sender=sender, recipient=messaging._address(matches[0]))
+    text = (
+        f"Cloud worker {worker.name} ({worker.harness}) is waiting: {worker.state}. "
+        f"{worker.summary} Answer it with cloudwork steer {worker.name} MESSAGE; your standing "
+        "approval covers routine answers. Raise it on the Desk only if it needs the user."
+    )
+    body = "\n".join(
+        [
+            "[ai-sessions message from a teammate session]",
+            json.dumps(metadata, ensure_ascii=False),
+            "[message text]",
+            text,
+            "[end peer message]",
+        ]
+    )
+    messaging.deliver(matches[0], body, message_id, sender)
+
+
 def _path(store, name) -> Path:
     return store.folder(name) / FILE
 
@@ -234,7 +330,8 @@ def markdown(activity, *, now=None) -> str:
     """The 'Waiting on you' and 'Team activity' blocks for review.md."""
     now = time.time() if now is None else now
     rows = activity.get("team", [])
-    if not rows:
+    clouds = activity.get("cloud", [])
+    if not rows and not clouds:
         return ""
     lines = []
     asking = [row for row in rows if row.get("asking")]
@@ -265,6 +362,15 @@ def markdown(activity, *, now=None) -> str:
             f"- {row['handle']} ({row['role']}): {state}, last write {_when(row['modified'])}{note}"
             + (f". Last: {last}" if last else "")
         )
+    for row in clouds:
+        state = row["state"]
+        if state in CLOUD_NEEDS:
+            state += f" (needs an answer: cloudwork steer {row['name']})"
+        summary = f". {row['summary']}" if row.get("summary") else ""
+        lines.append(
+            f"- {row['name']} ({row['harness']} cloud worker): {state}, started "
+            f"{_when(row['created'])}{summary}"
+        )
     return "\n".join(lines)
 
 
@@ -283,7 +389,10 @@ def refresh(store, name, *, notify=None, now=None) -> dict:
                 notified.append(key)
             except Exception:
                 pass
-    value = dict(checked_at=now, team=rows, notified=notified)
+    clouds, cloud_checked = cloud(snapshot, previous=previous, now=now)
+    value = dict(
+        checked_at=now, team=rows, notified=notified, cloud=clouds, cloud_checked=cloud_checked
+    )
     _save(store, name, value)
     if sorted(asking) != sorted(
         f"{row['address']}:{row['asking']['id']}"
