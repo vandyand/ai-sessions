@@ -7083,7 +7083,7 @@ def build_parser() -> argparse.ArgumentParser:
               ses recent NAME                      recently launched sessions
 
             Commands (each has --help): new, list, open, recent, project, handle,
-            whoami (same as identify), detach, send, reply, thread, messaging, desk,
+            whoami (same as identify), detach, layout, send, reply, thread, messaging, desk,
             workspace, delete, restart/reset. Separate tool: cloudwork --help.
             """
         ),
@@ -7350,6 +7350,10 @@ def _main(argv: list[str] | None = None) -> int:
         return identify(raw[1:])
     if raw and raw[0] == "detach":
         return detach_main(raw[1:])
+    if raw and raw[0] == "layout":
+        from .layout import main as layout_main
+
+        return layout_main(raw[1:])
     if raw and raw[0] in ("list", "open", "project", "handle", "whoami", "recent"):
         from .handles_cli import main as handles_main
 
@@ -7588,6 +7592,16 @@ def _main(argv: list[str] | None = None) -> int:
         item = choose_reattach(sessions)
         if item is None:
             return 1
+        if args.launch_tool and args.launch_tool != item.tool:
+            if supports_launch_tool(item, args.launch_tool):
+                item = replace(item, launch_tool=args.launch_tool)
+                return open_again(item, launch_config, state, sessions, args.dry_run)
+            print(
+                f"sessions: {display_title(item)!r} cannot be copied to "
+                f"{tool_label(args.launch_tool, short=False)}; reattaching it in "
+                f"{tool_label(item.tool, short=False)}.",
+                file=sys.stderr,
+            )
         return open_again(item, launch_config, state, sessions, args.dry_run)
 
     if args.reopen:
