@@ -77,6 +77,8 @@ def call(
     payload = _payload(host, payload)
     if op == "launch":
         payload["runner_source"] = runner_source()
+    if op == "probe" and source is None and "sampler" not in payload:
+        payload["sampler"] = watchdog_source()  # names the top CPU consumers, same call
     kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         result = run(

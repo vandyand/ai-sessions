@@ -199,5 +199,88 @@ class LoadGateTests(unittest.TestCase):
         self.assertEqual(result.starts, [("a", "box")])
 
 
+class CeilingTests(unittest.TestCase):
+    """Budget caps what queue jobs hold; the ceiling caps the machine's total use."""
+
+    def local(self, ceiling=0.9):
+        return Machine("local", "windows", 32, 65536, 1, 11264, 0.5, ceiling)
+
+    def test_todays_busy_pc_admits_a_small_job_under_the_ceiling(self):
+        # 25.6 of 32 CPUs busy with work outside the queue, no queue jobs, a 2-CPU job.
+        m = self.local()
+        room = {"local": Res(28.8 - 25.6, 65536 * 0.9 - 30000)}
+        result = plan([job("x", cpu=2, mem=256)], [], [m], room, NOW)
+        self.assertEqual(result.starts, [("x", "local")])
+        # The old rule (headroom = cpus x budget - load = 16 - 25.6) admitted nothing.
+        old = plan([job("x", cpu=2)], [], [m], {"local": Res(0.0, 4000)}, NOW)
+        self.assertEqual(old.starts, [])
+
+    def test_load_above_the_ceiling_blocks_and_names_the_machine(self):
+        m = self.local(ceiling=0.85)  # 27.2: 25.6 + 2 does not fit
+        room = {"local": Res(27.2 - 25.6, 20000)}
+        result = plan([job("x", cpu=2)], [], [m], room, NOW)
+        self.assertEqual(result.starts, [])
+        self.assertEqual(result.busy, {"x": "local"})
+        self.assertEqual(result.reservations["x"], ("local", NOW))
+
+    def test_running_reservations_count_against_the_ceiling(self):
+        m = self.local()
+        # 18 CPUs of outside load leaves 10.8 under the ceiling; 10 are reserved already.
+        result = plan(
+            [job("x", cpu=2)],
+            [running("r", 10, 30, on="local")],
+            [m],
+            {"local": Res(10.8, 30000)},
+            NOW,
+        )
+        self.assertEqual(result.starts, [])
+        self.assertIn("x", result.busy)
+
+    def test_budget_still_caps_queue_jobs_on_an_idle_machine(self):
+        m = self.local()
+        result = plan(
+            [job("x", cpu=2)],
+            [running("r", 15, 30, on="local")],
+            [m],
+            {"local": Res(28.8, 50000)},
+            NOW,
+        )
+        self.assertEqual(result.starts, [])
+        self.assertEqual(result.waiting["x"], "waiting for budget to free up")
+        self.assertNotIn("x", result.busy)
+
+    def test_memory_ceiling(self):
+        m = self.local()
+        result = plan([job("x", cpu=1, mem=8000)], [], [m], {"local": Res(20, 5000)}, NOW)
+        self.assertEqual(result.starts, [])
+        self.assertIn("x", result.busy)
+
+
+class PinnedHintTests(unittest.TestCase):
+    def test_pinned_job_says_which_machine_could_start_it_now(self):
+        elite = box("elite", cpus=6, budget=0.75)
+        pro = box("pro", cpus=6, budget=0.75, os="windows")
+        room = {"elite": Res(0.5, 9000), "pro": Res(4.5, 20000)}
+        result = plan([job("x", cpu=2, where="elite")], [], [elite, pro], room, NOW)
+        self.assertEqual(result.starts, [])
+        self.assertEqual(
+            result.hints["x"],
+            "pinned to elite; pro could start it now (resubmit with --where auto)",
+        )
+
+    def test_no_hint_when_no_other_machine_fits(self):
+        elite = box("elite", cpus=6, budget=0.75)
+        pro = box("pro", cpus=6, budget=0.75, os="windows")
+        room = {"elite": Res(0.5, 9000), "pro": Res(1, 20000)}
+        result = plan([job("x", cpu=2, where="elite")], [], [elite, pro], room, NOW)
+        self.assertEqual(result.hints, {})
+        # A machine that lacks one of the job's needs is not offered either.
+        room["pro"] = Res(4.5, 20000)
+        pinned = job("y", cpu=2, where="elite", needs=("uv",))
+        caps = {"pro": frozenset(), "elite": frozenset({"uv"})}
+        result = plan([pinned], [], [elite, pro], room, NOW, capabilities=caps)
+        self.assertEqual(result.hints, {})
+
+
 if __name__ == "__main__":
     unittest.main()

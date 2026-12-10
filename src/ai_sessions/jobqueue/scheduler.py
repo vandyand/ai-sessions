@@ -4,9 +4,16 @@ Integer priorities 1-10 (10 highest), first come first served among equals,
 with EASY backfill. The first job that cannot start gets a reservation on one
 machine at the earliest time enough budget frees up (from the running jobs'
 start plus estimated minutes). A later job may start now only if it fits in the
-free budget and the machine's measured free CPU and memory, and either finishes
-(by its estimate) before that reservation or leaves the resources the
-reservation needs untouched. Each machine holds at most one reservation.
+free budget and under the machine's ceiling, and either finishes (by its
+estimate) before that reservation or leaves the resources the reservation needs
+untouched. Each machine holds at most one reservation.
+
+Two limits per machine. The *budget* caps what queue jobs hold together (the
+sum of their reservations, at most budget x capacity). The *ceiling* caps the
+machine's total use after a start: load outside the queue + every queue
+reservation + the new job <= ceiling x capacity. Other people's work therefore
+counts against the ceiling, not the budget, so a machine busy with its owner's
+work still takes queue jobs while it has idle cores under the ceiling.
 
 A job past its estimate is not stopped; it is expected to finish "soon": 25%
 past its estimate, or a minute from now if that has passed too. A waiting job
@@ -18,7 +25,7 @@ measured load, and applies the plan.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 MIN_PRIORITY, MAX_PRIORITY, DEFAULT_PRIORITY = 1, 10, 5
 DEFAULT_AGING_MINUTES = 30.0
@@ -61,7 +68,8 @@ class Machine:
     mem: float  # MB
     gpus: int = 0
     vram: float = 0.0  # MB
-    budget: float = 1.0
+    budget: float = 1.0  # share queue jobs may hold together (their reservations)
+    ceiling: float = 1.0  # share the whole machine may use after a start (everyone's load)
 
     @property
     def usable(self) -> Res:
@@ -90,6 +98,8 @@ class Plan:
     waiting: dict[str, str] = field(default_factory=dict)  # id -> why it did not start
     priority: dict[str, int] = field(default_factory=dict)  # id -> effective priority
     skipped: dict[str, str] = field(default_factory=dict)  # id -> machines skipped for needs
+    busy: dict[str, str] = field(default_factory=dict)  # id -> machine whose ceiling blocks it
+    hints: dict[str, str] = field(default_factory=dict)  # id -> what would let it start sooner
 
 
 def effective_priority(job: Job, now: float, aging_minutes: float) -> int:
@@ -160,13 +170,18 @@ def plan(
     now: float,
     aging_minutes: float = DEFAULT_AGING_MINUTES,
     capabilities: dict | None = None,
+    hint_measured: dict[str, Res] | None = None,
 ) -> Plan:
     """Decide starts and reservations for one dispatcher pass.
 
-    ``measured`` is each machine's actually free CPU and memory right now (None
-    when it could not be read); a machine starts nothing it cannot measure.
+    ``measured`` is each machine's room under its ceiling for queue work: ceiling x
+    capacity minus the measured load outside the queue (None when it could not be
+    read; a machine starts nothing it cannot measure). Running queue jobs' reservations
+    come off it here, so a job is counted once, at its reservation.
     ``capabilities`` (machine -> capability names, or None when unknown) keeps jobs
     off machines that lack one of their ``needs``; ``Plan.skipped`` says which.
+    ``hint_measured`` (same form as ``measured``, possibly a few minutes old) is used only
+    to tell a pinned job which other machines could start it now (``Plan.hints``).
     """
     result = Plan()
     by_name = {m.name: m for m in machines}
@@ -176,7 +191,13 @@ def plan(
         if job.machine in free:
             free[job.machine] = free[job.machine] - job.need
             releases[job.machine].append((expected_end(job, now), job.need))
-    actual = {name: measured.get(name) for name in free}
+    actual: dict[str, Res | None] = {}
+    for name in free:
+        room = measured.get(name)
+        if room is not None:
+            held = by_name[name].usable - free[name]  # running queue jobs' reservations
+            room = Res(room.cpu - held.cpu, room.mem - held.mem, room.gpu, room.vram)
+        actual[name] = room
     reserved: dict[str, tuple[float, Res]] = {}  # machine -> (time, resources left at that time)
 
     def startable(job: Job, machine: Machine) -> str:
@@ -192,6 +213,15 @@ def plan(
             if now + job.minutes * 60 > at and not job.need.fits_in(spare):
                 return "reservation"
         return ""
+
+    def could_start(job: Job, machine: Machine) -> bool:
+        if actual.get(machine.name) is not None:
+            return not startable(job, machine)
+        room = (hint_measured or {}).get(machine.name)
+        if room is None or not job.need.fits_in(free[machine.name]):
+            return False
+        held = machine.usable - free[machine.name]
+        return job.need.cpu <= room.cpu - held.cpu + 1e-9 and job.need.mem <= room.mem - held.mem
 
     def preference(job: Job, machine: Machine) -> tuple:
         room = free[machine.name] - job.need
@@ -210,7 +240,11 @@ def plan(
     for job in order:
         result.priority[job.id] = effective_priority(job, now, aging_minutes)
         reasons = {m.name: eligible(job, m, capabilities) for m in machines}
-        skipped = [f"{n}: {why}" for n, why in reasons.items() if why.startswith("missing ")]
+        skipped = [
+            f"{n} lacks {why.removeprefix('missing ')}"
+            for n, why in reasons.items()
+            if why.startswith("missing ")
+        ]
         if skipped:
             result.skipped[job.id] = "; ".join(skipped)
         candidates = [by_name[name] for name, why in reasons.items() if not why]
@@ -220,6 +254,20 @@ def plan(
             continue
         blocks = {m.name: startable(job, m) for m in candidates}
         ready = [m for m in candidates if not blocks[m.name]]
+        if not ready and job.where not in ("", "auto"):
+            unpinned = replace(job, where="auto")
+            others = [
+                m.name
+                for m in machines
+                if m.name != job.where
+                and not eligible(unpinned, m, capabilities)
+                and could_start(job, m)
+            ]
+            if others:
+                result.hints[job.id] = (
+                    f"pinned to {job.where}; {', '.join(others)} could start it now "
+                    "(resubmit with --where auto)"
+                )
         if ready:
             machine = min(ready, key=lambda m: preference(job, m))
             name = machine.name
@@ -256,6 +304,8 @@ def plan(
         reserved[name] = (at, spare)
         result.reservations[job.id] = (name, at)
         why = blocks[name]
+        if why == "load":
+            result.busy[job.id] = name
         result.waiting[job.id] = {
             "budget": "waiting for budget to free up",
             "load": "machine busy (measured load)",

@@ -379,8 +379,12 @@ among equals. A job that cannot start reserves the earliest time enough budget
 frees up (running jobs' start + estimated minutes); later jobs start now only if
 they fit and either finish before that reservation (by estimate) or leave the
 reserved resources untouched. Every 30 minutes of waiting adds 1 to a job's
-priority, up to 10. A job also waits while the machine's measured load leaves
-too little room within its budget (other people use these machines).
+priority, up to 10. A job also waits while the machine is busy: everything in
+use there (other people's work included) plus queue reservations plus the job
+must stay under the machine's ceiling (e.g. 0.9 x 32 = 28.8 CPUs on this PC).
+`cloudwork queue` then names the load: "local busy: 25.6/32 CPUs in use (ceiling
+27.2, job needs 2); top: WSL 3.5, System 3.3, ...; queue jobs 0". A job pinned
+with --where NAME is told when another machine could start it now.
 
 Limits: the OS stops a job that uses more than 1.5x its --mem ("stopped:
 exceeded memory"). CPU is capped at --cpu cores. Jobs past their time estimate
@@ -393,14 +397,23 @@ set, and once when it runs past 1.5x its --minutes estimate. So start long work,
 take your next task, and let the messages call you back."""
 
 MACHINES_DESCRIPTION = """\
-Show each queue machine: OS, how it is reached, capacity, budget (the share of CPU
-and RAM queue jobs may use together), what running queue jobs hold, and a live load
-measurement over SSH.
+Show each queue machine: OS, how it is reached, capacity, budget, ceiling, what
+running queue jobs hold, and a live load measurement over SSH with the top CPU
+consumers.
 
-The measured headroom is what may start now: CPU = cpus x budget - current load;
-memory = available - total x (1 - budget). Other people's work counts, so a busy
-machine shows e.g. 'actual load 1.3/2 CPUs leaves 0.2 CPU ... within the 0.75 budget'
-and jobs wait or go elsewhere.
+Two limits per machine (shares of CPUs and RAM, 0-1):
+  budget    what queue jobs may hold together (the sum of their --cpu/--mem).
+  ceiling   the most of the machine in use, by anyone, after a job starts:
+            load outside the queue + queue reservations + the job <= ceiling.
+            Defaults: local 0.9, elite and pro 0.75 (someone works at them),
+            hetzner-1/2 0.85, others 0.85.
+A job starts only within both, so a machine busy with other work still takes queue
+jobs while it has idle cores under its ceiling. Each machine shows e.g. '25.6/32 CPUs
+in use, 34.0/63.9G memory (ceiling 0.9 = 28.8 CPUs); 3.2 CPU free for queue jobs now
+;
+top: WSL 3.5, System 3.3, python sc2 collector 2.6, codex x2 2.0'. "background (not
+visible)" is CPU this user cannot attribute: session-0 services, other users'
+processes and kernel time.
 
 --check gathers capabilities in one SSH round trip per machine, all machines in
 parallel: OS, CPUs, RAM, free disk on the job volume, GPU and VRAM, the harnesses
@@ -425,8 +438,8 @@ harnesses are skipped. It never signs in: at the end it prints what you must do 
 hand on that machine (sign in, `gh auth login`). Use --dry-run first.
 
 Machines are defined in machines.json in the cloudwork folder (written with the
-defaults on first use): os, cpus, mem, gpus, vram, budget, hops (ssh aliases to chain;
-[] = this PC), python, base. Edit it to add or retune a machine."""
+defaults on first use): os, cpus, mem, gpus, vram, budget, ceiling, hops (ssh aliases
+to chain; [] = this PC), python, base. Edit it to add or retune a machine."""
 
 MACHINES_EPILOG = """\
 Examples:
@@ -524,8 +537,12 @@ Exempt: work the user started outside any agent session, queue jobs, ai-sessions
 own background loops, the agent harnesses, other users' and system processes, and
 patterns added with `exempt`.
 
-status shows the tracked trees and a compliance summary: CPU-minutes over the last
---hours (24) run through the queue versus outside it, per session and project.
+status shows the tracked trees, then "not flagged (exempt) right now": what else
+uses 0.5 CPU or more (user and no-session work, the harnesses, WSL, System, and
+background this user cannot see), from one load probe, so a busy machine with
+nothing flagged still shows where its CPUs went. Then a compliance summary:
+CPU-minutes over the last --hours (24) run through the queue versus outside it, per
+session and project.
 
 Settings live in each machine's machines.json entry as "watchdog": true/false or an
 object: enabled, cpu (4), minutes (5), mem ("8G"), mem_minutes (1), exempt (a list of

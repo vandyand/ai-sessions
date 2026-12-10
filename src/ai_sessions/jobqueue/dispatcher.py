@@ -29,6 +29,7 @@ from . import capabilities as capability_cache
 from . import machines as machine_config
 
 INTERVAL = 30.0
+HINT_PROBE_SECONDS = 300.0  # how often a pinned job's other machines are measured, for hints
 IDLE_EXIT = 15 * 60
 CLIENT_LAUNCH_TIMEOUT = 120.0
 
@@ -119,10 +120,17 @@ def launch_payload(record: store.Job, host) -> dict:
     )
 
 
-def apply_status(job: store.Job, status: dict) -> None:
+def apply_status(job: store.Job, status: dict, now: float | None = None) -> None:
+    now = time.time() if now is None else now
     for key in ("reason", "exit_code", "summary", "branch", "pushed", "peak_mem_mb"):
         if key in status and status[key] is not None:
             setattr(job, key, status[key])
+    seconds = status.get("cpu_seconds")
+    if seconds is not None:
+        span = now - job.cpu_read_at if job.cpu_read_at else 0.0
+        if job.cpu_seconds is not None and span >= 1:
+            job.cpu_rate = round(max(0.0, float(seconds) - float(job.cpu_seconds)) / span, 2)
+        job.cpu_read_at = now
     for key in ("cpu_seconds", "elapsed", "folder"):
         if status.get(key) is not None:
             setattr(job, key, status[key])
@@ -132,20 +140,49 @@ def apply_status(job: store.Job, status: dict) -> None:
     job.state = state
 
 
-def headroom(spec: scheduler.Machine, probe: dict) -> scheduler.Res:
-    """What may start now by measurement: the budget's share of the machine minus what is
-    actually in use (by anyone, including other queue jobs).
+def queue_use(jobs) -> scheduler.Res:
+    """What running queue jobs on one machine measurably use now, within their
+    reservations: CPU from the rate of their CPU seconds between status reads, memory from
+    their peak. Unknown counts as 0, so their use stays in the outside load (careful)."""
+    cpu = mem = 0.0
+    for job in jobs:
+        cpu += min(float(job.cpu_rate or 0.0), float(job.cpu))
+        mem += min(float(job.peak_mem_mb or 0.0), float(job.mem_mb))
+    return scheduler.Res(round(cpu, 2), round(mem, 1))
 
-    CPU: cpus x budget - load. Memory: available - total x (1 - budget), so the
-    share outside the budget always stays free for the machine's own users.
-    """
+
+def load_of(spec: scheduler.Machine, probe: dict, used: scheduler.Res | None = None) -> dict:
+    """The machine's measured use against its ceiling. ``used`` is what running queue jobs
+    measurably use (queue_use); it comes off the measured load so those jobs count once,
+    at their reservation, in the scheduler. CPU load includes what flagged heavy trees
+    hold beyond their current use (watchdog_hold)."""
+    used = used or scheduler.Res()
     cpus = float(probe.get("cpus") or spec.cpus)
     load = max(0.0, cpus - float(probe.get("cpu_free", 0))) + watchdog_hold(probe)
     total = float(probe.get("mem_total_mb") or spec.mem)
-    available = float(probe.get("mem_free_mb", 0))
+    mem_used = max(0.0, total - float(probe.get("mem_free_mb", 0)))
+    return dict(
+        cpus=cpus,
+        load=round(load, 2),
+        outside_cpu=round(max(0.0, load - min(used.cpu, load)), 2),
+        ceiling_cpu=round(cpus * spec.ceiling, 2),
+        mem_total=total,
+        mem_used=round(mem_used, 1),
+        outside_mem=round(max(0.0, mem_used - min(used.mem, mem_used)), 1),
+        ceiling_mem=round(total * spec.ceiling, 1),
+    )
+
+
+def headroom(
+    spec: scheduler.Machine, probe: dict, used: scheduler.Res | None = None
+) -> scheduler.Res:
+    """Room under the machine's ceiling for queue work: ceiling x capacity minus the load
+    outside the queue (by anyone else). The scheduler takes running queue jobs'
+    reservations off it and keeps their sum within the budget."""
+    info = load_of(spec, probe, used)
     return scheduler.Res(
-        round(max(0.0, cpus * spec.budget - load), 2),
-        round(max(0.0, available - total * (1 - spec.budget)), 1),
+        round(max(0.0, info["ceiling_cpu"] - info["outside_cpu"]), 2),
+        round(max(0.0, info["ceiling_mem"] - info["outside_mem"]), 1),
     )
 
 
@@ -164,28 +201,114 @@ def watchdog_hold(probe: dict) -> float:
     return round(hold, 2)
 
 
-def busy_text(spec: scheduler.Machine, probe: dict) -> str:
-    room = headroom(spec, probe)
-    cpus = float(probe.get("cpus") or spec.cpus)
-    load = max(0.0, cpus - float(probe.get("cpu_free", 0))) + watchdog_hold(probe)
+def top_text(probe: dict, limit: int = 5) -> str:
+    """'top: WSL 3.5, System 3.3, ...' from the probe's consumers, or ''."""
+    from .watchdog import describe_consumers
+
+    rows = probe.get("consumers") or []
+    return f"top: {describe_consumers(rows, limit)}" if rows else ""
+
+
+def _queue_text(jobs) -> str:
+    jobs = list(jobs)
+    if not jobs:
+        return "queue jobs 0"
+    return f"queue jobs {len(jobs)} ({sum(j.cpu for j in jobs):g} CPUs reserved)"
+
+
+def busy_text(spec: scheduler.Machine, probe: dict, jobs=()) -> str:
+    """One machine's measured use against its ceiling and budget (``cloudwork machines``)."""
+    jobs = list(jobs)
+    info = load_of(spec, probe, queue_use(jobs))
+    reserved = sum(j.cpu for j in jobs)
+    room = max(
+        0.0,
+        min(
+            info["ceiling_cpu"] - info["outside_cpu"] - reserved,
+            spec.cpus * spec.budget - reserved,
+        ),
+    )
+    top = top_text(probe)
     return (
-        f"actual load {load:.1f}/{cpus:g} CPUs leaves {room.cpu:.1f} CPU and "
-        f"{room.mem / 1024:.1f}G within the {spec.budget:g} budget"
+        f"{info['load']:.1f}/{info['cpus']:g} CPUs in use, "
+        f"{info['mem_used'] / 1024:.1f}/{info['mem_total'] / 1024:.1f}G memory "
+        f"(ceiling {spec.ceiling:g} = {info['ceiling_cpu']:g} CPUs); "
+        f"{room:.1f} CPU free for queue jobs now" + (f"; {top}" if top else "")
     )
 
 
-def measure(hosts, call=remote.call) -> tuple[dict, dict]:
-    """(headroom Res or None, raw probe or error) per machine."""
+def busy_reason(name: str, spec: scheduler.Machine, probe: dict, need, jobs=()) -> str:
+    """Why a job waits on a machine's measured load, naming the load: 'local busy:
+    25.6/32 CPUs in use (ceiling 27.2); top: WSL 3.5, System 3.3, ...; queue jobs 0'."""
+    jobs = list(jobs)
+    info = load_of(spec, probe, queue_use(jobs))
+    reserved_cpu = sum(j.cpu for j in jobs)
+    reserved_mem = sum(j.mem_mb for j in jobs)
+    cpu_room = info["ceiling_cpu"] - info["outside_cpu"] - reserved_cpu
+    mem_room = info["ceiling_mem"] - info["outside_mem"] - reserved_mem
+    queue = _queue_text(jobs)
+    if need.cpu > cpu_room + 1e-9 or need.mem <= mem_room + 1e-9:
+        shown = info["outside_cpu"] + reserved_cpu
+        top = top_text(probe)
+        return (
+            f"{name} busy: {shown:.1f}/{info['cpus']:g} CPUs in use "
+            f"(ceiling {info['ceiling_cpu']:g}, job needs {need.cpu:g})"
+            + (f"; {top}" if top else "")
+            + f"; {queue}"
+        )
+    shown = (info["outside_mem"] + reserved_mem) / 1024
+    return (
+        f"{name} busy: {shown:.1f}/{info['mem_total'] / 1024:.1f}G memory in use "
+        f"(ceiling {info['ceiling_mem'] / 1024:.1f}G, job needs {need.mem / 1024:.1f}G); {queue}"
+    )
+
+
+def measure(hosts, call=remote.call, running=None) -> tuple[dict, dict]:
+    """(room under the ceiling as a Res or None, raw probe or error) per machine.
+    ``running`` maps a machine to its running queue jobs (store.Job)."""
     measured, probes = {}, {}
+    running = running or {}
     for name, host in hosts.items():
         try:
             probe = call(host, "probe", {}, timeout=60)
-            measured[name] = headroom(host.spec, probe)
+            measured[name] = headroom(host.spec, probe, queue_use(running.get(name, [])))
             probes[name] = probe
         except Exception as exc:
             measured[name] = None
             probes[name] = {"error": str(exc)}
     return measured, probes
+
+
+def _loads_path() -> Path:
+    return folder() / "loads.json"
+
+
+def read_loads() -> dict:
+    """The last load sample per machine: when, room under the ceiling, top consumers."""
+    try:
+        return json.loads(_loads_path().read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_loads(measured: dict, probes: dict, now: float) -> dict:
+    loads = read_loads()
+    for name, room in measured.items():
+        probe = probes.get(name) or {}
+        if room is None or "error" in probe:
+            continue
+        loads[name] = dict(
+            at=now,
+            room=[room.cpu, room.mem],
+            cpus=probe.get("cpus"),
+            cpu_free=probe.get("cpu_free"),
+            consumers=probe.get("consumers") or [],
+        )
+    try:
+        _loads_path().write_text(json.dumps(loads), encoding="utf-8")
+    except OSError:
+        pass
+    return loads
 
 
 _WATCHDOG_TRIED: dict[str, float] = {}
@@ -322,6 +445,15 @@ def tick(
         for name in hosts
         if any(job.where in ("", "auto") or job.where == name for job in waiting)
     }
+    loads = read_loads()
+    if any(job.where not in ("", "auto") for job in waiting):
+        # A pinned job may be told another machine could start it now: measure the rest,
+        # at most every HINT_PROBE_SECONDS, from the same probe call.
+        wanted |= {
+            name
+            for name in hosts
+            if now - float((loads.get(name) or {}).get("at") or 0) > HINT_PROBE_SECONDS
+        }
     if capabilities is None:
         capabilities = capability_cache.capability_map(hosts)
     if refresh is not None and any(job.needs for job in waiting):
@@ -329,10 +461,19 @@ def tick(
             refresh(hosts, log)
         except Exception as exc:
             log(f"capabilities refresh failed: {exc}")
-    measured, probes = measure({n: h for n, h in hosts.items() if n in wanted}, call)
+    on_machine: dict[str, list[store.Job]] = {}
+    for job in running:
+        on_machine.setdefault(job.machine, []).append(job)
+    measured, probes = measure({n: h for n, h in hosts.items() if n in wanted}, call, on_machine)
     for name in hosts:
         measured.setdefault(name, None)
     result["probes"] = probes
+    loads = save_loads(measured, probes, now)
+    recent = {
+        name: scheduler.Res(*entry["room"])
+        for name, entry in loads.items()
+        if now - float(entry.get("at") or 0) <= 2 * HINT_PROBE_SECONDS and entry.get("room")
+    }
     ensure_watchdogs(hosts, probes, call, log)
     plan = scheduler.plan(
         [_sched_job(j) for j in waiting],
@@ -342,6 +483,7 @@ def tick(
         now,
         aging_minutes(),
         capabilities,
+        recent,
     )
     with store.transaction() as current:
         for job in waiting:
@@ -351,8 +493,19 @@ def tick(
             machine, eta = plan.reservations.get(job.id, ("", 0.0))
             record.eta, record.eta_machine = eta, machine
             record.waiting = plan.waiting.get(job.id, "")
+            busy = plan.busy.get(job.id)
+            if busy and busy in hosts and "error" not in probes.get(busy, {"error": ""}):
+                record.waiting = busy_reason(
+                    busy,
+                    hosts[busy].spec,
+                    probes[busy],
+                    scheduler.Res(job.cpu, job.mem_mb),
+                    on_machine.get(busy, []),
+                )
+            if plan.hints.get(job.id):
+                record.waiting += f"; {plan.hints[job.id]}"
             if plan.skipped.get(job.id) and "fits no machine" not in record.waiting:
-                record.waiting += f" (skipped {plan.skipped[job.id]})"
+                record.waiting += f" (skipped: {plan.skipped[job.id]})"
             record.effective_priority = plan.priority.get(job.id, job.priority)
         starting = []
         for job_id, machine in plan.starts:

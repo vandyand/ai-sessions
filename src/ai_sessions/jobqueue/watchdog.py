@@ -401,6 +401,169 @@ class Reader:
             return ""
 
 
+# ---------------------------------------------------------------- who is using the CPU
+
+# Kernel work: Windows' System process and its relatives, Linux kernel threads.
+KERNEL_NAMES = SYSTEM_NAMES | {"secure system", "interrupts", "system interrupts"}
+INTERPRETERS = frozenset(
+    {"python", "python3", "pythonw", "py", "node", "bun", "deno", "pwsh", "powershell", "java",
+     "ruby", "perl", "bash", "sh", "uv", "uvx", "dotnet", "cmd", "julia", "rscript"}
+)  # fmt: skip
+BACKGROUND = "background (not visible)"
+CONSUMER_MIN = 0.05  # CPUs; slower processes go to "other" without reading their details
+CONSUMER_LOOKUPS = 40  # at most this many command lines read per sample
+
+
+def quick_cmdline(pid: int) -> list[str] | None:
+    """A process's command line when it is cheap to read: [] when unknown (no psutil on
+    Windows, or the process is gone), None when this user may not see it (another user's
+    or a session-0 service's process)."""
+    psutil = _psutil()
+    if psutil is not None:
+        try:
+            return list(psutil.Process(pid).cmdline())
+        except psutil.AccessDenied:
+            return None
+        except Exception:
+            return []
+    if IS_WINDOWS:
+        return []
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except PermissionError:
+        return None
+    except OSError:
+        return []
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+
+
+def consumer_label(proc: Proc, argv: list[str] | None) -> tuple[str, str]:
+    """(kind, label) of one process for the busy-machine summary. Kinds: wsl, system,
+    harness, queue, process, hidden (details not visible: counted as background)."""
+    name = proc.name.casefold()
+    if name.startswith("vmmem"):
+        return "wsl", "WSL"
+    if proc.pid == 4 or name in KERNEL_NAMES or (not IS_WINDOWS and 2 in (proc.pid, proc.ppid)):
+        return "system", "System"
+    harness = harness_name(proc.name)
+    if harness:
+        return "harness", harness
+    if argv is None:
+        return "hidden", proc.name
+    text = " ".join(argv)
+    job = "runner.py" in text and (" supervise " in text or " run " in text)
+    if job or any(marker in text for marker in OWN_MARKERS):
+        return "queue", "ai-sessions queue"
+    first = re.split(r"[\\/]", argv[0] if argv else proc.name)[-1]
+    exe = re.sub(r"\.exe$", "", first, flags=re.I).casefold() or name
+    if re.sub(r"[\d.]+$", "", exe) not in INTERPRETERS:
+        return "process", exe
+    script, rest = "", list(argv[1:])
+    while rest:
+        arg = rest.pop(0)
+        if arg in ("-m", "-c", "-Command", "-File", "-jar") and rest:
+            script = rest.pop(0) if arg != "-c" else "-c"
+            break
+        if not arg.startswith("-"):
+            script = arg
+            break
+    parts = re.split(r"[\\/]", script.split(" -")[0].strip().strip("\"'"))
+    project = parts[-2] if len(parts) > 1 else ""
+    stem = re.sub(r"\.(py|js|mjs|ts|ps1|sh|jar|bat|cmd|exe)$", "", parts[-1], flags=re.I)
+    return "process", " ".join(p for p in (re.sub(r"[\d.]+$", "", exe), project, stem) if p)
+
+
+def top_consumers(
+    before: dict[int, Proc],
+    after: dict[int, Proc],
+    seconds: float,
+    total: float,
+    limit: int = 6,
+    cmdline=quick_cmdline,
+    own_pid: int | None = None,
+    cgroup=None,
+) -> dict:
+    """What is using the CPU between two snapshots, grouped: WSL, System, the harnesses
+    (codex x2), processes by command and project ("python sc2 collector"), "other" for
+    the many small ones, and "background (not visible)": ``total`` (the machine's
+    measured CPUs in use) minus everything attributed, which holds other users' and
+    session-0 processes whose details this user may not read, plus kernel time no
+    process carries. CPUs, rounded to 0.1."""
+    own = os.getpid() if own_pid is None else own_pid
+    rates = []
+    for pid, proc in after.items():
+        old = before.get(pid)
+        if old is None or pid in (0, own) or abs(old.started - proc.started) > 1:
+            continue
+        rate = max(0.0, proc.cpu - old.cpu) / max(seconds, 1e-3)
+        if rate > 0:
+            rates.append((rate, proc))
+    rates.sort(key=lambda item: -item[0])
+    seen: dict[int, list[str] | None] = {}
+
+    def argv_of(pid: int) -> list[str] | None:
+        if pid not in seen:
+            seen[pid] = cmdline(pid)
+        return seen[pid]
+
+    def queued(proc: Proc) -> bool:
+        """A queue job's process: in an aisq-* systemd unit (Linux), or below the
+        runner's supervisor (Windows), up to 8 ancestors."""
+        if not IS_WINDOWS:
+            reader = cgroup or Reader().cgroup
+            return "aisq-" in reader(proc.pid)
+        current = proc
+        for _ in range(8):
+            current = _parent(after, current)
+            if current is None:
+                return False
+            text = " ".join(argv_of(current.pid) or [])
+            if "runner.py" in text and " supervise " in f"{text} ":
+                return True
+        return False
+
+    groups: dict[str, dict] = {}
+    other = other_n = 0.0
+    for index, (rate, proc) in enumerate(rates):
+        if rate < CONSUMER_MIN or index >= CONSUMER_LOOKUPS:
+            other, other_n = other + rate, other_n + 1
+            continue
+        kind, _ = consumer_label(proc, [])
+        if kind not in ("wsl", "system", "harness"):
+            kind, label = consumer_label(proc, argv_of(proc.pid))
+            if kind == "process" and queued(proc):
+                kind, label = "queue", "ai-sessions queue"
+        else:
+            label = consumer_label(proc, [])[1]
+        if kind == "hidden":
+            continue  # its CPU stays in the background remainder
+        group = groups.setdefault(label, dict(label=label, kind=kind, cpu=0.0, n=0, pids=[]))
+        group["cpu"] += rate
+        group["n"] += 1
+        group["pids"].append(proc.pid)
+    named = sum(g["cpu"] for g in groups.values())
+    background = max(0.0, total - named - other)
+    rows = sorted(groups.values(), key=lambda g: -g["cpu"])
+    out = [dict(g, cpu=round(g["cpu"], 1), pids=g["pids"][:20]) for g in rows if g["cpu"] >= 0.1]
+    out = out[:limit]
+    if other >= 0.1:
+        out.append(dict(label="other", kind="other", cpu=round(other, 1), n=int(other_n), pids=[]))
+    if background >= 0.1:
+        out.append(
+            dict(label=BACKGROUND, kind="background", cpu=round(background, 1), n=0, pids=[])
+        )
+    return {"total": round(total, 2), "consumers": out}
+
+
+def describe_consumers(consumers: list[dict], limit: int = 5) -> str:
+    """'WSL 3.5, System 3.3, python sc2 collector 2.6, codex x2 2.0, ...' (CPUs)."""
+    parts = []
+    for row in sorted(consumers, key=lambda r: -float(r.get("cpu") or 0))[:limit]:
+        count = f" x{row['n']}" if row.get("n", 0) > 1 and row.get("kind") != "other" else ""
+        parts.append(f"{row['label']}{count} {float(row['cpu']):.1f}")
+    return ", ".join(parts)
+
+
 # ---------------------------------------------------------------- trees
 
 

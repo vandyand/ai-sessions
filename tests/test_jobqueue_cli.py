@@ -41,9 +41,11 @@ class FakeMachines:
 
 def hosts():
     return {
-        "local": machines.Host(Machine("local", "windows", 32, 65536, 1, 11264, 0.5)),
-        "elite": machines.Host(Machine("elite", "linux", 6, 15360, 0, 0, 0.75), hops=["elite"]),
-        "pro": machines.Host(Machine("pro", "windows", 6, 32768, 0, 0, 0.75), hops=["pro"]),
+        "local": machines.Host(Machine("local", "windows", 32, 65536, 1, 11264, 0.5, 0.9)),
+        "elite": machines.Host(
+            Machine("elite", "linux", 6, 15360, 0, 0, 0.75, 0.75), hops=["elite"]
+        ),
+        "pro": machines.Host(Machine("pro", "windows", 6, 32768, 0, 0, 0.75, 0.75), hops=["pro"]),
     }
 
 
@@ -219,7 +221,58 @@ class DispatcherTests(QueueTestCase):
         job = store.load()["busy"]
         self.assertEqual(job.state, "queued")
         self.assertEqual(job.eta_machine, "elite")
-        self.assertIn("measured load", job.waiting)
+        self.assertIn("elite busy: 5.5/6 CPUs in use (ceiling 4.5, job needs 2)", job.waiting)
+        self.assertIn("queue jobs 0", job.waiting)
+
+    def test_busy_reason_names_the_load(self):
+        consumers = [
+            {"label": "WSL", "kind": "wsl", "cpu": 3.5, "n": 1, "pids": [9]},
+            {"label": "System", "kind": "system", "cpu": 3.3, "n": 1, "pids": [4]},
+            {"label": "python sc2 collector", "kind": "process", "cpu": 2.6, "n": 1},
+            {"label": "codex", "kind": "harness", "cpu": 2.0, "n": 2, "pids": [7, 8]},
+            {"label": "background (not visible)", "kind": "background", "cpu": 9.0, "n": 0},
+        ]
+        busy = {
+            "local": {
+                "cpus": 32,
+                "cpu_free": 6.4,
+                "mem_total_mb": 65536,
+                "mem_free_mb": 30000,
+                "consumers": consumers,
+            }
+        }
+        all_hosts = hosts()
+        spec = all_hosts["local"].spec
+        all_hosts["local"].spec = Machine(
+            "local", "windows", 32, 65536, 1, 11264, spec.budget, 0.85
+        )
+        fake = FakeMachines(busy)
+        self.submit("--name", "b", "--where", "local", "--cpu", "2", "--command", "x")
+        dispatcher.tick(call=fake, hosts=all_hosts, log=lambda m: None)
+        job = store.load()["b"]
+        self.assertEqual(job.state, "queued")
+        self.assertEqual(
+            job.waiting,
+            "local busy: 25.6/32 CPUs in use (ceiling 27.2, job needs 2); top: "
+            "background (not visible) 9.0, WSL 3.5, System 3.3, python sc2 collector 2.6, "
+            "codex x2 2.0; queue jobs 0",
+        )
+        # With today's default ceiling (0.9 = 28.8 CPUs) the same load admits it.
+        fake = FakeMachines(busy)
+        dispatcher.tick(call=fake, hosts=hosts(), log=lambda m: None)
+        self.assertEqual(store.load()["b"].state, "running")
+
+    def test_pinned_job_suggests_a_free_machine(self):
+        fake = FakeMachines({**IDLE, "elite": {**IDLE["elite"], "cpu_free": 0.5}})
+        self.submit("--name", "p", "--where", "elite", "--cpu", "2", "--command", "x")
+        dispatcher.tick(call=fake, hosts=hosts(), log=lambda m: None)
+        job = store.load()["p"]
+        self.assertEqual(job.state, "queued")
+        self.assertIn("elite busy:", job.waiting)
+        self.assertIn(
+            "pinned to elite; local, pro could start it now (resubmit with --where auto)",
+            job.waiting,
+        )
 
     def test_local_command_runs_in_cwd_remote_in_job_folder(self):
         fake = FakeMachines(IDLE)
@@ -230,13 +283,38 @@ class DispatcherTests(QueueTestCase):
         self.assertEqual(launches["l"]["cwd"], os.path.abspath(self.tmp.name))
         self.assertEqual(launches["r"]["cwd"], "")
 
-    def test_headroom_is_budget_share_minus_actual_use(self):
-        spec = Machine("h1", "linux", 2, 3814, budget=0.75)
+    def test_headroom_is_ceiling_minus_load_outside_the_queue(self):
+        spec = Machine("h1", "linux", 2, 3814, budget=0.75, ceiling=0.85)
         probe = {"cpus": 2, "cpu_free": 0.7, "mem_total_mb": 3814, "mem_free_mb": 1975}
         room = dispatcher.headroom(spec, probe)
-        self.assertAlmostEqual(room.cpu, 0.2)
-        self.assertAlmostEqual(room.mem, 1975 - 3814 * 0.25, places=0)
-        self.assertIn("actual load 1.3/2 CPUs leaves 0.2 CPU", dispatcher.busy_text(spec, probe))
+        self.assertAlmostEqual(room.cpu, 0.4)  # 1.7 ceiling - 1.3 in use
+        self.assertAlmostEqual(room.mem, 3814 * 0.85 - (3814 - 1975), places=0)
+        text = dispatcher.busy_text(spec, probe)
+        self.assertIn("1.3/2 CPUs in use", text)
+        self.assertIn("ceiling 0.85 = 1.7 CPUs", text)
+        self.assertIn("0.4 CPU free for queue jobs now", text)
+
+    def test_running_queue_jobs_count_once_at_their_reservation(self):
+        spec = Machine("local", "windows", 32, 65536, budget=0.5, ceiling=0.9)
+        probe = {"cpus": 32, "cpu_free": 10, "mem_total_mb": 65536, "mem_free_mb": 40000}
+        job = store.Job(id="r", kind="command", created=0, cpu=4, mem_mb=4096)
+        job.cpu_rate, job.peak_mem_mb = 3.0, 2048.0  # measured: 3 of its 4 CPUs
+        used = dispatcher.queue_use([job])
+        self.assertEqual((used.cpu, used.mem), (3.0, 2048.0))
+        room = dispatcher.headroom(spec, probe, used)
+        self.assertAlmostEqual(room.cpu, 28.8 - (22 - 3))  # its reservation comes off later
+        # Unknown use counts as outside load (careful), and use above the reservation is capped.
+        job.cpu_rate, job.peak_mem_mb = None, None
+        self.assertEqual(dispatcher.queue_use([job]).cpu, 0.0)
+        job.cpu_rate = 9.0
+        self.assertEqual(dispatcher.queue_use([job]).cpu, 4.0)
+
+    def test_cpu_rate_comes_from_consecutive_status_reads(self):
+        job = store.Job(id="r", kind="command", created=0, state="running")
+        dispatcher.apply_status(job, {"state": "running", "cpu_seconds": 10.0}, now=100.0)
+        self.assertIsNone(job.cpu_rate)
+        dispatcher.apply_status(job, {"state": "running", "cpu_seconds": 70.0}, now=130.0)
+        self.assertEqual(job.cpu_rate, 2.0)
 
 
 class CommandTests(QueueTestCase):
@@ -269,7 +347,8 @@ class CommandTests(QueueTestCase):
             commands.cmd_machines(argparse.Namespace(no_probe=False, json=False), call=fake)
         text = out.getvalue()
         self.assertIn("local (windows, via this PC)", text)
-        self.assertIn("actual load", text)
+        self.assertIn("CPUs in use", text)
+        self.assertIn("ceiling 0.9", text)
         self.assertIn("unreachable", text)
 
     def test_status_log_pull_route_to_queue_jobs(self):
