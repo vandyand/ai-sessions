@@ -261,6 +261,9 @@ def cleanup_pending(tool: str, forget) -> None:
             queue_cleanup(row)
     with locked():
         candidates = sorted((ROOT / "cleanup").glob("*.json"), key=lambda p: p.stat().st_mtime)
+        # Explicit stamps past the newest entry: "now" can equal untouched entries'
+        # stamps on coarse clocks, which would stop the rotation.
+        newest = max((p.stat().st_mtime for p in candidates), default=0.0)
         attempts = 0
         for path in candidates:
             row = _read(path)
@@ -281,4 +284,5 @@ def cleanup_pending(tool: str, forget) -> None:
             else:
                 # Oldest-first rotation prevents one locked/missing entry from
                 # starving later cleanup records forever.
-                os.utime(path, None)
+                stamp = max(newest, time.time()) + attempts
+                os.utime(path, (stamp, stamp))
