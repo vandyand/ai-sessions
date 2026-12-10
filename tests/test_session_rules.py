@@ -196,3 +196,47 @@ class SessionRulesTests(unittest.TestCase):
             command[command.index("unix://")] = "ws://other-host"
             self.assertFalse(attach_rules(command, session, resources))
             self.assertEqual(rpc.call.call_count, 1)
+
+    def test_codex_daemon_resume_applies_bypass_flag_to_a_thread_stored_with_defaults(self):
+        from ai_sessions.harnesses.codex import attach_rules
+
+        target = "019f0000-0000-7000-8000-000000000002"
+        session = Session("codex", target, "Example", "", 0, 0, "", False, "")
+        command = apply_rules(
+            self.config,
+            "codex",
+            [
+                "codex",
+                "--remote",
+                "unix://",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "resume",
+                target,
+            ],
+        )
+        stored = {
+            "sandbox": {"type": "workspaceWrite", "writableRoots": []},
+            "approvalPolicy": "on-request",
+            "thread": {"status": {"type": "idle"}},
+        }
+        with (
+            ExitStack() as resources,
+            patch(
+                "ai_sessions.harnesses.messaging_codex.ensure_runtime",
+                return_value={"status": "running"},
+            ),
+            patch("ai_sessions.harnesses.messaging_rpc.CodexRPC") as transport,
+        ):
+            rpc = transport.return_value.__enter__.return_value
+            rpc.call.side_effect = [stored, {}]
+            self.assertTrue(attach_rules(command, session, resources))
+            method, params = rpc.call.call_args_list[1].args
+            self.assertEqual(method, "thread/settings/update")
+            self.assertEqual(
+                params,
+                {
+                    "threadId": target,
+                    "sandboxPolicy": {"type": "dangerFullAccess"},
+                    "approvalPolicy": "never",
+                },
+            )

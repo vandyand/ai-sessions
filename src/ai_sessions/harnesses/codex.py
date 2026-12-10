@@ -2073,11 +2073,57 @@ def _remote_endpoint(command: list[str]) -> str | None:
     return endpoint
 
 
+def _launch_permissions(command: list[str]) -> tuple[dict | None, str | None]:
+    """The sandbox policy and approval policy a launch's flags ask for, if any."""
+    end = command.index("--") if "--" in command else len(command)
+    native = command[:end]
+    mode = approval = None
+    for index, arg in enumerate(native):
+        value = native[index + 1] if index + 1 < len(native) else ""
+        if arg in ("--dangerously-bypass-approvals-and-sandbox", "--yolo"):
+            mode, approval = "danger-full-access", "never"
+        elif arg in ("--sandbox", "-s"):
+            mode = value
+        elif arg.startswith("--sandbox="):
+            mode = arg.partition("=")[2]
+        elif arg in ("--ask-for-approval", "-a"):
+            approval = value
+        elif arg.startswith("--ask-for-approval="):
+            approval = arg.partition("=")[2]
+    policy = {"danger-full-access": {"type": "dangerFullAccess"}}.get(mode or "")
+    return policy, approval
+
+
+def _apply_launch_permissions(client, command: list[str], current: dict, target: str) -> None:
+    """Make a resumed daemon thread use the permissions its launch flags ask for.
+
+    The shared daemon keeps a loaded thread's stored sandbox and approval policy
+    and ignores the TUI's permission flags on resume, so a session first created
+    with defaults (for example one converted from another harness) kept asking
+    for approval even when relaunched with --dangerously-bypass-approvals-and-sandbox.
+    """
+    policy, approval = _launch_permissions(command)
+    changes: dict = {"threadId": target}
+    if policy is not None and current.get("sandbox") != policy:
+        changes["sandboxPolicy"] = policy
+    if approval is not None and current.get("approvalPolicy") != approval:
+        changes["approvalPolicy"] = approval
+    if len(changes) == 1:
+        return
+    if ((current.get("thread") or {}).get("status") or {}).get("type") not in (None, "idle"):
+        print(
+            "sessions: the Codex thread is busy, so its launch permissions were not applied.",
+            file=sys.stderr,
+        )
+        return
+    client.call("thread/settings/update", changes)
+
+
 def attach_rules(command: list[str], session: Session, resources: ExitStack) -> bool:
     if _remote_endpoint(command) != "unix://":
         return False
     _, instructions = codex_developer_override(command)
-    if not instructions:
+    if not instructions and _launch_permissions(command) == (None, None):
         return False
     target = (
         session.resume_target
@@ -2105,10 +2151,11 @@ def attach_rules(command: list[str], session: Session, resources: ExitStack) -> 
             if ensure_runtime(home).get("status") not in ("running", "started"):
                 raise OSError("daemon unavailable")
             client = attachment.enter_context(CodexRPC(home))
-            client.call(
-                "thread/resume",
-                {"threadId": target, "excludeTurns": True, "developerInstructions": instructions},
-            )
+            params = {"threadId": target, "excludeTurns": True}
+            if instructions:
+                params["developerInstructions"] = instructions
+            current = client.call("thread/resume", params)
+            _apply_launch_permissions(client, command, current or {}, target)
             client.drain_notifications()
             resources.enter_context(attachment.pop_all())
     except (OSError, RPCError, ValueError):
