@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.34.0 — 2026-12-10
+
+- **`ses layout PROJECT...`** opens a Windows Terminal tab with one column per project: the Desk conversation on top, the supervisor and Desk view in the middle, up to three recently active workers at the bottom, each opened by handle. Every split targets a pane by number, so the shape is exact after a reboot. `--preview` labels the panes without opening sessions; `--dry-run` lists who goes where; `--new-window` opens a maximized window.
+- **`ses --reattach --grok`** (or `--codex`, `--claude`) now opens the reattached session in that harness, as `--reopen` does.
+
 ## 3.33.1 — 2026-12-09
 
 - **Team activity counts background work.** A session with background agents or commands still running shows "waiting on N background tasks" instead of looking stalled or idle.

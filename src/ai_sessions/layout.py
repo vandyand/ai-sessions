@@ -1,0 +1,201 @@
+"""Open a Windows Terminal tab with one column per project.
+
+Each column has three rows: the project's Desk conversation on top, the
+supervisor and the Desk view in the middle, and up to three workers at the
+bottom. Every pane opens its session by handle, so after a reboot one command
+brings back both the shape and the running sessions. Windows Terminal's own
+restore replays saved splits and focus moves, which goes wrong in large
+layouts; here every split targets a pane by its number, so the shape is exact.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+
+ACTIVE_DAYS = 7
+
+
+def _registry():
+    from .handles import HandleStore
+
+    return HandleStore().path
+
+
+def team(project: str, *, workers: int = 3, now: float | None = None) -> dict:
+    """The newest desk, supervisor and recently active workers of a project."""
+    now = time.time() if now is None else now
+    path = _registry()
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+        rows = db.execute(
+            "SELECT l.handle, l.role, MAX(COALESCE(a.updated, 0)) "
+            "FROM handle_logicals l JOIN handle_projects p ON p.id = l.project_id "
+            "LEFT JOIN handle_members m ON m.logical_id = l.id "
+            "LEFT JOIN handle_activity a ON a.tool = m.tool AND a.session_id = m.session_id "
+            "AND a.home = m.home "
+            "WHERE p.handle = ? COLLATE NOCASE AND l.role IN ('desk', 'sup', 'wrk') "
+            "GROUP BY l.id ORDER BY 3 DESC",
+            (project,),
+        ).fetchall()
+    if not rows and not db_has_project(path, project):
+        raise ValueError(f"no project named {project}")
+    pick = {"desk": None, "sup": None, "wrk": []}
+    for handle, role, updated in rows:
+        if role == "wrk":
+            if len(pick["wrk"]) < workers and now - (updated or 0) <= ACTIVE_DAYS * 86400:
+                pick["wrk"].append(handle)
+        elif pick[role] is None:
+            pick[role] = handle
+    pick["wrk"].sort(key=lambda handle: (len(handle), handle))
+    return pick
+
+
+def db_has_project(path, project) -> bool:
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+        return bool(
+            db.execute(
+                "SELECT 1 FROM handle_projects WHERE handle = ? COLLATE NOCASE", (project,)
+            ).fetchone()
+        )
+
+
+def _pane(label: str, command: str | None, preview: bool) -> list[str]:
+    shell = shutil.which("pwsh") or "powershell"
+    if preview or not command:
+        text = label if command else f"{label} (none in this project)"
+        return ["--title", label, shell, "-NoExit", "-Command", f"Write-Host '{text}'"]
+    return ["--title", label, shell, "-NoExit", "-Command", command]
+
+
+def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> list[list[str]]:
+    """Windows Terminal subcommands; panes are numbered in creation order from 0."""
+    teams = [(project, team(project, workers=workers)) for project in projects]
+    steps: list[list[str]] = []
+    count = 0
+
+    def pane(kind: str, args: list[str]) -> int:
+        nonlocal count
+        steps.append([kind, *args])
+        count += 1
+        return count - 1
+
+    def desk_pane(project, members):
+        handle = members["desk"]
+        return _pane(handle or f"{project} desk", handle and f"ses open {handle}", preview)
+
+    tops = []
+    first_project, first_team = teams[0]
+    tops.append(pane("new-tab", desk_pane(first_project, first_team)))
+    for index, (project, members) in enumerate(teams[1:], start=1):
+        remaining = len(teams) - index
+        steps.append(["focus-pane", "--target", str(tops[-1])])
+        size = remaining / (remaining + 1)
+        tops.append(pane("split-pane", ["-V", "-s", f"{size:.4f}", *desk_pane(project, members)]))
+    for top, (project, members) in zip(tops, teams):
+        sup = members["sup"]
+        steps.append(["focus-pane", "--target", str(top)])
+        middle = pane(
+            "split-pane",
+            [
+                "-H",
+                "-s",
+                "0.6667",
+                *_pane(sup or f"{project} supervisor", sup and f"ses open {sup}", preview),
+            ],
+        )
+        steps.append(["focus-pane", "--target", str(middle)])
+        names = members["wrk"] or [None]
+        bottom = pane(
+            "split-pane",
+            [
+                "-H",
+                "-s",
+                "0.5",
+                *_pane(
+                    names[0] or f"{project} workers", names[0] and f"ses open {names[0]}", preview
+                ),
+            ],
+        )
+        steps.append(["focus-pane", "--target", str(middle)])
+        pane(
+            "split-pane",
+            [
+                "-V",
+                "-s",
+                "0.5",
+                *_pane(f"{sup or project} desk view", sup and f"ses desk view {sup}", preview),
+            ],
+        )
+        previous = bottom
+        for index, handle in enumerate(names[1:], start=1):
+            remaining = len(names) - index
+            steps.append(["focus-pane", "--target", str(previous)])
+            previous = pane(
+                "split-pane",
+                [
+                    "-V",
+                    "-s",
+                    f"{remaining / (remaining + 1):.4f}",
+                    *_pane(handle, f"ses open {handle}", preview),
+                ],
+            )
+    return steps
+
+
+def command(steps: list[list[str]], *, window: str = "0") -> list[str]:
+    argv = [shutil.which("wt") or "wt", "-w", window]
+    if window == "new":
+        argv.append("--maximized")
+    for index, step in enumerate(steps):
+        if index:
+            argv.append(";")
+        argv.extend(step)
+    return argv
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ses layout",
+        description=(
+            "Open a Windows Terminal tab with one column per project: the Desk conversation on "
+            "top, the supervisor and Desk view in the middle, workers at the bottom."
+        ),
+    )
+    parser.add_argument(
+        "projects", nargs="+", help="project handles, left to right, such as mine lego"
+    )
+    parser.add_argument("--workers", type=int, default=3, help="workers per column (default 3)")
+    parser.add_argument(
+        "--preview", action="store_true", help="label the panes without opening any session"
+    )
+    parser.add_argument("--new-window", action="store_true", help="open in a new window")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="print the plan instead of opening it"
+    )
+    args = parser.parse_args(argv)
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
+    try:
+        steps = plan(args.projects, workers=args.workers, preview=args.preview)
+    except ValueError as error:
+        print(f"ses layout: {error}", file=sys.stderr)
+        return 2
+    if args.dry_run:
+        for project in args.projects:
+            members = team(project, workers=args.workers)
+            workers = ", ".join(members["wrk"]) or "none active in the last week"
+            print(
+                f"{project}: desk {members['desk'] or 'none'}; supervisor {members['sup'] or 'none'}; "
+                f"workers {workers}"
+            )
+        return 0
+    if os.name != "nt":
+        print("ses layout: needs Windows Terminal", file=sys.stderr)
+        return 2
+    subprocess.Popen(command(steps, window="new" if args.new_window else "0"))
+    return 0
