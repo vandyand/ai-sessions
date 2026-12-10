@@ -13,6 +13,12 @@ from .capabilities import Unsupported
 from .registry import REGISTRY
 
 
+def strip_extended_prefix(value: str) -> str:
+    from .app import strip_extended_prefix as strip
+
+    return strip(value)
+
+
 def catalog():
     from .app import UserState, load_session_catalog
 
@@ -176,6 +182,30 @@ _STATE_TEXT = {
 }
 
 
+def same_entry(entry, tool, ident) -> bool:
+    return bool(entry) and entry.get("tool") == tool and entry.get("session_id") == ident
+
+
+def _native_item(tool, ident, cwd, state):
+    """One session read from its harness, with the state a catalog row would carry."""
+    if tool not in REGISTRY:
+        return []
+    adapter = REGISTRY.get(tool)
+    if isinstance(adapter.resolve, Unsupported):
+        return []
+    from .new_session import _from_ref
+
+    try:
+        ref = adapter.resolve(ident)
+        item = _from_ref(adapter, ref, cwd) if ref is not None else None
+    except (OSError, ValueError):
+        return []
+    if item is None:
+        return []
+    state.apply([item], check_copies=False)
+    return [item]
+
+
 def resolve_identity() -> dict:
     """This session's identity, the same from inside an agent or from its terminal.
 
@@ -201,6 +231,10 @@ def resolve_identity() -> dict:
     matches = [item for item in items if item.tool == tool and item.session_id == ident]
     if not matches and inside:
         matches = register_current(tool, ident, items, state)
+    elif not matches and same_entry(entry, tool, ident):
+        # A session started moments ago is not in the cached catalog yet; its
+        # handle was filed when it started, so read the session itself.
+        matches = _native_item(tool, ident, str(entry.get("cwd") or ""), state)
     if len(matches) > 1:
         raise ValueError("More than one native home matches this identity; use the sessions menu.")
     if not matches and inside:
@@ -220,7 +254,7 @@ def resolve_identity() -> dict:
             sync_quietly(state, [item])
         load_descriptions(state.handles)
         history = state.handles.title_history(item)
-    same = bool(entry) and entry.get("tool") == tool and entry.get("session_id") == ident
+    same = same_entry(entry, tool, ident)
     if inside:
         status = "running"
     elif same:
@@ -235,7 +269,9 @@ def resolve_identity() -> dict:
         "project": item.project_handle if item else "",
         "tool": tool,
         "session_id": ident,
-        "cwd": (item.cwd if item else "") or ((entry or {}).get("cwd", "") if same else ""),
+        "cwd": strip_extended_prefix(
+            (item.cwd if item else "") or ((entry or {}).get("cwd", "") if same else "")
+        ),
         "terminal": terminal,
         "state": status,
         "pid": int((entry or {}).get("pid", 0) or 0) if same else 0,
