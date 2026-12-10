@@ -1,54 +1,290 @@
-"""ses layout builds an exact pane tree by targeting panes by number."""
+"""ses layout builds project columns from profiles, using direction moves only."""
+
+import pytest
 
 from ai_sessions import layout
 
+TEAMS = {
+    "a": {
+        "desk": "a-desk-1",
+        "sup": "a-sup-1",
+        "wrk": ["a-wrk-1", "a-wrk-2", "a-wrk-3"],
+        "all_wrk": ["a-wrk-1", "a-wrk-2", "a-wrk-3", "a-wrk-9"],
+        "newest": "a-wrk-2",
+    },
+    "b": {
+        "desk": "b-desk-1",
+        "sup": "b-sup-1",
+        "wrk": ["b-wrk-1"],
+        "all_wrk": ["b-wrk-1"],
+        "newest": "b-sup-1",
+    },
+    "c": {"desk": None, "sup": "c-sup-1", "wrk": [], "all_wrk": [], "newest": "c-sup-1"},
+    "solo": {"desk": None, "sup": None, "wrk": [], "all_wrk": [], "newest": "solo-ses-4"},
+}
+
 
 def fake_team(project, workers=3, now=None):
-    return {
-        "a": {"desk": "a-desk-1", "sup": "a-sup-1", "wrk": ["a-wrk-1", "a-wrk-2"]},
-        "b": {"desk": None, "sup": "b-sup-1", "wrk": []},
-    }[project]
+    if project not in TEAMS:
+        raise ValueError(f"no project named {project}")
+    members = dict(TEAMS[project])
+    members["wrk"] = members["wrk"][:workers]
+    return members
 
 
-def test_plan_columns_rows_without_pane_numbers(monkeypatch):
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(layout, "team", fake_team)
+    monkeypatch.setattr(layout.shutil, "which", lambda name: None)
+    monkeypatch.setattr(layout, "project_folder", lambda project: f"C:\\p\\{project}")
+    monkeypatch.setattr(layout, "project_for_folder", lambda folder: "")
+    monkeypatch.setenv("AI_SESSIONS_LAYOUT_PROFILES", str(tmp_path / "profiles.json"))
+
+
+def pane(title, command):
+    return ["--title", title, "powershell", "-NoExit", "-Command", command]
+
+
+# The plan `ses layout a b` produced before profiles existed (3.42.0), with the
+# spare pane's old static hint; the team profile must reproduce it exactly.
+OLD_SPARE = "Write-Host 'Spare space. Add a project column here: ses layout add PROJECT'"
+OLD_PLAN = [
+    ["new-tab", *pane("a-desk-1", "ses open a-desk-1")],
+    ["split-pane", "-V", "-s", "0.7500", *pane("b-desk-1", "ses open b-desk-1")],
+    ["split-pane", "-V", "-s", "0.6667", *pane("spare", OLD_SPARE)],
+    ["move-focus", "first"],
+    ["split-pane", "-H", "-s", "0.6667", *pane("a-sup-1", "ses open a-sup-1")],
+    ["split-pane", "-H", "-s", "0.5", *pane("a-wrk-1", "ses open a-wrk-1")],
+    ["split-pane", "-V", "-s", "0.6667", *pane("a-wrk-2", "ses open a-wrk-2")],
+    ["split-pane", "-V", "-s", "0.5000", *pane("a-wrk-3", "ses open a-wrk-3")],
+    ["move-focus", "up"],
+    ["split-pane", "-V", "-s", "0.5", *pane("a-sup-1 desk view", "ses desk view a-sup-1")],
+    ["move-focus", "first"],
+    ["move-focus", "right"],
+    ["split-pane", "-H", "-s", "0.6667", *pane("b-sup-1", "ses open b-sup-1")],
+    ["split-pane", "-H", "-s", "0.5", *pane("b-wrk-1", "ses open b-wrk-1")],
+    ["move-focus", "up"],
+    ["split-pane", "-V", "-s", "0.5", *pane("b-sup-1 desk view", "ses desk view b-sup-1")],
+]
+
+
+def test_default_team_plan_is_unchanged():
     steps = layout.plan(["a", "b"])
-    panes = [step for step in steps if step[0] in ("new-tab", "split-pane")]
-    assert len(panes) == 5 + 4 + 1  # plus the spare shell filling columns 3 and 4
-    assert not any(step[0] == "focus-pane" for step in steps)
-    assert steps[0][0] == "new-tab" and "ses open a-desk-1" in steps[0]
-    assert steps[1][:4] == ["split-pane", "-V", "-s", "0.7500"]
-    assert steps[2][:4] == ["split-pane", "-V", "-s", "0.6667"] and "spare" in steps[2]
-    assert steps[3] == ["move-focus", "first"]
-    b_start = steps.index(["move-focus", "first"], 4)
-    assert steps[b_start + 1] == ["move-focus", "right"]
-    text = [" ".join(step) for step in steps]
-    assert any("ses desk view a-sup-1" in line for line in text)
-    assert any("ses open a-wrk-2" in line for line in text)
-    assert any("b desk (none in this project)" in line for line in text)
+    assert steps[2] == ["split-pane", "-V", "-s", "0.6667", *pane("spare", "ses layout spare")]
+    steps[2] = OLD_PLAN[2]
+    assert steps == OLD_PLAN
+    assert layout.plan(["a:team", "b"]) == layout.plan(["a", "b"])
 
 
-def test_preview_opens_nothing(monkeypatch):
-    monkeypatch.setattr(layout, "team", fake_team)
-    assert not any("ses open" in " ".join(step) for step in layout.plan(["a"], preview=True))
-
-
-def test_add_builds_column_and_keeps_spare(monkeypatch):
-    monkeypatch.setattr(layout, "team", fake_team)
-    steps, here = layout.add_steps("a", workers=3, preview=False, spare=3)
-    assert steps[0][:4] == ["split-pane", "-V", "-s", "0.6667"] and "spare" in steps[0]
+def test_default_team_add_is_unchanged():
+    steps, here, _ = layout.add_steps("a", workers=3, preview=False, spare=2)
+    assert steps[0] == ["split-pane", "-V", "-s", "0.5000", *pane("spare", "ses layout spare")]
     assert steps[1] == ["move-focus", "left"]
-    text = [" ".join(step) for step in steps]
-    assert any("ses open a-sup-1" in line for line in text)
-    assert any("ses open a-wrk-2" in line for line in text)
-    assert steps[-2] == ["move-focus", "up"] and "ses desk view a-sup-1" in " ".join(steps[-1])
-    assert here == ["ses", "open", "a-desk-1"]
-    single, _ = layout.add_steps("a", workers=3, preview=False, spare=1)
+    assert steps[2:] == OLD_PLAN[4:10]
+    assert here.argv == ["ses", "open", "a-desk-1"]
+    single, _, _ = layout.add_steps("a", workers=3, preview=False, spare=1)
     assert single[0][1] == "-H"
 
 
-def test_take_over_marks_session_panes(monkeypatch):
-    monkeypatch.setattr(layout, "team", fake_team)
+@pytest.mark.parametrize(
+    ("spec", "rows"),
+    [
+        ("sup / wrk", [["sup"], ["wrk"]]),
+        ("view+desk", [["view", "desk"]]),
+        ('"sup  view / w1 + w2"', [["sup", "view"], ["w1", "w2"]]),
+        ("sup // wrk /", [["sup"], ["wrk"]]),
+        ("CLAUDE codex", [["claude", "codex"]]),
+    ],
+)
+def test_parse_profile(spec, rows):
+    assert layout.parse_profile(spec) == rows
+
+
+@pytest.mark.parametrize("spec", ["sup / boss", "", " / ", "w0"])
+def test_parse_profile_errors(spec):
+    with pytest.raises(ValueError) as error:
+        layout.parse_profile(spec)
+    if "boss" in spec:
+        assert "valid cells: sup, wrk, w1, w2..., view, desk, claude" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "parts"),
+    [
+        ("mine", ("mine", "")),
+        ("exp:solo", ("exp", "solo")),
+        ("lab:sup / wrk", ("lab", "sup / wrk")),
+        ("C:\\Users\\me\\exp1", ("C:\\Users\\me\\exp1", "")),
+        ("C:\\Users\\me\\exp1:new", ("C:\\Users\\me\\exp1", "new")),
+    ],
+)
+def test_split_spec(text, parts):
+    assert layout.split_spec(text) == parts
+
+
+def cells(col):
+    return [
+        [cell.command or ("shell" if cell.shell else f"({cell.label})") for cell in row]
+        for row in col.rows
+    ]
+
+
+def test_builtin_profiles_resolve():
+    assert cells(layout.column("a:solo")) == [["ses open a-wrk-2"]]
+    assert cells(layout.column("a:pair", workers=2)) == [
+        ["ses open a-sup-1"],
+        ["ses open a-wrk-1", "ses open a-wrk-2"],
+    ]
+    assert cells(layout.column("a:shell")) == [["shell"]]
+    assert layout.column("a:shell").rows[0][0].cwd == "C:\\p\\a"
+    assert cells(layout.column("a:new")) == [["ses new claude -p a"]]
+    assert cells(layout.column("a:w2 w9 w5")) == [
+        ["ses open a-wrk-2", "ses open a-wrk-9", "(a-wrk-5)"]
+    ]
+
+
+def test_defaults_and_dropped_rows():
+    assert layout.column("a").profile == "team"
+    assert layout.column("c").profile == "team"
+    # c has no workers: the wrk row is dropped.
+    assert cells(layout.column("c")) == [
+        ["(c desk)"],
+        ["ses open c-sup-1", "ses desk view c-sup-1"],
+    ]
+    solo = layout.column("solo")
+    assert solo.profile == "solo" and cells(solo) == [["ses open solo-ses-4"]]
+    assert cells(layout.column("c:wrk")) == [["(c: nothing for wrk)"]]
+    with pytest.raises(ValueError, match="no project named zzz"):
+        layout.column("zzz")
+
+
+def test_builtin_profile_step_plans():
+    def splits(spec):
+        steps, _, _ = layout.add_steps(spec, workers=3, preview=False, spare=1)
+        return [step[:4] if step[0] == "split-pane" else step for step in steps]
+
+    assert splits("a:solo") == []
+    assert splits("a:shell") == []
+    assert splits("a:new") == []
+    assert splits("a:pair") == [
+        ["split-pane", "-H", "-s", "0.5"],
+        ["split-pane", "-V", "-s", "0.6667"],
+        ["split-pane", "-V", "-s", "0.5000"],
+    ]
+    assert splits("a:view desk / sup / claude codex") == [
+        ["split-pane", "-H", "-s", "0.6667"],
+        ["split-pane", "-H", "-s", "0.5"],
+        ["split-pane", "-V", "-s", "0.5"],
+        ["move-focus", "up"],
+        ["move-focus", "up"],
+        ["split-pane", "-V", "-s", "0.5"],
+    ]
+
+
+def test_mixed_columns_build_right_to_left():
+    steps = layout.plan(["b", "b:solo", "a:pair"])
+    # a:pair (2 rows) is built first, two moves right of the first pane; b last.
+    firsts = [index for index, step in enumerate(steps) if step == ["move-focus", "first"]]
+    assert steps[firsts[0] + 1 : firsts[0] + 3] == [["move-focus", "right"]] * 2
+    assert "ses open a-sup-1" in " ".join(steps[2])  # the top of column a
+    assert steps[firsts[-1] + 1][:4] == ["split-pane", "-H", "-s", "0.6667"]
+    assert len(firsts) == 2  # b:solo is one pane and needs no steps
+
+
+def test_aligned_columns_step_across_top_rows():
+    steps = layout.plan(["a:view desk / wrk", "b:sup / wrk"])
+    firsts = [index for index, step in enumerate(steps) if step == ["move-focus", "first"]]
+    # Column a's top row has two cells, so b is two moves to the right.
+    assert steps[firsts[1] + 1 : firsts[1] + 4] == [["move-focus", "right"]] * 2 + [
+        steps[firsts[1] + 3]
+    ]
+    assert steps[firsts[1] + 3][0] == "split-pane"
+
+
+def test_folder_projects(tmp_path):
+    folder = tmp_path / "exp1"
+    folder.mkdir()
+    col = layout.column(f"{folder}:new")
+    assert col.name == "exp1" and col.profile == "new"
+    cell = col.rows[0][0]
+    assert cell.argv == ["ses", "new", "claude"] and cell.cwd == str(folder)
+    pane_args = layout._cell_pane(cell, preview=False)
+    assert pane_args[:2] == ["-d", str(folder)] and pane_args[-1] == "ses new claude"
+    assert layout.column(str(folder)).profile == "shell"
+    assert cells(layout.column(f"{folder}:sup / sh")) == [["(exp1 supervisor)"], ["shell"]]
+    with pytest.raises(ValueError, match="no folder"):
+        layout.column(f"{tmp_path / 'missing'}:new")
+
+
+def test_folder_of_a_project_uses_its_team(tmp_path, monkeypatch):
+    monkeypatch.setattr(layout, "project_for_folder", lambda folder: "b")
+    col = layout.column(str(tmp_path))
+    assert col.profile == "team" and col.name == "b"
+    assert cells(layout.column(f"{tmp_path}:claude"))[0][0] == "ses new claude"
+
+
+def test_saved_profiles_crud(capsys):
+    assert layout.profile_main(["set", "review", "sup view / wrk"]) == 0
+    assert layout.saved_profiles() == {"review": "sup view / wrk"}
+    assert cells(layout.column("a:review", workers=1)) == [
+        ["ses open a-sup-1", "ses desk view a-sup-1"],
+        ["ses open a-wrk-1"],
+    ]
+    capsys.readouterr()
+    assert layout.profile_main(["list"]) == 0
+    listing = capsys.readouterr().out
+    assert "team         desk / sup view / wrk" in listing and "review" in listing
+    assert layout.profile_main(["set", "team", "sup"]) == 2
+    assert layout.profile_main(["set", "sup", "sup"]) == 2
+    assert layout.profile_main(["set", "bad", "sup / boss"]) == 2
+    assert layout.profile_main(["rm", "solo"]) == 2
+    assert layout.profile_main(["rm", "review"]) == 0
+    assert layout.saved_profiles() == {}
+    assert layout.profile_main(["rm", "review"]) == 2
+
+
+def test_spare_pane_runs_the_prompt():
+    assert layout._spare_pane()[-1] == "ses layout spare"
+    assert layout.spare_command(workers=2, preview=True) == "ses layout spare --workers 2 --preview"
+    steps = layout.plan(["a"], workers=2, preview=True)
+    assert steps[1][-1] == "ses layout spare --workers 2 --preview"
+    assert steps[1][:4] == ["split-pane", "-V", "-s", "0.7500"]
+
+
+def test_spare_prompt_loop(capsys):
+    answers = iter(["zzz", 'lab:"sup / boss"', 'a:"sup / wrk"'])
+    code = layout.spare_main(["--dry-run", "--columns", "2"], read=lambda prompt: next(answers))
+    assert code == 0
+    out = capsys.readouterr()
+    assert "no project named zzz" in out.err and "unknown cell 'boss'" in out.err
+    assert "a (sup / wrk)" in out.out
+    assert "this pane becomes: ses open a-sup-1" in out.out
+    assert "ses layout spare" in out.out  # the new spare pane gets its own prompt
+    assert layout.spare_main([], read=lambda prompt: "  ") == 0
+
+    def interrupted(prompt):
+        raise KeyboardInterrupt
+
+    assert layout.spare_main([], read=interrupted) == 0
+
+
+def test_dry_run_output(capsys):
+    assert layout.main(["a", "solo:solo", "c:sup / wrk", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "a (team: desk / sup view / wrk)" in out
+    assert "  row 2: ses open a-sup-1 | ses desk view a-sup-1" in out
+    assert "solo (solo: ses)\n" in out and "  row 1: ses open solo-ses-4" in out
+    assert "c (sup / wrk)" in out
+    assert "spare (1 column wide)" in out
+    assert "  wt -w 0 new-tab --title a-desk-1 powershell -NoExit -Command" in out
+
+
+def test_preview_opens_nothing():
+    text = " ".join(" ".join(step) for step in layout.plan(["a", "b:new"], preview=True))
+    assert "ses open" not in text and "ses new" not in text
+
+
+def test_take_over_marks_session_panes():
     steps = layout.take_over(layout.plan(["a"]))
     text = " ".join(" ".join(step) for step in steps)
     assert "$env:AI_SESSIONS_TAKE_OVER='1'; ses open a-desk-1" in text

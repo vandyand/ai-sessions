@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.43.0 — 2026-12-10
+
+- **Per-column layout profiles.** Each `ses layout` column is now `PROJECT[:PROFILE]`, such as `ses layout tran exp:solo lab:"sup / wrk"`. A profile lists rows top to bottom separated by `/` and cells left to right separated by spaces or `+`; rows and cells split evenly. Cells: `sup`, `wrk` (one per active worker, up to `--workers`), `w1`, `w2`..., `view`, `desk`, `claude`/`codex`/`grok` (a new session through `ses new`), `ses` (the project's most recent session) and `sh` (a shell in the project folder). Unknown cells are an error listing the valid ones; rows left empty (`wrk` with no workers) are dropped.
+- **Built-in profiles** `team` (`desk / sup view / wrk`, the default for projects with a desk or supervisor, producing the same steps as before), `solo` (`ses`, the default for other projects), `pair` (`sup / wrk`), `shell` (`sh`) and `new` (`claude`). **Saved profiles:** `ses layout profile set NAME "SPEC"`, `ses layout profile list`, `ses layout profile rm NAME`, stored in `layout-profiles.json` in the config folder.
+- **Folder columns.** PROJECT may be a folder path for ad-hoc experiments (`ses layout add C:\Users\me\workpad\exp1:new`); a project's own folder uses its team, other folders default to a shell.
+- **The spare pane is a prompt.** It runs `ses layout spare`: type `PROJECT[:PROFILE]` and the pane splits in place into that column, leaving a new spare pane with its own prompt while width remains; blank or Ctrl+C leaves a normal shell.
+- **`--dry-run` prints the plan**: each column's profile and rows, the spare pane, and every `wt` step. `ses layout add` and `ses layout spare` take `--dry-run` too.
+
 ## 3.42.0 — 2026-12-10
 
 - **`cloudwork machines --check [NAME...]`** checks what each queue machine can do, in one SSH round trip per machine with all machines in parallel: OS, CPUs, RAM, free disk on the job volume, GPU and VRAM, the harnesses (claude, codex, grok, ai-sessions: installed, version against the latest release looked up once a day, how installed, signed in), git (reads GitHub, can push: a dry-run push that authenticates and changes nothing, over https then SSH) and python/uv versions. It prints a table and a problems list with the fix for each ("pro: git push not configured ...: install the GitHub CLI on pro, then run `gh auth login` and `gh auth setup-git`"); `--json` too. No secret is read: sign-in comes from `claude auth status`, `codex login status` (exit code and method only) or whether grok's auth file exists. Results are cached in `capabilities.json`.

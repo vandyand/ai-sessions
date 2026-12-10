@@ -8,6 +8,51 @@ sessions, restore it after a restart, or reuse its arrangement for another
 project. This guide does not authorize stopping other sessions or changing
 credentials.
 
+## Project column layouts (`ses layout`)
+
+Version 3.43.0 adds per-column profiles. `ses layout` opens a Windows Terminal
+tab (or `--new-window`) with one column per project, built from separate
+`wt -w 0` split and `move-focus` steps (never pane numbers). Each column is
+`PROJECT[:PROFILE]`:
+
+```
+ses layout tran mine                          two team columns
+ses layout tran exp:solo lab:"sup / wrk"      team, one session, supervisor over workers
+ses layout C:\Users\vandy\workpad\exp1:new    new Claude session in an ad-hoc folder
+ses layout tran --dry-run                     print who goes where and every wt step
+```
+
+- PROJECT is a project handle (`ses project list`) or a folder path. A folder
+  that is exactly a project's folder uses that project's team; any other folder
+  has no team.
+- PROFILE is a profile name or an inline spec. Rows go top to bottom separated
+  by `/`; cells go left to right separated by spaces or `+`. Rows split the
+  column evenly and cells split a row evenly; resize by hand with
+  Shift+Alt+arrows. Rows left empty after expansion (`wrk` with no active
+  workers) are dropped.
+- Cells: `sup` supervisor, `wrk` one cell per recently active worker (up to
+  `--workers`), `w1`, `w2`... a specific worker, `view` the Desk view, `desk` the
+  Desk conversation, `claude`/`codex`/`grok` a new session through
+  `ses new` (folder trust and session rules as usual), `ses` the project's most
+  recent session, `sh` a plain shell in the project folder.
+- Built-in profiles: `team` = `desk / sup view / wrk` (the default for projects
+  with a desk or supervisor; same steps as before profiles), `solo` = `ses` (the
+  default for other projects), `pair` = `sup / wrk`, `shell` = `sh` (the default
+  for folders that are not a project), `new` = `claude`.
+- Saved profiles: `ses layout profile set review "sup view / wrk"`,
+  `ses layout profile list`, `ses layout profile rm review`. They are stored in
+  `layout-profiles.json` in the ai-sessions config folder
+  (`%APPDATA%\ai-sessions`). Built-in names and cell names can't be used.
+
+With fewer than four columns the unused width is a spare pane running
+`ses layout spare`, a prompt: `Add column (PROJECT[:PROFILE], blank = shell):`.
+Typing a spec splits that pane in place into the column, leaving a new spare
+pane with its own prompt to the right while more than one column of width is
+left. A blank line or Ctrl+C leaves a normal shell. `ses layout add SPEC` does
+the same from any pane; `--dry-run` on `add` and `spare` prints the plan.
+Don't test layouts by opening panes in a window you are working in: use
+`--dry-run`, or `--new-window` and close only the window you opened.
+
 ## Reopen from Terminal's workspace menu
 
 Windows Terminal 1.26 or newer can remember named windows. ai-sessions supplies
