@@ -699,17 +699,24 @@ def launch(host, payload: dict, popen=subprocess.Popen) -> dict:
     started = time.time()
     log = open(work / "output.log", "ab")
     flags = NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    breakaway = 0x01000000 if os.name == "nt" else 0  # outlive a caller's job object
     try:
-        process = popen(
-            [*cli_argv(), "run", "--detach", "--quiet", str(app_file)],
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            cwd=str(work),
-            env=cli_env(entry),
-            creationflags=flags,
-            start_new_session=os.name != "nt",
-        )
+        for extra in (breakaway, 0) if breakaway else (0,):
+            try:
+                process = popen(
+                    [*cli_argv(), "run", "--detach", "--quiet", str(app_file)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    cwd=str(work),
+                    env=cli_env(entry),
+                    creationflags=flags | extra,
+                    start_new_session=os.name != "nt",
+                )
+                break
+            except OSError:
+                if not extra:
+                    raise
     finally:
         log.close()
     status = dict(
