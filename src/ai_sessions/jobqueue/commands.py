@@ -11,7 +11,7 @@ import time
 import uuid
 from dataclasses import asdict
 
-from . import alerts, dispatcher, identity, modal_provider, remote, store
+from . import alerts, dispatcher, identity, modal_provider, providers, remote, store
 from . import capabilities as caps
 from . import machines as machine_config
 from .machines import format_mb, parse_size
@@ -129,8 +129,8 @@ def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tup
             )
     if gpu and where not in ("auto", "local") and not (host and host.paid):
         raise SystemExit(
-            "GPU jobs run only on local or a paid provider (--where modal); use --where local, "
-            "auto or modal"
+            "GPU jobs run only on local or a paid provider (--where colab or modal); use "
+            "--where local, auto, colab or modal"
         )
     if inputs and not ((host and host.paid) or (where == "auto" and (allow or gpu))):
         raise SystemExit("--input is for paid providers: add --where modal (or --allow-paid)")
@@ -162,22 +162,19 @@ def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tup
     limit = float(entry.get("max_minutes", 0) or 0)
     if limit and args.minutes > limit:
         raise SystemExit(f"--minutes {args.minutes:g} is over {where}'s max_minutes {limit:g}")
+    provider = providers.module(host)
     try:
-        chosen = modal_provider.resolve_gpu(entry, gpu, gpu_type, vram)
+        cost, shown = provider.quote(entry, cpu, mem, gpu, gpu_type, vram, args.minutes)
     except ValueError as exc:
-        raise SystemExit(str(exc)) from None
-    cost = modal_provider.estimate(entry, float(cpu), mem, chosen, float(args.minutes))
-    stop = float(entry.get("stop_at_usd", 25))
-    shown = (
-        f"{chosen or 'CPU'} ${cost['hourly']:.2f}/h: about ${cost['expected']:.2f}, at most "
-        f"${cost['worst']:.2f} (hard stop at "
-        f"{modal_provider.timeout_minutes(entry, float(args.minutes)):g} min)"
-    )
-    if max_usd and cost["worst"] > max_usd:
+        raise SystemExit(f"{where}: {exc}") from None
+    if max_usd and host.spec.currency == "usd" and cost["worst"] > max_usd:
         raise SystemExit(f"{where}: {shown}; that is over --max-usd {max_usd:g}")
-    if cost["worst"] > stop:
-        raise SystemExit(f"{where}: {shown}; that is over its stop_at_usd {stop:g} on its own")
+    if inputs and host.kind == "colab":
+        limit_mb = provider.MAX_INPUT_MB
+        if sum(_input_size(i) for i in inputs) > limit_mb * 1024 * 1024:
+            raise SystemExit(f"--input totals more than {limit_mb}M, too large for {where}")
     fields["cost_estimate"] = cost["worst"]
+    fields["cost_unit"] = host.spec.currency
     return fields, shown
 
 
@@ -308,45 +305,15 @@ def describe(job: store.Job, now: float) -> dict:
 
 
 def paid_summary(hosts: dict | None = None, fresh: bool = False) -> list[str]:
-    """Lines on paid spend this month: per provider (billing, ledger, running, stop) and
-    per project. ``fresh`` reads the billing report (cached 10 minutes); otherwise only
-    the cached report is used."""
+    """Lines on paid use this month, per provider (Modal: billing, ledger, running, stop;
+    Colab: balance, units used, floor) and per project. ``fresh`` reads the provider (its
+    own cache applies); otherwise only what is cached is shown."""
     hosts = machine_config.load() if hosts is None else hosts
+    jobs = list(store.load().values())
     lines = []
-    month = modal_provider._month()
-    jobs = store.load().values()
     for name, host in hosts.items():
-        if not host.paid:
-            continue
-        entry = host.entry
-        own = modal_provider.ledger_total(month)
-        try:
-            report = (
-                modal_provider.billing(entry)
-                if fresh
-                else modal_provider._read(modal_provider._billing_path())
-            )
-        except modal_provider.ModalError as exc:
-            report = {"error": str(exc)}
-        if report.get("month") == month:
-            when = _clock(float(report.get("at") or 0))
-            billed = f"billing ${float(report.get('total') or 0):.2f} as of {when}"
-        else:
-            billed = "billing " + ("unreadable" if report.get("error") else "not read yet")
-        running = [j for j in jobs if j.machine == name and j.state in ("starting", "running")]
-        worst = sum(float(j.cost_estimate or 0) for j in running)
-        lines.append(
-            f"{name} this month: {billed}, ledger ${own:.2f}; {len(running)} running "
-            f"(up to ${worst:.2f}); stop at ${float(entry.get('stop_at_usd', 25)):g}"
-        )
-        projects = modal_provider.rollup(month)
-        if projects:
-            lines.append(
-                "  by project: "
-                + ", ".join(
-                    f"{k} ${v:.2f}" for k, v in sorted(projects.items(), key=lambda i: -i[1])
-                )
-            )
+        if host.paid:
+            lines += providers.module(host).summary(name, host.entry, jobs, fresh)
     return lines
 
 
@@ -603,7 +570,6 @@ def cmd_machines(args, call=remote.call) -> int:
     if args.json:
         print(json.dumps(rows, indent=2, default=str))
         return 0
-    spend = None
     for row in rows:
         if row.get("manual"):
             units = f", {row['units']:g} compute units" if row.get("units") is not None else ""
@@ -620,11 +586,11 @@ def cmd_machines(args, call=remote.call) -> int:
                 "or a GPU no free machine has"
             )
             print(f"    {row['rates']} (checked {row['rates_checked']})")
-            if spend is None:
-                spend = paid_summary(fresh=not args.no_probe)
-            for line in spend:
-                if line.startswith(row["name"] + " ") or line.startswith("  by project"):
-                    print(f"    {line.strip()}")
+            host = hosts[row["name"]]
+            for line in providers.module(host).summary(
+                row["name"], host.entry, list(jobs), fresh=not args.no_probe
+            ):
+                print(f"    {line.strip()}")
             continue
         gpu = f", {row['gpus']} GPU {format_mb(row['vram_mb'])}" if row["gpus"] else ""
         print(
@@ -661,23 +627,37 @@ def cmd_machines(args, call=remote.call) -> int:
 
 def _paid_row(name: str, host, jobs) -> dict:
     entry = host.entry
+    provider = providers.module(host)
     running = [j for j in jobs if j.machine == name and j.state in ("starting", "running")]
-    return dict(
+    reserved = round(sum(float(j.cost_estimate or 0) for j in running), 4)
+    row = dict(
         name=name,
         kind=host.kind,
         paid=True,
+        currency=host.spec.currency,
         gpu_types=entry.get("gpu_types") or {},
-        rates=modal_provider.describe_rates(entry),
+        rates=provider.describe_rates(entry),
         rates_checked=entry.get("rates_checked", "unknown"),
-        stop_at_usd=float(entry.get("stop_at_usd", 25)),
         max_concurrent=int(entry.get("max_concurrent", 2)),
         max_minutes=float(entry.get("max_minutes", 0) or 0),
         running=len(running),
-        reserved_usd=round(sum(float(j.cost_estimate or 0) for j in running), 4),
-        ledger_usd=modal_provider.ledger_total(modal_provider._month()),
-        by_project=modal_provider.rollup(),
+        by_project=provider.rollup(),
         note=host.note,
     )
+    if host.kind == "colab":
+        row.update(
+            floor_units=float(entry.get("floor_units", 50)),
+            reserved_units=reserved,
+            ledger_units=provider.ledger_total(modal_provider._month()),
+            balance=provider._read(provider._usage_path()).get("balance"),
+        )
+    else:
+        row.update(
+            stop_at_usd=float(entry.get("stop_at_usd", 25)),
+            reserved_usd=reserved,
+            ledger_usd=provider.ledger_total(modal_provider._month()),
+        )
+    return row
 
 
 def refresh_job(job: store.Job, call=remote.call) -> store.Job:

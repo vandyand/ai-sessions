@@ -46,6 +46,8 @@ elif args[:2] == ["app", "stop"]:
     (state / "apps.json").write_text(json.dumps(apps), encoding="utf-8")
 elif args[:2] == ["volume", "delete"]:
     pass
+elif args[:2] == ["app", "logs"]:
+    print((state / "logs.txt").read_text(encoding="utf-8") if (state / "logs.txt").exists() else "")
 elif args[0] == "run":
     source = Path(args[-1]).read_text(encoding="utf-8")
     literal = re.search(r"^SPEC = json.loads\((.*)\)$", source, re.M).group(1)
@@ -405,6 +407,22 @@ class LifecycleTests(ModalCase):
         self.assertFalse(any(c["args"][0] == "run" for c in self.calls()))
 
 
+class LogRepairTests(ModalCase):
+    def test_lines_the_detached_client_missed_come_from_app_logs(self):
+        work = Path(self.tmp.name) / "job"
+        work.mkdir()
+        (work / "output.log").write_text("Building image\n", encoding="utf-8")
+        remote = (
+            "Building image\n[aisq] command started\nTesla T4\nhello\n[aisq] command exited 0\n"
+        )
+        (self.fake_dir / "logs.txt").write_text(remote, encoding="utf-8")
+        entry = modal_provider.DEFAULT_ENTRY
+        self.assertEqual(modal_provider.repair_log(entry, work, "ap-x"), 4)
+        text = (work / "output.log").read_text(encoding="utf-8")
+        self.assertIn("Tesla T4\nhello\n[aisq] command exited 0", text)
+        self.assertEqual(modal_provider.repair_log(entry, work, "ap-x"), 0)  # complete now
+
+
 class SweepTests(ModalCase):
     def test_sweep_stops_only_our_apps_that_should_be_dead(self):
         apps = [
@@ -438,9 +456,9 @@ class SweepTests(ModalCase):
 
 
 class DisplayTests(ModalCase):
-    def test_machines_lists_modal_rates_spend_and_colab(self):
+    def test_machines_lists_modal_rates_spend_and_manual_entries(self):
         raw = {
-            "colab": {"kind": "colab", "mode": "manual", "plan": "Colab Pro", "units": 595.2},
+            "kaggle": {"kind": "kaggle", "mode": "manual", "plan": "free", "units": 30},
         }
         with patch.object(machines, "manual_entries", lambda: raw):
             code, out = self.run_cli("machines", "--no-probe")
@@ -448,10 +466,10 @@ class DisplayTests(ModalCase):
         self.assertIn("modal (paid provider, modal)", out)
         self.assertIn("T4 $0.54", out)
         self.assertIn("stop at $25", out)
-        self.assertIn("colab (colab, manual: Colab Pro, 595.2 compute units)", out)
-        self.assertNotIn("colab", machines.load())
+        self.assertIn("kaggle (kaggle, manual: free, 30 compute units)", out)
+        self.assertNotIn("kaggle", machines.load())
 
-    def test_colab_entry_is_never_scheduled(self):
+    def test_manual_entry_is_never_scheduled(self):
         self.hosts.stop()
         try:
             path = machines.path()
@@ -459,7 +477,7 @@ class DisplayTests(ModalCase):
                 json.dumps(
                     {
                         "modal": modal_provider.DEFAULT_ENTRY,
-                        "colab": {"kind": "colab", "mode": "manual", "units": 595.2},
+                        "kaggle": {"kind": "kaggle", "mode": "manual", "units": 30},
                     }
                 ),
                 encoding="utf-8",
@@ -467,7 +485,7 @@ class DisplayTests(ModalCase):
             loaded = machines.load()
             self.assertEqual(list(loaded), ["modal"])
             self.assertTrue(loaded["modal"].paid and not loaded["modal"].local)
-            self.assertEqual(list(machines.manual_entries()), ["colab"])
+            self.assertEqual(list(machines.manual_entries()), ["kaggle"])
         finally:
             self.hosts.start()
 

@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..cloudwork import store as cloud_store
-from . import alerts, modal_provider, remote, scheduler, store
+from . import alerts, providers, remote, scheduler, store
 from . import capabilities as capability_cache
 from . import machines as machine_config
 
@@ -140,6 +140,7 @@ def apply_status(job: store.Job, status: dict, now: float | None = None) -> None
         "peak_mem_mb",
         "app_id",
         "cost_estimate",
+        "cost_actual",
     ):
         if key in status and status[key] is not None:
             setattr(job, key, status[key])
@@ -343,10 +344,11 @@ def paid_gates(hosts, waiting, running, now: float, log=print) -> tuple[dict, di
         ]
         if not maybe:
             continue
+        provider = providers.module(host)
         costs[name] = {}
         for job in maybe:
             try:
-                costs[name][job.id] = modal_provider.job_estimate(host.entry, job)[1]["worst"]
+                costs[name][job.id] = provider.job_estimate(host.entry, job)[1]["worst"]
             except ValueError:
                 continue
         worst = 0.0
@@ -355,11 +357,11 @@ def paid_gates(hosts, waiting, running, now: float, log=print) -> tuple[dict, di
                 continue
             if job.cost_estimate is None:
                 try:
-                    job.cost_estimate = modal_provider.job_estimate(host.entry, job)[1]["worst"]
+                    job.cost_estimate = provider.job_estimate(host.entry, job)[1]["worst"]
                 except ValueError:
                     job.cost_estimate = 0.0
             worst += float(job.cost_estimate)
-        gates[name] = modal_provider.gate(host.entry, round(worst, 4), now, log)
+        gates[name] = provider.gate(host.entry, round(worst, 4), now, log)
     return gates, costs
 
 
@@ -367,8 +369,9 @@ def sweep_paid(hosts, jobs: dict, now: float, log=print) -> None:
     for host in hosts.values():
         if host.paid:
             try:
-                modal_provider.sweep(host.entry, jobs, now, log)
-                modal_provider.settle(host.entry, now)
+                provider = providers.module(host)
+                provider.sweep(host.entry, jobs, now, log)
+                provider.settle(host.entry, now)
             except Exception as exc:  # never break the pass
                 log(f"{host.name}: sweep failed: {exc}")
 
@@ -418,7 +421,9 @@ def tick(
     ssh_call = call
 
     def call(host, op, payload, **kwargs):  # paid providers are answered on this PC
-        return (modal_provider.call if host.paid else ssh_call)(host, op, payload, **kwargs)
+        if host.paid:
+            return providers.module(host).call(host, op, payload, **kwargs)
+        return ssh_call(host, op, payload, **kwargs)
 
     jobs = store.load()
     # 1. Cancel and refresh started jobs, per machine.
@@ -587,6 +592,7 @@ def tick(
             record.waiting, record.eta, record.eta_machine = "", 0.0, ""
             if machine in costs:
                 record.cost_estimate = costs[machine].get(job_id)
+                record.cost_unit = hosts[machine].spec.currency
             starting.append(record)
     for record in starting:
         host = hosts[record.machine]

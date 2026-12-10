@@ -22,11 +22,12 @@ code change. Each entry::
                                 #  "mem": "8G", "exempt": ["pattern"], "exempt_user": true}
     }
 
-A paid provider has ``"kind": "modal"`` (see jobqueue/modal_provider.py: GPU types
-and rates, ``stop_at_usd``, ``max_concurrent``, ``max_minutes``, vault ``secrets``); it
-is scheduled only for jobs that opt in or need a GPU no free machine has. An entry with
-``"mode": "manual"`` (``"kind": "colab"``) is listed by ``cloudwork machines`` and
-never scheduled.
+A paid provider has ``"kind": "modal"`` (jobqueue/modal_provider.py: GPU rates in
+USD, ``stop_at_usd``, vault ``secrets``) or ``"kind": "colab"``
+(jobqueue/colab_provider.py: GPU rates in compute units, ``floor_units``); both take
+``max_concurrent`` and ``max_minutes`` and are scheduled only for jobs that opt in or
+need a GPU no free machine has. An entry with ``"mode": "manual"`` is listed by
+``cloudwork machines`` and never scheduled.
 
 ``hops`` of ``["elite", "hetzner-1"]`` runs ``ssh elite ssh hetzner-1 ...``,
 for a host reachable only through another one. ``"ssh": [...]`` instead gives
@@ -132,7 +133,7 @@ class Host:
     base: str = ""
     note: str = ""
     watchdog: object = None  # machines.json "watchdog": true/false or an object; None = unset
-    kind: str = "ssh"  # "ssh" (this PC or over SSH) or "modal" (a paid provider)
+    kind: str = "ssh"  # "ssh" (this PC or over SSH), or a paid provider: "modal", "colab"
     entry: dict = field(default_factory=dict)  # the raw machines.json entry
 
     @property
@@ -141,7 +142,7 @@ class Host:
 
     @property
     def paid(self) -> bool:
-        return self.kind == "modal"
+        return self.kind in ("modal", "colab")
 
     @property
     def local(self) -> bool:
@@ -162,18 +163,18 @@ def raw() -> dict[str, dict]:
 
 
 def manual(entry: dict) -> bool:
-    """Listed by `cloudwork machines`, never scheduled (Colab: run by hand)."""
-    return str(entry.get("mode", "")).lower() == "manual" or entry.get("kind") == "colab"
+    """Listed by `cloudwork machines`, never scheduled ("mode": "manual")."""
+    return str(entry.get("mode", "")).lower() == "manual"
 
 
 def build(name: str, entry: dict) -> Host:
     kind = str(entry.get("kind") or "ssh").lower()
-    if kind == "modal":
-        from . import modal_provider
+    if kind in ("modal", "colab"):
+        from . import providers
 
         return Host(
-            spec=modal_provider.machine(name, entry),
-            kind="modal",
+            spec=providers.module(kind).machine(name, entry),
+            kind=kind,
             note=str(entry.get("note") or ""),
             entry=dict(entry),
         )

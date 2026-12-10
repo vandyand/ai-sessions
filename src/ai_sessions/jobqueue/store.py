@@ -88,8 +88,10 @@ class Job:
     max_usd: float = 0.0  # --max-usd: the most one job may cost (worst case); 0 = no cap
     inputs: list = field(default_factory=list)  # --input files/folders for the job's Volume
     project: str = ""  # for the spend rollup: the repo folder's name
-    app_id: str = ""  # the Modal app id once known
-    cost_estimate: float | None = None  # worst case in USD, set when it starts on a paid one
+    app_id: str = ""  # the Modal app id (or Colab session name) once known
+    cost_estimate: float | None = None  # worst case, set when it starts on a paid machine
+    cost_unit: str = ""  # what cost_estimate counts: "usd" (Modal) or "units" (Colab)
+    cost_actual: float | None = None  # Colab: compute units used (balance before - after)
 
 
 def _dir() -> Path:
@@ -201,7 +203,10 @@ def record_history(job: Job) -> None:
             app_id=job.app_id,
             gpu_type=job.gpu_type,
             project=job.project,
-            cost_estimate_usd=job.cost_estimate,
         )
+        if job.cost_unit == "units":
+            line.update(cost_estimate_units=job.cost_estimate, cost_units=job.cost_actual)
+        else:
+            line.update(cost_estimate_usd=job.cost_estimate)
     with open(_dir() / "history.jsonl", "a", encoding="utf-8") as handle:
         handle.write(json.dumps(line) + "\n")

@@ -329,7 +329,8 @@ Two ways to hand off work:
   job queue       a command or agent task on this PC (local), the EliteDesk (elite),
                   the ProDesk (pro) or the Hetzner VPSs (hetzner-1, hetzner-2),
                   inside a CPU/memory budget per machine (start --where ...), or
-                  on Modal (paid GPUs, opt-in: --where modal or --allow-paid).
+                  on Colab or Modal (paid GPUs, opt-in: --where colab|modal or
+                  --allow-paid).
 
 Commands by use:
   run              run a command through the queue as if run directly (waits, streams,
@@ -387,9 +388,20 @@ must stay under the machine's ceiling (e.g. 0.9 x 32 = 28.8 CPUs on this PC).
 27.2, job needs 2); top: WSL 3.5, System 3.3, ...; queue jobs 0". A job pinned
 with --where NAME is told when another machine could start it now.
 
-PAID GPUS (Modal): only when you opt in with --where modal or --allow-paid, or when
-the job needs a GPU no free machine has (--vram over 11G, or a --gpu-type local does
-not have). A busy local GPU never sends work there. --gpu-type picks the GPU (T4, L4,
+PAID GPUS (Colab, Modal): only when you opt in with --where colab, --where modal or
+--allow-paid, or when the job needs a GPU no free machine has (--vram over 11G, or a
+--gpu-type local does not have). A busy local GPU never sends work there. When both
+could take a job, Colab goes first: its compute units are prepaid and expire.
+
+Colab (--gpu-type T4, L4, A100, H100) runs the command in a fresh Colab VM through
+`colab run`; the VM is released when it ends and stopped at 1.5x --minutes. The code
+comes from --clone/--ref (cloned in the VM); --input files (20M in all) land in
+$AISQ_INPUTS and what the command writes to $AISQ_OUTPUTS (20M) comes back into the
+job folder's results. A start waits while the balance minus running jobs' and this
+job's worst case (units per hour x the hard stop) would fall below floor_units (50).
+The units each job used (balance before - after) go into the ledger.
+
+Modal --gpu-type picks the GPU (T4, L4,
 A10G, L40S, A100-40GB, A100-80GB, H100; default: the cheapest with --vram). The job
 is priced before it starts: rates x --cpu/--mem/GPU x the hard stop at 1.5x
 --minutes, plus a small image-build allowance; --max-usd caps one job, and every
@@ -453,11 +465,12 @@ installer or `grok update`; ai-sessions: pip in its venv, or uv tool). Up-to-dat
 harnesses are skipped. It never signs in: at the end it prints what you must do by
 hand on that machine (sign in, `gh auth login`). Use --dry-run first.
 
-Paid providers ("kind": "modal") show their rates, the date they were checked, the
-spend cap (stop_at_usd), how many jobs may run at once, and this month's spend:
-Modal's billing report (read at most every 10 minutes), our own ledger, running jobs'
-worst case, and spend per project. Manual entries such as Colab ("mode": "manual")
-are listed and never scheduled.
+Paid providers ("kind": "colab" or "modal") show their rates, the date they were
+checked, how many jobs may run at once and this month's use. Colab: the compute-unit
+balance (`colab usage`), units the queue used, running jobs' worst case and the floor.
+Modal: the spend cap (stop_at_usd), its billing report (read at most every 10
+minutes), our own ledger and running jobs' worst case. Both show use per project.
+Entries with "mode": "manual" are listed and never scheduled.
 
 Machines are defined in machines.json in the cloudwork folder (written with the
 defaults on first use): os, cpus, mem, gpus, vram, budget, ceiling, hops (ssh aliases
@@ -499,7 +512,10 @@ Examples:
   cloudwork start --where modal --gpu-type A100-40GB --cpu 4 --mem 16G --minutes 30 \
       --max-usd 3 --clone --ref my-branch --command "python train.py --out $AISQ_OUTPUTS"
 
-  # Local GPU, but allowed to use Modal when local cannot take it
+  # A T4 on Colab (prepaid compute units), outputs back in the job folder's results
+  cloudwork start --where colab --gpu-type T4 --minutes 20 --clone       --command "python eval.py --out $AISQ_OUTPUTS"
+
+  # Local GPU, but allowed to use a paid GPU (Colab first) when local cannot take it
   cloudwork start --where auto --gpu 1 --vram 8G --minutes 20 --allow-paid --command "..."
 """
 
@@ -526,14 +542,15 @@ ON ANOTHER MACHINE (--where NAME or auto) it runs in that machine's own environm
 (its PATH and Python, not yours), in the job's folder there or --remote-cwd, through
 its shell. The output streams back over one SSH connection.
 
-ON MODAL (--where modal, paid) it runs in a fresh Linux container with the GPU from
---gpu-type, in its own folder (--input files under $AISQ_INPUTS, $AISQ_OUTPUTS comes
-back into the job folder). It is priced first and held by the spend cap like `start`
-(see `cloudwork start --help`), and it is killed at 1.5x --minutes.
+ON COLAB OR MODAL (--where colab|modal, paid) it runs in a fresh Linux VM or
+container with the GPU from --gpu-type, in its own folder (--input files under
+$AISQ_INPUTS, $AISQ_OUTPUTS comes back into the job folder). It is priced first and
+held by the provider's budget like `start` (see `cloudwork start --help`), and it is
+stopped at 1.5x --minutes.
 
 Limits: the command is capped at --cpu cores and stopped above 1.5x --mem ("stopped:
 exceeded memory"). --minutes is an estimate for scheduling, never a time limit
-(except on Modal, where 1.5x --minutes is a hard stop).
+(except on Colab and Modal, where 1.5x --minutes is a hard stop).
 stdout and stderr arrive merged, on stdout. Exit codes: the command's own; 130 after
 Ctrl+C; 1 when it was stopped or could not start.
 
@@ -647,13 +664,15 @@ def _paid_flags(group) -> None:
     group.add_argument(
         "--gpu-type",
         metavar="TYPE",
-        help="the GPU type a paid provider should give the job: T4, L4, A10G, L40S, A100-40GB, "
-        "A100-80GB or H100 (implies --gpu 1; default: the cheapest with --vram)",
+        help="the GPU type a paid provider should give the job. Colab: T4, L4, A100, H100; "
+        "Modal: T4, L4, A10G, L40S, A100-40GB, A100-80GB, H100 (implies --gpu 1; default: "
+        "the cheapest with --vram)",
     )
     group.add_argument(
         "--allow-paid",
         action="store_true",
-        help="with --where auto, a paid provider (Modal) may run the job when no free machine "
+        help="with --where auto, a paid provider (Colab first, then Modal) may run the job when "
+        "no free machine "
         "can start it now. Without it paid providers are used only when pinned with --where "
         "or when no free machine has the GPU the job needs",
     )
@@ -662,15 +681,16 @@ def _paid_flags(group) -> None:
         type=float,
         metavar="USD",
         help="refuse a paid start whose worst case (rates x resources x the hard stop at 1.5x "
-        "--minutes, plus the image build) costs more than this many dollars (default: only "
-        "the provider's monthly stop_at_usd)",
+        "--minutes, plus the image build) costs more than this many dollars on Modal (default: "
+        "only its monthly stop_at_usd). Colab is held by its compute-unit floor instead",
     )
     group.add_argument(
         "--input",
         action="append",
         metavar="PATH",
-        help="paid providers: a small file or folder (512M in all) uploaded to the job's "
-        "Volume; the command finds it under $AISQ_INPUTS. Repeat for more",
+        help="paid providers: a small file or folder (Modal: 512M in all, on the job's "
+        "Volume; Colab: 20M, carried in the job's script); the command finds it under "
+        "$AISQ_INPUTS. Repeat for more",
     )
 
 
@@ -759,7 +779,7 @@ def build_parser() -> argparse.ArgumentParser:
         "can start soonest that meets its needs (now: CPU-only work prefers machines without a "
         "GPU, then the most free budget; paid providers only with --allow-paid or a GPU no "
         "free machine has); or a machine name from `cloudwork machines`: local, elite, pro, "
-        "hetzner-1, hetzner-2, modal (paid)",
+        "hetzner-1, hetzner-2, colab or modal (paid)",
     )
     q.add_argument(
         "--command",
@@ -887,7 +907,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="local",
         metavar="WHERE",
         help="local = this PC (default), auto = wherever it can start soonest, or a machine "
-        "name from `cloudwork machines` (modal = paid GPUs). Elsewhere than local it runs in "
+        "name from `cloudwork machines` (colab, modal = paid GPUs). Elsewhere than local it runs in "
         "that machine's own "
         "environment, in its job folder",
     )

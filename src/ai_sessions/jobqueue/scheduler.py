@@ -19,10 +19,11 @@ A job past its estimate is not stopped; it is expected to finish "soon": 25%
 past its estimate, or a minute from now if that has passed too. A waiting job
 gains one priority point for every ``aging_minutes`` it waits, up to 10.
 
-Paid machines (``Machine.paid``, e.g. Modal) take a job only when it opts in
+Paid machines (``Machine.paid``: Colab, Modal) take a job only when it opts in
 (``--where NAME`` or ``--allow-paid``) or needs a GPU no free machine has (more
 VRAM, or a ``--gpu-type`` none of them lists). A busy free GPU never sends work to
-a paid one. They come last in ``auto``'s preference, hold at most ``max_jobs`` at
+a paid one. They come last in ``auto``'s preference (Colab's prepaid units before
+Modal's dollars, by ``paid_rank``), hold at most ``max_jobs`` at
 once, and start a job only while its worst-case cost fits the spend room the
 dispatcher passes in (``Gate``).
 
@@ -81,6 +82,8 @@ class Machine:
     gpu_types: tuple = ()  # GPU types it offers (paid) or has; --gpu-type must be one
     max_jobs: int = 0  # most jobs running at once; 0 = no limit
     max_minutes: float = 0.0  # longest --minutes it takes; 0 = no limit
+    paid_rank: int = 0  # among paid machines, lower is preferred (prepaid Colab units first)
+    currency: str = "usd"  # what its costs and gate are counted in: "usd" or "units"
 
     @property
     def usable(self) -> Res:
@@ -112,6 +115,11 @@ class Gate:
 
     room: float
     text: str  # "month-to-date $3.10 (billing ...) + running $1.20, stop at $25"
+    currency: str = "usd"  # "usd" or "units" (Colab compute units)
+
+
+def amount(value: float, currency: str = "usd") -> str:
+    return f"${value:.2f}" if currency == "usd" else f"{value:.2f} CU"
 
 
 # Needs a paid provider can meet: its containers get git (the code is cloned on this PC),
@@ -309,7 +317,13 @@ def plan(
         )
         # Paid machines last; CPU-only work goes to machines without a GPU first, then to
         # the most headroom.
-        return (machine.paid, bool(machine.gpus) and not job.need.gpu, -headroom, machine.name)
+        return (
+            machine.paid,
+            machine.paid_rank,
+            bool(machine.gpus) and not job.need.gpu,
+            -headroom,
+            machine.name,
+        )
 
     order = sorted(
         waiting,
@@ -320,7 +334,14 @@ def plan(
         reasons = {m.name: eligible(job, m, capabilities, machines) for m in machines}
         for m in machines:
             usd = cost(job, m)
-            if m.paid and not reasons[m.name] and job.max_usd and usd and usd > job.max_usd:
+            if (
+                m.paid
+                and m.currency == "usd"
+                and not reasons[m.name]
+                and job.max_usd
+                and usd
+                and usd > job.max_usd
+            ):
                 reasons[m.name] = f"worst case ${usd:.2f} is over --max-usd {job.max_usd:g}"
         skipped = [
             f"{n} lacks {why.removeprefix('missing ')}"
@@ -384,7 +405,7 @@ def plan(
                 m = held[0]
                 gate, usd = gates.get(m.name), cost(job, m)
                 result.waiting[job.id] = (
-                    f"{m.name} spend gate: {gate.text}; this job up to ${usd:.2f}"
+                    f"{m.name} spend gate: {gate.text}; this job up to {amount(usd, m.currency)}"
                     if gate is not None and usd is not None
                     else f"{m.name} spend gate: {gate.text if gate else 'spend unknown'}"
                 )

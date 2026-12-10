@@ -74,11 +74,11 @@ def call(
     source: str | None = None,
 ) -> dict:
     """Run one operation of the runner (or of ``source``, e.g. the watchdog) on a machine.
-    A paid provider (Modal) is answered on this PC by jobqueue/modal_provider.py."""
+    A paid provider (Colab, Modal) is answered on this PC (jobqueue/providers.py)."""
     if getattr(host, "paid", False):
-        from . import modal_provider
+        from . import providers
 
-        return modal_provider.call(host, op, payload, timeout)
+        return providers.module(host).call(host, op, payload, timeout)
     payload = _payload(host, payload)
     if op == "launch":
         payload["runner_source"] = runner_source()
@@ -116,9 +116,9 @@ def stream(host: Host, op: str, payload: dict, popen=subprocess.Popen):
     import base64
 
     if getattr(host, "paid", False):
-        from . import modal_provider
+        from . import providers
 
-        yield from modal_provider.follow(host, payload)
+        yield from providers.module(host).follow(host, payload)
         return
     payload = _payload(host, payload)
     kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}

@@ -33,10 +33,9 @@ folder; default `%LOCALAPPDATA%\ai-sessions-jobs` on Windows,
 `~/.local/share/ai-sessions-jobs` on Linux, and `jobs` in the cloudwork folder
 for this PC), `watchdog` (see [Watchdog](#watchdog)) and `note`.
 
-Two more kinds of entry (3.45.0+): a paid provider, `"kind": "modal"` (see
-[Paid GPUs: Modal](#paid-gpus-modal)), and a manual one, `{"kind": "colab",
-"mode": "manual", "plan": "Colab Pro", "units": 595.2}`, which `cloudwork machines`
-lists and the scheduler never uses.
+Paid providers (3.45.0+): `"kind": "colab"` (see [Paid GPUs: Colab](#paid-gpus-colab))
+and `"kind": "modal"` (see [Paid GPUs: Modal](#paid-gpus-modal)). An entry with
+`"mode": "manual"` is listed by `cloudwork machines` and never scheduled.
 
 Targets need only SSH and Python 3.11+: the runner (`jobqueue/runner.py`,
 standard library only) is sent over stdin on every call and copied into each
@@ -72,10 +71,10 @@ cloudwork start --where WHERE [--name NAME] [--cpu N] [--mem SIZE] [--minutes M]
 | `--ref` | branch, tag or commit the clone checks out | origin default |
 | `--owner` | session address to notify | the submitting session |
 | `--replace` | reuse the name of a job that already ended | off |
-| `--gpu-type` | GPU type for a paid provider (`T4`, `L4`, `A10G`, `L40S`, `A100-40GB`, `A100-80GB`, `H100`); implies `--gpu 1` | cheapest with `--vram` |
-| `--allow-paid` | `auto` may use a paid provider when no free machine can start the job now | off |
-| `--max-usd` | refuse a paid start whose worst case costs more | none |
-| `--input` | small file or folder (512M in all) for a paid job's Volume (`$AISQ_INPUTS`); repeatable | none |
+| `--gpu-type` | GPU type for a paid provider (Colab: `T4`, `L4`, `A100`, `H100`; Modal: `T4`, `L4`, `A10G`, `L40S`, `A100-40GB`, `A100-80GB`, `H100`); implies `--gpu 1` | cheapest with `--vram` |
+| `--allow-paid` | `auto` may use a paid provider (Colab first) when no free machine can start the job now | off |
+| `--max-usd` | refuse a Modal start whose worst case costs more (Colab is held by its unit floor) | none |
+| `--input` | small file or folder for a paid job (`$AISQ_INPUTS`): Modal 512M on its Volume, Colab 20M inside its script; repeatable | none |
 | `--json` | print the job record as JSON | off |
 
 The cloud-worker flags (`--harness`, `--session`, `--via`, `--env`,
@@ -197,6 +196,69 @@ A job pinned with `--where NAME` that another machine could start now says so:
 pinned jobs wait, the dispatcher measures the other machines at most every 5
 minutes for this. With `--where auto`, machines skipped for a missing need are
 listed: "(skipped: pro lacks uv)".
+
+## Paid GPUs: Colab
+
+Colab is a machine of `"kind": "colab"` in `machines.json`, run through the `colab`
+CLI (google-colab-cli, signed in; its token is in Windows Credential Manager, so no
+vault secret is involved). The entry on this PC:
+
+```json
+"colab": {
+  "kind": "colab",
+  "gpu_types": {"T4": 1.8, "L4": 2.0, "A100": 15.0, "H100": 25.0},
+  "cpu_units_hour": 0.1, "floor_units": 50, "max_concurrent": 1, "max_minutes": 720,
+  "rank": 0, "rates_checked": "2026-12-10"
+}
+```
+
+Compute units per hour. Colab does not publish them; these are the higher of the
+figures measured by others as of December 10, 2026
+(mccormickml.com/2024/04/23/colab-gpus-features-and-pricing, updated March 2026: T4
+1.19, L4 1.71, A100 5.40; a 2026 Colab CLI guide on dev.to: T4 about 1.76, A100 about
+15), rounded up so the gate errs safe. H100 had no figure: 25 is a guess. The ledger
+records what each job really used, so correct the rates from it.
+
+**When it is used.** As for Modal (below): `--where colab`, `--allow-paid` with
+`auto`, or a GPU no free machine has. When both paid providers could start a job,
+Colab goes first (`rank` 0; Modal is 1): its units are prepaid and expire after 90
+days. `--max-usd` does not apply to it.
+
+**Budget gate.** Worst case = the GPU's units per hour x (the hard stop, 1.5x
+`--minutes`, + 5 minutes for VM assignment). Each dispatcher pass reads the balance
+(`colab usage`, cached two minutes in `colab_usage.json`) and holds a start while
+
+    balance - worst case of running Colab jobs - this job's worst case  <  floor_units
+
+with the reason in `cloudwork queue` ("colab spend gate: balance 50.10 CU - running
+jobs up to 0.00 CU, floor 50 CU; this job up to 0.24 CU"). An unreadable balance
+holds Colab jobs.
+
+**Execution.** The dispatcher writes `aisq_colab.py` into the job folder and runs
+`colab run --gpu TYPE [--high-mem] -s cw-ID --timeout SECONDS aisq_colab.py` in a
+hidden process whose output is the job's `output.log` (`--high-mem` when `--mem` is
+over 12G; `--timeout` is the hard stop in seconds, here meaning "fail after that long
+without output"). There is no `--keep`, so the CLI releases the VM when the script
+ends. In the VM the script clones `--clone --ref` into `/content/aisq/src` (or
+unpacks the `--input` files it carries, 20M at most, into `$AISQ_INPUTS`), runs the
+command with `bash -lc` there and streams its output. Files written to
+`$AISQ_OUTPUTS` (20M at most) come back as one marked block in the log, which is
+unpacked into the job folder's `results` and removed from the log. The exit code comes
+back as an `[aisq] command exited N` line. At 1.5x `--minutes` plus 5 minutes the
+dispatcher kills its own `colab` process and runs `colab stop -s cw-ID`.
+
+**Teardown.** At the end of each job: `colab stop -s cw-ID`. Every dispatcher pass
+while a session of ours is not confirmed gone (at most once a minute) reads `colab
+sessions` and stops any `cw-*` session we started (`colab_sessions.json`) whose job
+ended, is gone or is past its deadline. Sessions we did not start are never stopped.
+
+**Ledger.** `colab_ledger.json` keeps each job's project, GPU, estimate, session and
+the balance before and after it; the difference is its actual use, also written to
+`history.jsonl` (`"event": "cost"` with `cost_units`; the finished-job line carries
+`cost_estimate_units` and `cost_units`). `cloudwork machines` and `cloudwork queue`
+show the balance, units used this month, running jobs' worst case and use per
+project. Use by anything else on the account between the two readings counts toward
+the job.
 
 ## Paid GPUs: Modal
 
