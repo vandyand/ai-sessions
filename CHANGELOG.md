@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.37.1 — 2026-12-10
+
+- **`ses layout` opens a new tab in the window you run it from**; `--new-window` opens its own window (two-thirds wide, full height). Panes are placed by focus direction, not pane numbers, so existing tabs no longer throw them off.
+- **`ses layout --take-over`** rebuilds a layout and moves each session into it from wherever it is open, without a prompt per pane. Use it after Windows Terminal scrambles a tab (dragging a tab between windows replays its panes lossily).
+- **Launches wait out a harness auto-update**: when `claude` or another harness briefly vanishes from PATH while it updates itself, launches retry for up to 15 seconds instead of failing.
+
 ## 3.37.0 — 2026-12-10
 
 - **`ses layout add PROJECT`**: run in the spare pane to turn it into that project's column; any extra width stays spare. The spare pane shows the command.

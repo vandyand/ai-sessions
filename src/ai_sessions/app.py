@@ -2552,6 +2552,17 @@ def upgrade_native_storage(
 from .folder_trust import trust_launch  # noqa: E402
 
 
+def which_with_retry(name: str, *, wait: float = 15.0, step: float = 0.5) -> str | None:
+    """shutil.which, retried briefly: a harness's npm or native auto-update can
+    remove its launcher for a few seconds, which fails launches that coincide."""
+    found = shutil.which(name)
+    deadline = time.monotonic() + wait
+    while found is None and time.monotonic() < deadline:
+        time.sleep(step)
+        found = shutil.which(name)
+    return found
+
+
 def record_launch(
     session: Session,
     argv: Iterable[str],
@@ -6118,6 +6129,9 @@ def prepare_launch(
 
 
 def ask(question: str) -> bool:
+    if os.environ.get("AI_SESSIONS_TAKE_OVER") == "1":
+        print(f"sessions: {question} yes (taking over)", file=sys.stderr)
+        return True
     try:
         return input(f"sessions: {question} [y/N] ").strip().casefold() in ("y", "yes")
     except (EOFError, OSError):
@@ -6563,7 +6577,7 @@ def launch(
                 # Resolve the shim the way the shell would before handing it over,
                 # or the launch fails with WinError 2 for a command that plainly
                 # works when typed.
-                executable = shutil.which(argv[0])
+                executable = which_with_retry(argv[0])
                 if executable is None:
                     print(f"sessions: {argv[0]!r} is not on PATH", file=sys.stderr)
                     return 127
@@ -6778,7 +6792,7 @@ def launch_supervisor(
         os.environ[ENV_VAR] = record_id
         try:
             os.chdir(cwd)
-            executable = shutil.which(argv[0])
+            executable = which_with_retry(argv[0])
             if executable is None:
                 print(f"sessions: {argv[0]!r} is not on PATH", file=sys.stderr)
                 return 127

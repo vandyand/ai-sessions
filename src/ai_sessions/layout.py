@@ -81,81 +81,77 @@ def _spare_pane() -> list[str]:
 
 
 def plan(projects: list[str], *, workers: int = 3, preview: bool = False) -> list[list[str]]:
-    """Windows Terminal subcommands; panes are numbered in creation order from 0."""
+    """Windows Terminal subcommands for one tab, using no pane numbers.
+
+    Pane numbers count across a whole window, so they break in a window that
+    already has tabs. Instead every split relies on Windows Terminal focusing
+    the pane it creates, and focus moves by direction: "first" is the tab's
+    first pane, and the top row's desks sit side by side.
+    """
     teams = [(project, team(project, workers=workers)) for project in projects]
     steps: list[list[str]] = []
-    count = 0
-
-    def pane(kind: str, args: list[str]) -> int:
-        nonlocal count
-        steps.append([kind, *args])
-        count += 1
-        return count - 1
 
     def desk_pane(project, members):
         handle = members["desk"]
         return _pane(handle or f"{project} desk", handle and f"ses open {handle}", preview)
 
-    tops = []
-    first_project, first_team = teams[0]
-    tops.append(pane("new-tab", desk_pane(first_project, first_team)))
-    # The window always has room for four columns; with fewer projects a spare
+    # The tab always has room for four columns; with fewer projects a spare
     # shell fills the unused width so each column keeps the same size.
     spare = max(0, FULL_WIDTH_COLUMNS - len(teams))
     weights = [1] * len(teams) + ([spare] if spare else [])
+    first_project, first_team = teams[0]
+    steps.append(["new-tab", *desk_pane(first_project, first_team)])
     columns = [desk_pane(p, m) for p, m in teams[1:]]
     if spare:
         columns.append(_spare_pane())
     for index, args in enumerate(columns, start=1):
         size = sum(weights[index:]) / sum(weights[index - 1 :])
-        steps.append(["focus-pane", "--target", str(tops[-1])])
-        tops.append(pane("split-pane", ["-V", "-s", f"{size:.4f}", *args]))
-    for top, (project, members) in zip(tops, teams):
+        steps.append(["split-pane", "-V", "-s", f"{size:.4f}", *args])
+    for position, (project, members) in enumerate(teams):
+        steps.append(["move-focus", "first"])
+        steps.extend(["move-focus", "right"] for _ in range(position))
         sup = members["sup"]
-        steps.append(["focus-pane", "--target", str(top)])
-        middle = pane(
-            "split-pane",
+        steps.append(
             [
+                "split-pane",
                 "-H",
                 "-s",
                 "0.6667",
                 *_pane(sup or f"{project} supervisor", sup and f"ses open {sup}", preview),
-            ],
+            ]
         )
-        steps.append(["focus-pane", "--target", str(middle)])
         names = members["wrk"] or [None]
-        previous = pane(
-            "split-pane",
+        steps.append(
             [
+                "split-pane",
                 "-H",
                 "-s",
                 "0.5",
                 *_pane(
                     names[0] or f"{project} workers", names[0] and f"ses open {names[0]}", preview
                 ),
-            ],
+            ]
         )
         for index, handle in enumerate(names[1:], start=1):
             remaining = len(names) - index
-            steps.append(["focus-pane", "--target", str(previous)])
-            previous = pane(
-                "split-pane",
+            steps.append(
                 [
+                    "split-pane",
                     "-V",
                     "-s",
                     f"{remaining / (remaining + 1):.4f}",
                     *_pane(handle, f"ses open {handle}", preview),
-                ],
+                ]
             )
-        steps.append(["focus-pane", "--target", str(middle)])
-        pane(
-            "split-pane",
+        steps.append(["move-focus", "up"])
+        steps.append(
             [
+                "split-pane",
                 "-V",
                 "-s",
                 "0.5",
                 *_pane(f"{sup or project} desk view", sup and f"ses desk view {sup}", preview),
-            ],
+            ]
         )
     return steps
 
@@ -325,6 +321,16 @@ def main(argv=None) -> int:
         "--preview", action="store_true", help="label the panes without opening any session"
     )
     parser.add_argument(
+        "--new-window",
+        action="store_true",
+        help="open the layout in a new window instead of a new tab in this one",
+    )
+    parser.add_argument(
+        "--take-over",
+        action="store_true",
+        help="move sessions that are open elsewhere (such as a scrambled tab) into this layout without asking",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="print the plan instead of opening it"
     )
     args = parser.parse_args(argv)
@@ -347,32 +353,36 @@ def main(argv=None) -> int:
     if os.name != "nt":
         print("ses layout: needs Windows Terminal", file=sys.stderr)
         return 2
-    run(steps)
+    if args.take_over:
+        steps = take_over(steps)
+    run(steps, new_window=args.new_window)
     return 0
 
 
-def run(steps: list[list[str]], *, pause: float = 0.4) -> None:
-    """Open a new named window, then send each split as its own command.
+def take_over(steps: list[list[str]]) -> list[list[str]]:
+    """Have each pane move its session here from wherever it is open now."""
+    changed = []
+    for step in steps:
+        step = list(step)
+        for index, arg in enumerate(step[:-1]):
+            if arg == "-Command" and step[index + 1].startswith("ses open "):
+                step[index + 1] = "$env:AI_SESSIONS_TAKE_OVER='1'; " + step[index + 1]
+        changed.append(step)
+    return changed
 
-    Windows Terminal numbers panes across a whole window, so the layout always
-    gets a window of its own. One long command line runs its splits with
-    unreliable focus, so each focus-and-split pair is sent separately, in order.
+
+def run(steps: list[list[str]], *, new_window: bool = False, pause: float = 0.4) -> None:
+    """Send each step as its own Windows Terminal command, in order.
+
+    One long command line runs its splits with unreliable focus, so steps go
+    one at a time: to a new tab of the window this runs in, or to a new named
+    window sized to two-thirds of the screen.
     """
     wt = shutil.which("wt") or "wt"
-    window = f"ses-layout-{int(time.time())}"
-    groups: list[list[list[str]]] = []
-    for step in steps:
-        if step[0] == "focus-pane" or not groups:
-            groups.append([step])
-        else:
-            groups[-1].append(step)
-    for index, group in enumerate(groups):
+    window = f"ses-layout-{int(time.time())}" if new_window else "0"
+    for index, step in enumerate(steps):
         argv = [wt, "-w", window]
-        if index == 0:
+        if index == 0 and new_window:
             argv.extend(_window_size())
-        for number, step in enumerate(group):
-            if number:
-                argv.append(";")
-            argv.extend(step)
-        subprocess.Popen(argv)
+        subprocess.Popen([*argv, *step])
         time.sleep(pause * (4 if index == 0 else 1))
