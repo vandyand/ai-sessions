@@ -13,17 +13,19 @@ overrides it). The file is written with these defaults the first time it is
 needed and is the only source after that: edit it to add, remove or retune a
 machine, no code change needed.
 
-| Name | Reached by | OS | CPUs | RAM | GPU | Budget |
-|---|---|---|---|---|---|---|
-| `local` | this PC | Windows | 32 | 64G | RTX 2080 Ti, 11G | 0.5 |
-| `elite` | `ssh elite` | Ubuntu 24.04 | 6 | 15G | none | 0.75 |
-| `pro` | `ssh pro` | Windows | 6 | 32G | none | 0.75 |
-| `hetzner-2` | `ssh hetzner-2` (root) | Ubuntu 24.04 | 8 | 15G | none | 0.75 |
-| `hetzner-1` | `ssh elite`, then `ssh hetzner-1` (root) | Ubuntu 24.04 | 2 | 3.7G | none | 0.75 |
+| Name | Reached by | OS | CPUs | RAM | GPU | Budget | Ceiling |
+|---|---|---|---|---|---|---|---|
+| `local` | this PC | Windows | 32 | 64G | RTX 2080 Ti, 11G | 0.5 | 0.9 |
+| `elite` | `ssh elite` | Ubuntu 24.04 | 6 | 15G | none | 0.75 | 0.75 |
+| `pro` | `ssh pro` | Windows | 6 | 32G | none | 0.75 | 0.75 |
+| `hetzner-2` | `ssh hetzner-2` (root) | Ubuntu 24.04 | 8 | 15G | none | 0.75 | 0.85 |
+| `hetzner-1` | `ssh elite`, then `ssh hetzner-1` (root) | Ubuntu 24.04 | 2 | 3.7G | none | 0.75 | 0.85 |
 
 Fields per entry: `os` (`linux`/`windows`), `cpus`, `mem` and `vram` (SIZE:
 `512M`, `15G`, or a number of MB), `gpus`, `budget` (the share of CPU and RAM
-queue jobs may use together), `hops` (ssh aliases chained in order; `[]` = this
+queue jobs may hold together: the sum of their `--cpu`/`--mem`), `ceiling` (the
+most of the machine in use by anyone after a job starts; unset = the table's
+value for these five names, 0.85 for others; see [Scheduling](#scheduling)), `hops` (ssh aliases chained in order; `[]` = this
 PC), `ssh` (instead of `hops`, a full command prefix such as
 `["ssh", "-J", "elite", "root@hetzner-1"]`), `python` (interpreter on the
 target, default `python3`; this PC uses the running Python), `base` (job
@@ -139,10 +141,18 @@ Each pass (every ~30 s, or at once after `start`/`cancel`):
    (`AI_SESSIONS_QUEUE_AGING_MINUTES`), capped at 10.
 2. A job starts now on a machine when it meets `--where`/`--os`/GPU, fits in
    the machine's free budget (budget minus running queue jobs' estimates),
-   fits in the **measured headroom**, and does not break a reservation.
-   Measured headroom: CPU = cpus x budget - current load; memory = available -
-   total x (1 - budget). Other people's work therefore counts: a busy machine
-   starts nothing until its load drops.
+   stays under the machine's **ceiling**, and does not break a reservation.
+   Ceiling: load outside the queue + every running queue job's reservation +
+   the job <= ceiling x capacity, for CPU and for memory. The load outside the
+   queue is the measured load minus what running queue jobs measurably use
+   (their CPU-seconds rate between status reads, their peak memory; unknown
+   counts as 0), so a queue job counts once, at its reservation. Flagged heavy
+   trees count at their sustained use (see [Watchdog](#watchdog)).
+   The budget limits the queue; the ceiling protects the machine. Before
+   3.44.0 one number did both (headroom = cpus x budget - load), so on this
+   PC with 25.6 of 32 CPUs busy outside the queue nothing started for hours
+   (16 - 25.6 < 0) while about 7 cores sat idle. Now a 2-CPU job starts there
+   (25.6 + 2 <= 28.8).
 3. `auto` picks among machines that can start the job now: CPU-only jobs try
    machines without a GPU first, then the one with the most free budget. GPU
    jobs only ever run on `local`.
@@ -157,6 +167,27 @@ Each pass (every ~30 s, or at once after `start`/`cancel`):
 
 A job that fits no machine at all (too big for every budget, GPU off `local`,
 OS mismatch) stays queued with the reason; cancel it and resubmit.
+
+**Why it waits.** A job held by the ceiling names the load in `cloudwork
+queue` (and `cloudwork run`): "local busy: 25.6/32 CPUs in use (ceiling 27.2,
+job needs 2); top: WSL 3.5, System 3.3, python sc2 collector 2.6, codex x2
+2.0; queue jobs 0" (or the memory figures when memory is short). The top
+consumers come from the same probe that measures the load (one process-table
+snapshot before and one after its half-second sample; the watchdog's source
+rides on that call, so no extra SSH call). They are grouped: `WSL` (vmmem*),
+`System` (kernel, interrupts, memory compression), the harnesses (`codex x2`),
+`ai-sessions queue`, processes by interpreter, project folder and script
+(`python sc2 collector`), `other` (many small ones) and `background (not
+visible)`: the measured total minus everything named, which is session-0
+services, other users' processes this user may not read, and kernel time no
+process carries. The last sample per machine is kept in `loads.json` in the
+cloudwork folder.
+
+A job pinned with `--where NAME` that another machine could start now says so:
+"pinned to elite; pro could start it now (resubmit with --where auto)". While
+pinned jobs wait, the dispatcher measures the other machines at most every 5
+minutes for this. With `--where auto`, machines skipped for a missing need are
+listed: "(skipped: pro lacks uv)".
 
 ## Enforcement (what protects the machines)
 
@@ -186,7 +217,7 @@ OS mismatch) stays queued with the reason; cancel it and resubmit.
 | Command | Does |
 |---|---|
 | `cloudwork queue [--all] [--owner X] [--json]` | id, owner handle, machine, state, priority (aged), run time vs estimate, ETA or result ("silent 17m" for a stalled job) |
-| `cloudwork machines [NAME...] [--no-probe] [--json]` | capacity, budget, what queue jobs hold, measured load and headroom, unreachable machines, linger warnings, cached capabilities |
+| `cloudwork machines [NAME...] [--no-probe] [--json]` | capacity, budget, ceiling, what queue jobs hold, CPUs and memory in use, CPU free for queue jobs now, top CPU consumers, unreachable machines, linger warnings, cached capabilities |
 | `cloudwork machines --check [NAME...] [--json]` | capabilities table and problems list (see [Capabilities](#capabilities-cloudwork-machines---check)) |
 | `cloudwork machines setup NAME [--harness LIST] [--dry-run] [--json]` | install or update harnesses headless (see [Harness setup](#harness-setup-cloudwork-machines-setup)) |
 | `cloudwork status ID [--json]` | refreshes one job: state, time, peak memory, CPU seconds, summary |
@@ -309,7 +340,7 @@ again.
 
 | Command | Does |
 |---|---|
-| `cloudwork watchdog status [--machine NAME \| --all] [--hours 24] [--json]` | loop state and its own CPU use, tracked trees, exempt patterns, and a compliance summary: heavy CPU-minutes run through the queue versus outside it over the last `--hours`, per session and project |
+| `cloudwork watchdog status [--machine NAME \| --all] [--hours 24] [--json]` | loop state and its own CPU use, tracked trees, "not flagged (exempt) right now" (everything else using 0.5 CPU or more: user and no-session work, harnesses, WSL, System, background it cannot see, from one load probe), exempt patterns, and a compliance summary: heavy CPU-minutes run through the queue versus outside it over the last `--hours`, per session and project |
 | `cloudwork watchdog start` / `stop` | start (or restart on a version change) / stop the loop |
 | `cloudwork watchdog exempt PATTERN` / `unexempt PATTERN` | add / remove an exemption; matching tracked trees become exempt |
 | `cloudwork watchdog release PID` | lift a cap, or mark a flagged tree released (no longer counted in the load) |
@@ -385,7 +416,7 @@ signed out, `ai-sessions` when installed, `git` when it reads GitHub,
 `git-push` when the dry-run push worked, `gpu` when nvidia-smi lists one,
 `uv`/`node` when present. With `--where auto` the scheduler skips machines
 missing a need and `cloudwork queue` shows them ("waiting for budget to free
-up (skipped pro: missing git-push)", or "fits no machine (... pro: missing
+up (skipped: pro lacks git-push)", or "fits no machine (... pro: missing
 git-push)"). A pinned `--where NAME` whose cached check lacks a need fails at
 submission with the reason and fix. A machine never checked, or unreachable at
 its last check, is not held back (the task preflight still protects pushes).

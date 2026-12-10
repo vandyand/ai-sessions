@@ -528,6 +528,148 @@ class ComplianceAndLoadTests(unittest.TestCase):
         self.assertEqual(machines.DEFAULTS["local"]["watchdog"], {"enabled": True, "cap": False})
 
 
+class ConsumerTests(unittest.TestCase):
+    """Who is using the CPU, for busy reasons and `cloudwork watchdog status`."""
+
+    def snapshots(self):
+        before = table(
+            P(4, 0, "System", cpu=0),
+            P(9, 4, "vmmemWSL", cpu=0),
+            P(40, 30, "codex.exe", cpu=0),
+            P(41, 30, "codex.exe", cpu=0),
+            P(60, 50, "python.exe", cpu=0),
+            P(70, 50, "svchost.exe", cpu=0, session=0),
+            P(80, 50, "tiny.exe", cpu=0),
+            P(90, 50, "gone.exe", cpu=0),
+        )
+        after = table(
+            P(4, 0, "System", cpu=3.3),
+            P(9, 4, "vmmemWSL", cpu=3.5),
+            P(40, 30, "codex.exe", cpu=1.2),
+            P(41, 30, "codex.exe", cpu=0.8),
+            P(60, 50, "python.exe", cpu=2.6),
+            P(70, 50, "svchost.exe", cpu=4.0, session=0),
+            P(80, 50, "tiny.exe", cpu=0.01),
+            P(95, 50, "new.exe", cpu=50.0),  # born between the snapshots: no baseline
+        )
+        return before, after
+
+    def cmdline(self, pid):
+        return {
+            60: [r"C:\Python312\python.exe", "-u", r"C:\work\sc2\collector.py", "--fast"],
+            70: None,  # another user's / session-0 service: details not visible
+        }.get(pid, [])
+
+    def test_groups_and_background_remainder(self):
+        before, after = self.snapshots()
+        top = wd.top_consumers(
+            before, after, 1.0, 25.6, cmdline=self.cmdline, own_pid=1, cgroup=lambda pid: ""
+        )
+        rows = {r["label"]: r for r in top["consumers"]}
+        self.assertEqual(rows["WSL"]["cpu"], 3.5)
+        self.assertEqual(rows["System"]["cpu"], 3.3)
+        self.assertEqual((rows["codex"]["cpu"], rows["codex"]["n"]), (2.0, 2))
+        self.assertEqual(rows["python sc2 collector"]["cpu"], 2.6)
+        self.assertNotIn("svchost.exe", rows)  # not visible: part of the background
+        # 25.6 in use - 11.4 named - 0.01 other = 14.2 nobody this user can see carries.
+        self.assertEqual(rows["background (not visible)"]["cpu"], 14.2)
+        self.assertEqual(
+            wd.describe_consumers(top["consumers"]),
+            "background (not visible) 14.2, WSL 3.5, System 3.3, python sc2 collector 2.6, "
+            "codex x2 2.0",
+        )
+
+    def test_queue_job_processes_are_labelled_as_the_queue(self):
+        before = table(P(30, 20, "python.exe"), P(31, 30, "cmd.exe"), P(32, 31, "python.exe"))
+        after = table(
+            P(30, 20, "python.exe"), P(31, 30, "cmd.exe"), P(32, 31, "python.exe", cpu=3.0)
+        )
+        argv = {30: ["python", "-u", "runner.py", "supervise", "jobs/a"], 32: ["python", "w.py"]}
+        with patch.object(wd, "IS_WINDOWS", True):  # below the runner's supervisor
+            top = wd.top_consumers(before, after, 1.0, 3.0, cmdline=argv.get, own_pid=1)
+        self.assertEqual(top["consumers"][0]["label"], "ai-sessions queue")
+        with patch.object(wd, "IS_WINDOWS", False):  # in an aisq-* systemd unit
+            top = wd.top_consumers(
+                before,
+                after,
+                1.0,
+                3.0,
+                cmdline=argv.get,
+                own_pid=1,
+                cgroup=lambda pid: "0::/user.slice/aisq-a.service" if pid == 32 else "",
+            )
+        self.assertEqual(top["consumers"][0]["label"], "ai-sessions queue")
+
+    def test_labels(self):
+        def label(name, argv, pid=100):
+            return wd.consumer_label(P(pid, 50, name), argv)
+
+        self.assertEqual(label("vmmem", []), ("wsl", "WSL"))
+        self.assertEqual(label("Memory Compression", []), ("system", "System"))
+        self.assertEqual(label("claude.exe", []), ("harness", "claude"))
+        self.assertEqual(label("x.exe", None), ("hidden", "x.exe"))
+        self.assertEqual(label("node.exe", ["node", "server.js"]), ("process", "node server"))
+        self.assertEqual(
+            label("pwsh.exe", ["pwsh", "-Command", r"C:\x\bin\hook.bat --fmt"]),
+            ("process", "pwsh bin hook"),
+        )
+        self.assertEqual(
+            label("python3", ["/usr/bin/python3.12", "-m", "http.server"]),
+            ("process", "python http.server"),
+        )
+        self.assertEqual(
+            label("NinjaTrader.exe", [r"C:\Program Files\NT 8\bin\NinjaTrader.exe"]),
+            ("process", "ninjatrader"),
+        )
+        self.assertEqual(
+            label("python.exe", ["python", "runner.py", "supervise", r"C:\jobs\a"]),
+            ("queue", "ai-sessions queue"),
+        )
+
+    def test_runner_probe_names_the_consumers_with_the_sampler(self):
+        probe = runner.probe({"sampler": Path(wd.__file__).read_text(encoding="utf-8")})
+        self.assertIn("cpu_free", probe)
+        self.assertNotIn("consumers_error", probe)
+        self.assertIsInstance(probe.get("consumers"), list)
+        self.assertNotIn("consumers", runner.probe({}))  # without it: the old, cheaper probe
+
+    def test_remote_probe_sends_the_sampler_in_the_same_call(self):
+        from ai_sessions.jobqueue import machines, remote
+
+        seen = []
+
+        def run(argv, input, **kwargs):
+            seen.append(input.decode("utf-8"))
+            reply = runner.MARK + json.dumps({"ok": True, "result": {"cpu_free": 1}})
+            return subprocess.CompletedProcess(argv, 0, reply.encode(), b"")
+
+        host = machines.build("elite", {"hops": ["elite"]})
+        remote.call(host, "probe", {}, run=run)
+        remote.call(host, "status", {"ids": []}, run=run)
+        self.assertIn("top_consumers", seen[0].split("raise SystemExit(call(")[-1])
+        self.assertNotIn("top_consumers", seen[1].split("raise SystemExit(call(")[-1])
+
+    def test_watchdog_status_lists_exempt_load(self):
+        probe = {
+            "cpus": 32,
+            "cpu_free": 6.4,
+            "consumers": [
+                {"label": "WSL", "kind": "wsl", "cpu": 3.5, "n": 1, "pids": [9]},
+                {"label": "python x", "kind": "process", "cpu": 6.0, "n": 1, "pids": [60]},
+                {"label": "ai-sessions queue", "kind": "queue", "cpu": 2.0, "n": 1},
+                {"label": "other", "kind": "other", "cpu": 1.0, "n": 30},
+                {"label": "tiny", "kind": "process", "cpu": 0.2, "n": 1, "pids": [5]},
+                {"label": "background (not visible)", "kind": "background", "cpu": 8.0},
+            ],
+        }
+        flagged = [{"state": "flagged", "pids": [60, 61]}]
+        self.assertEqual(
+            watchcmd.exempt_load(probe, flagged),
+            "25.6/32 CPUs in use; background (not visible) 8.0, WSL 3.5",
+        )
+        self.assertEqual(watchcmd.exempt_load({}, []), "")
+
+
 @unittest.skipUnless(os.name == "nt", "Windows Job Objects")
 class WindowsCapTests(unittest.TestCase):
     """The experimental cap on a sleeper this test starts itself (and ends by its handle)."""

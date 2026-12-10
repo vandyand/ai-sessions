@@ -219,8 +219,42 @@ def watchdog_summary(payload: dict) -> dict:
     return {"running": fresh, "cap": bool(loop.get("cap")), "trees": trees}
 
 
+def _sampler(payload: dict):
+    """The watchdog's source as a module, when the caller sent it (``remote.call`` does for
+    probes): its process snapshot names who is using the CPU. None otherwise."""
+    source = payload.get("sampler")
+    if not source:
+        return None
+    import types
+
+    module = types.ModuleType("aisq_sampler")
+    sys.modules[module.__name__] = module  # dataclasses look their module up
+    exec(compile(source, "watchdog.py", "exec"), module.__dict__)
+    return module
+
+
 def probe(payload: dict) -> dict:
+    """Free CPU and memory now, and (with a sampler) the top CPU consumers over the same
+    half second: one process-table snapshot before and one after the measurement."""
+    sampler, first, began = None, None, 0.0
+    try:
+        sampler = _sampler(payload)
+        if sampler is not None:
+            first, began = sampler.snapshot(), time.monotonic()
+    except Exception:
+        sampler = None
     out = _windows_probe() if IS_WINDOWS else _linux_probe()
+    if sampler is not None and first is not None:
+        try:
+            if not IS_WINDOWS:
+                time.sleep(0.5)  # the Windows measurement already spans half a second
+            second = sampler.snapshot()
+            cpus = os.cpu_count() or 1
+            used = max(0.0, cpus - float(out.get("cpu_free") or 0))
+            top = sampler.top_consumers(first, second, time.monotonic() - began, used)
+            out["consumers"] = top["consumers"]
+        except Exception as exc:  # naming the load must never break a probe
+            out["consumers_error"] = str(exc)[:200]
     out.update(
         os="windows" if IS_WINDOWS else "linux",
         cpus=os.cpu_count() or 1,

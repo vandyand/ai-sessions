@@ -417,6 +417,7 @@ def cmd_machines(args, call=remote.call) -> int:
             gpus=spec.gpus,
             vram_mb=spec.vram,
             budget=spec.budget,
+            ceiling=spec.ceiling,
             usable_cpu=round(spec.cpus * spec.budget, 2),
             usable_mem_mb=round(spec.mem * spec.budget),
             reserved_cpu=reserved_cpu,
@@ -430,12 +431,12 @@ def cmd_machines(args, call=remote.call) -> int:
         if not args.no_probe:
             try:
                 probe = call(host, "probe", {}, timeout=60)
-                room = dispatcher.headroom(spec, probe)
+                room = dispatcher.headroom(spec, probe, dispatcher.queue_use(running))
                 row.update(
                     probe=probe,
-                    headroom_cpu=room.cpu,
-                    headroom_mem_mb=room.mem,
-                    status=dispatcher.busy_text(spec, probe),
+                    headroom_cpu=round(max(0.0, room.cpu - reserved_cpu), 2),
+                    headroom_mem_mb=round(max(0.0, room.mem - reserved_mem), 1),
+                    status=dispatcher.busy_text(spec, probe, running),
                 )
                 if spec.os == "linux" and not probe.get("root") and probe.get("linger") != "yes":
                     row["status"] += "; user linger is off (jobs stop at logout)"
@@ -450,7 +451,8 @@ def cmd_machines(args, call=remote.call) -> int:
         print(
             f"{row['name']} ({row['os']}, via {row['reach']}): {row['cpus']:g} CPU, "
             f"{format_mb(row['mem_mb'])}{gpu}; budget {row['budget']:g} = "
-            f"{row['usable_cpu']:g} CPU / {format_mb(row['usable_mem_mb'])}; queue jobs hold "
+            f"{row['usable_cpu']:g} CPU / {format_mb(row['usable_mem_mb'])}, ceiling "
+            f"{row['ceiling']:g}; queue jobs hold "
             f"{row['reserved_cpu']:g} CPU / {format_mb(row['reserved_mem_mb'])} "
             f"({row['running']} running)"
         )

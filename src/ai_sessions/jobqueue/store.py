@@ -59,6 +59,8 @@ class Job:
     pushed: bool = False
     peak_mem_mb: float | None = None
     cpu_seconds: float | None = None
+    cpu_rate: float | None = None  # CPUs used between the last two status reads (running jobs)
+    cpu_read_at: float = 0.0  # when cpu_seconds was last read
     elapsed: float | None = None
     folder: str = ""
     cancel_requested: bool = False

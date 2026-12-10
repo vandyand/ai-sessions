@@ -10,7 +10,9 @@ code change. Each entry::
       "cpus": 6,                # logical CPUs
       "mem": "15G",             # RAM (SIZE: 512M, 15G, or a number of MB)
       "gpus": 0, "vram": "0",   # GPU count and memory per machine
-      "budget": 0.75,           # share of CPU and RAM queue jobs may use together
+      "budget": 0.75,           # share of CPU and RAM queue jobs may hold together
+      "ceiling": 0.75,          # most of the machine in use (by anyone) after a job
+                                # starts; unset = CEILINGS below, else 0.85
       "hops": ["elite"],        # ssh aliases to chain through; [] = this PC
       "python": "python3",      # interpreter on that machine
       "base": "",               # job folder; "" = the machine's default
@@ -35,6 +37,11 @@ from pathlib import Path
 
 from ..cloudwork import store as cloud_store
 from .scheduler import Machine
+
+# The ceiling when machines.json sets none: this PC and the VPSs may run nearly full;
+# the EliteDesk and ProDesk are a subcontractor's desktops, so they keep a quarter free.
+CEILINGS = {"local": 0.9, "elite": 0.75, "pro": 0.75, "hetzner-1": 0.85, "hetzner-2": 0.85}
+DEFAULT_CEILING = 0.85
 
 SIZE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?\s*$", re.I)
 
@@ -88,6 +95,9 @@ DEFAULTS: dict[str, dict] = {
         "note": "small Hetzner VPS, reached through the EliteDesk; usually nearly full",
     },
 }
+
+for _name, _entry in DEFAULTS.items():
+    _entry["ceiling"] = CEILINGS[_name]
 
 
 def parse_size(value) -> float:
@@ -148,6 +158,7 @@ def build(name: str, entry: dict) -> Host:
         gpus=int(entry.get("gpus", 0) or 0),
         vram=parse_size(entry.get("vram", 0) or 0),
         budget=float(entry.get("budget", 0.75)),
+        ceiling=float(entry.get("ceiling") or CEILINGS.get(name, DEFAULT_CEILING)),
     )
     return Host(
         spec=spec,

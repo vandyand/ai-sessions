@@ -127,6 +127,31 @@ def describe_tree(record: dict) -> str:
     )
 
 
+EXEMPT_MIN_CPU = 0.5  # consumers below this many CPUs are left out of the exempt list
+
+
+def exempt_load(probe: dict, trees: list[dict]) -> str:
+    """The CPU load the watchdog does not flag, from a probe's consumers: user and
+    no-session work, the harnesses, WSL, System and background it cannot see, so "no
+    flagged heavy work" cannot hide a busy machine. '' when the probe has none."""
+    rows = probe.get("consumers") or []
+    if not rows:
+        return ""
+    flagged = {pid for t in trees if t.get("state") == "flagged" for pid in t.get("pids") or []}
+    keep = [
+        row
+        for row in rows
+        if row.get("kind") not in ("queue", "other")
+        and float(row.get("cpu") or 0) >= EXEMPT_MIN_CPU
+        and not (row.get("pids") and set(row["pids"]) <= flagged)
+    ]
+    cpus = float(probe.get("cpus") or 0)
+    used = max(0.0, cpus - float(probe.get("cpu_free") or 0))
+    head = f"{used:.1f}/{cpus:g} CPUs in use" if cpus else ""
+    body = wd.describe_consumers(keep, limit=8) or "nothing above 0.5 CPU"
+    return f"{head}; {body}" if head else body
+
+
 def cmd_watchdog(args, call=remote.call) -> int:
     action = args.action
     needs_target = action in ("exempt", "unexempt", "release")
@@ -153,6 +178,10 @@ def cmd_watchdog(args, call=remote.call) -> int:
                 result = call(host, action, {"pattern": args.target}, source=source)
             elif action == "status":
                 result = call(host, "status", {"hours": args.hours}, source=source)
+                try:  # who is using the CPU now, flagged or not: one probe
+                    result["probe"] = call(host, "probe", {}, timeout=60)
+                except Exception as exc:
+                    result["probe"] = {"error": str(exc)}
             else:
                 result = call(host, "stop", {}, source=source)
         except SystemExit:
@@ -198,7 +227,10 @@ def _show_status(results, args) -> int:
         for record in trees:
             print("    " + describe_tree(record))
         if not trees:
-            print("    no heavy work outside the queue right now")
+            print("    no flagged heavy work outside the queue right now")
+        line = exempt_load(result.get("probe") or {}, trees)
+        if line:
+            print(f"    not flagged (exempt) right now: {line}")
         if result.get("exempt"):
             print(f"    exempt patterns: {', '.join(result['exempt'])}")
     print(f"\nHeavy CPU-minutes in the last {args.hours:g} h, through the queue vs outside it:")

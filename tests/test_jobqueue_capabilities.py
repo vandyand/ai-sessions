@@ -262,7 +262,7 @@ class SchedulerNeedsTests(unittest.TestCase):
         caps = {"elite": frozenset({"claude"}), "pro": frozenset({"claude", "git-push"})}
         plan = scheduler.plan([job], [], machines_, room, 0, capabilities=caps)
         self.assertEqual(plan.starts, [("t", "pro")])
-        self.assertIn("elite: missing git-push", plan.skipped["t"])
+        self.assertIn("elite lacks git-push", plan.skipped["t"])
         nothing = scheduler.plan(
             [job], [], machines_, room, 0, capabilities={"elite": frozenset(), "pro": frozenset()}
         )
@@ -301,8 +301,10 @@ class FakeCheck:
 
 def hosts():
     return {
-        "elite": machines.Host(Machine("elite", "linux", 6, 15360, 0, 0, 0.75), hops=["elite"]),
-        "pro": machines.Host(Machine("pro", "windows", 6, 32768, 0, 0, 0.75), hops=["pro"]),
+        "elite": machines.Host(
+            Machine("elite", "linux", 6, 15360, 0, 0, 0.75, 0.75), hops=["elite"]
+        ),
+        "pro": machines.Host(Machine("pro", "windows", 6, 32768, 0, 0, 0.75, 0.75), hops=["pro"]),
     }
 
 
@@ -451,7 +453,7 @@ class CommandTests(unittest.TestCase):
         dispatcher.tick(call=self.fake, hosts=hosts(), log=lambda m: None)
         job = store.load()["big"]
         self.assertEqual(job.state, "queued")
-        self.assertIn("skipped pro: missing git-push", job.waiting)
+        self.assertIn("(skipped: pro lacks git-push)", job.waiting)
 
     def test_dispatcher_refreshes_stale_entries_off_the_hot_path(self):
         seen = []
