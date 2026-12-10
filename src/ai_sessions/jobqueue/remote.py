@@ -28,6 +28,12 @@ def runner_source() -> str:
     return Path(runner.__file__).read_text(encoding="utf-8")
 
 
+def watchdog_source() -> str:
+    from . import watchdog
+
+    return Path(watchdog.__file__).read_text(encoding="utf-8")
+
+
 def local_base() -> str:
     return str(cloud_store.store_dir() / "jobs")
 
@@ -44,24 +50,38 @@ def argv_for(host: Host) -> list[str]:
     return [*argv, host.python or "python3", "-"]
 
 
-def script(op: str, payload: dict) -> str:
+def script(op: str, payload: dict, source: str | None = None) -> str:
     text = json.dumps(payload, ensure_ascii=True)
-    return runner_source() + f"\nraise SystemExit(call({op!r}, json.loads({text!r})))\n"
+    body = runner_source() if source is None else source
+    return body + f"\nraise SystemExit(call({op!r}, json.loads({text!r})))\n"
 
 
-def call(host: Host, op: str, payload: dict, timeout: float = 120, run=subprocess.run) -> dict:
+def _payload(host: Host, payload: dict) -> dict:
     payload = dict(payload)
     if host.base:
         payload.setdefault("base", host.base)
     elif host.local:
         payload.setdefault("base", local_base())
+    return payload
+
+
+def call(
+    host: Host,
+    op: str,
+    payload: dict,
+    timeout: float = 120,
+    run=subprocess.run,
+    source: str | None = None,
+) -> dict:
+    """Run one operation of the runner (or of ``source``, e.g. the watchdog) on a machine."""
+    payload = _payload(host, payload)
     if op == "launch":
         payload["runner_source"] = runner_source()
     kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         result = run(
             argv_for(host),
-            input=script(op, payload).encode("utf-8"),
+            input=script(op, payload, source).encode("utf-8"),
             capture_output=True,
             timeout=timeout,
             **kwargs,
@@ -78,3 +98,40 @@ def call(host: Host, op: str, payload: dict, timeout: float = 120, run=subproces
     err = (result.stderr or b"").decode("utf-8", "replace").strip().splitlines()
     err = [line for line in err if not line.startswith("**")]  # OpenSSH's post-quantum notice
     raise RemoteError(f"{host.name}: no reply (exit {result.returncode}): {' '.join(err)[-300:]}")
+
+
+def stream(host: Host, op: str, payload: dict, popen=subprocess.Popen):
+    """Run a streaming runner operation; yields ("out", bytes) chunks, then ("end", reply).
+
+    The operation prints ``runner.OUT`` lines (base64 chunks) and ends with one
+    ``runner.MARK`` reply, over one SSH connection for the whole stream.
+    """
+    import base64
+
+    payload = _payload(host, payload)
+    kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    process = popen(
+        argv_for(host),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        **kwargs,
+    )
+    try:
+        process.stdin.write(script(op, payload).encode("utf-8"))
+        process.stdin.close()
+        for raw in process.stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            if line.startswith(runner.OUT):
+                yield "out", base64.b64decode(line[len(runner.OUT) :])
+            elif line.startswith(runner.MARK):
+                reply = json.loads(line[len(runner.MARK) :])
+                if not reply.get("ok"):
+                    raise RemoteError(f"{host.name}: {reply.get('error')}")
+                yield "end", reply["result"]
+                return
+        raise RemoteError(f"{host.name}: the log stream ended without a result")
+    finally:
+        if process.poll() is None:
+            process.stdout.close()
+        process.wait(timeout=30)

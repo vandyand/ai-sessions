@@ -13,7 +13,11 @@ code change. Each entry::
       "budget": 0.75,           # share of CPU and RAM queue jobs may use together
       "hops": ["elite"],        # ssh aliases to chain through; [] = this PC
       "python": "python3",      # interpreter on that machine
-      "base": ""                # job folder; "" = the machine's default
+      "base": "",               # job folder; "" = the machine's default
+      "watchdog": true          # heavy work outside the queue: see jobqueue/watchdog.py.
+                                # Unset = on for this PC only. An object sets thresholds:
+                                # {"enabled": true, "cap": false, "cpu": 4, "minutes": 5,
+                                #  "mem": "8G", "exempt": ["pattern"], "exempt_user": true}
     }
 
 ``hops`` of ``["elite", "hetzner-1"]`` runs ``ssh elite ssh hetzner-1 ...``,
@@ -44,6 +48,7 @@ DEFAULTS: dict[str, dict] = {
         "budget": 0.5,
         "hops": [],
         "python": "",
+        "watchdog": {"enabled": True, "cap": False},
         "note": "this PC (RTX 2080 Ti); half budget because interactive sessions run here",
     },
     "elite": {
@@ -110,6 +115,7 @@ class Host:
     python: str = ""
     base: str = ""
     note: str = ""
+    watchdog: object = None  # machines.json "watchdog": true/false or an object; None = unset
 
     @property
     def name(self) -> str:
@@ -150,6 +156,7 @@ def build(name: str, entry: dict) -> Host:
         python=str(entry.get("python") or ""),
         base=str(entry.get("base") or ""),
         note=str(entry.get("note") or ""),
+        watchdog=entry.get("watchdog"),
     )
 
 

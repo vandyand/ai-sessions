@@ -39,6 +39,29 @@ def _start_dispatcher() -> None:
         dispatcher.wake()
     except Exception as exc:  # the job stays queued; the next start or queue retries
         print(f"warning: could not start the queue dispatcher: {exc}", file=sys.stderr)
+    try:
+        from . import watchcmd
+
+        watchcmd.ensure_local()
+    except Exception as exc:  # enforcement is best effort; never block a submission
+        print(f"warning: could not start the watchdog: {exc}", file=sys.stderr)
+
+
+def _submitter(priority: int) -> tuple[str, str]:
+    """(owner address, handle) of whoever submits, after checking the priority they may use."""
+    session = identity.in_session()
+    detected = identity.current_address() if session else ""
+    handle, role = identity.handle_and_role(detected)
+    allowed = identity.max_priority(session, role)
+    if not MIN_PRIORITY <= priority <= MAX_PRIORITY:
+        raise SystemExit(f"--priority must be {MIN_PRIORITY}-{MAX_PRIORITY}")
+    if priority > allowed:
+        raise SystemExit(
+            f"--priority {priority} is reserved for the user and supervisor, manager or "
+            f"desk sessions; this session may use at most {allowed}. Use --priority {allowed} "
+            "or lower."
+        )
+    return detected, handle
 
 
 def submit(args, task: str, github_remote, taken: set[str]) -> int:
@@ -51,18 +74,7 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
         )
     if bool(args.command) == bool(task):
         raise SystemExit('give exactly one of --command "..." or --task "..." (or --task-file)')
-    session = identity.in_session()
-    detected = identity.current_address() if session else ""
-    handle, role = identity.handle_and_role(detected)
-    allowed = identity.max_priority(session, role)
-    if not MIN_PRIORITY <= args.priority <= MAX_PRIORITY:
-        raise SystemExit(f"--priority must be {MIN_PRIORITY}-{MAX_PRIORITY}")
-    if args.priority > allowed:
-        raise SystemExit(
-            f"--priority {args.priority} is reserved for the user and supervisor, manager or "
-            f"desk sessions; this session may use at most {allowed}. Use --priority {allowed} "
-            "or lower."
-        )
+    detected, handle = _submitter(args.priority)
     try:
         mem = parse_size(args.mem)
         vram = parse_size(args.vram)
@@ -291,6 +303,19 @@ def cmd_machines(args, call=remote.call) -> int:
         )
         if "status" in row:
             print(f"    {row['status']}")
+        watch = (row.get("probe") or {}).get("watchdog") or {}
+        if watch:
+            mode = "caps, EXPERIMENTAL" if watch.get("cap") else "message-only"
+            state = "on" if watch.get("running") else "not reporting"
+            trees = watch.get("trees", [])
+            print(
+                f"    watchdog {state} ({mode}): {len(trees)} heavy tree(s) outside the queue"
+                + (f", holding {dispatcher.watchdog_hold(row['probe']):g} CPU" if trees else "")
+            )
+            for tree in trees:
+                from .watchcmd import describe_tree
+
+                print("      " + describe_tree(tree))
     return 0
 
 
@@ -378,3 +403,184 @@ def desk_rows(owners: set[str], now: float, days: float) -> list[dict]:
             )
         )
     return rows
+
+
+# ---------------------------------------------------------------- cloudwork run
+
+RUN_CPU, RUN_MEM, RUN_MINUTES = 2.0, "4G", 30.0
+POLL = 1.0  # seconds between looks at the queue while waiting to start
+
+
+def _shell_join(argv: list[str], os_name: str) -> str:
+    import shlex
+
+    return subprocess.list2cmdline(argv) if os_name == "windows" else shlex.join(argv)
+
+
+def run_spec(argv: list[str]) -> tuple[list[str], str]:
+    """(argv to run without a shell, display/shell command). One argument that holds spaces
+    and is not a file is a shell command line ("python a.py | tee out.txt")."""
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        raise SystemExit(
+            "give the command after --, like: cloudwork run --cpu 2 --mem 4G -- python train.py"
+        )
+    if len(argv) == 1 and " " in argv[0].strip() and not os.path.exists(argv[0]):
+        return [], argv[0]
+    local_os = "windows" if os.name == "nt" else "linux"
+    return list(argv), _shell_join(argv, local_os)
+
+
+def _run_payload(job: store.Job, host) -> dict:
+    payload = dispatcher.launch_payload(job, host)
+    if not host.local:  # the remote's own shell and environment; the job folder unless told
+        payload["argv"] = []
+        if job.argv:
+            payload["command"] = _shell_join(job.argv, host.spec.os)
+        payload["cwd"] = job.remote_cwd or ""
+    return payload
+
+
+def _eta_text(job: store.Job) -> str:
+    if job.eta and job.eta - time.time() > 60:
+        return (
+            f"; ETA {_clock(job.eta)} on {job.eta_machine} (in {_minutes(job.eta - time.time())})"
+        )
+    if job.eta:
+        return f"; next on {job.eta_machine}"
+    return ""
+
+
+def _finish_run(job_id: str, status: dict) -> store.Job:
+    with store.transaction() as jobs:
+        job = jobs[job_id]
+        dispatcher.apply_status(job, status)
+        job.notified_state = job.state  # the caller saw the end; no message needed
+    if job.state in store.FINAL:
+        try:
+            store.record_history(job)
+        except OSError:
+            pass
+    return job
+
+
+def _cancel_run(job_id: str, launched_on, call) -> None:
+    with store.transaction() as jobs:
+        job = jobs.get(job_id)
+        if job is None or job.state in store.FINAL:
+            return
+        if launched_on is None:
+            job.state, job.reason, job.ended = "cancelled", "cancelled (Ctrl+C)", time.time()
+            job.notified_state = job.state
+            return
+        job.cancel_requested = True
+    try:
+        status = call(launched_on, "cancel", {"id": job_id}, timeout=60)
+    except Exception as exc:
+        print(f"cloudwork run: could not cancel {job_id} yet ({exc}); the dispatcher will")
+        dispatcher.wake()
+        return
+    _finish_run(job_id, status)
+
+
+def exit_code(job: store.Job) -> int:
+    if job.state == "done":
+        return 0
+    if job.state == "cancelled":
+        return 130
+    if isinstance(job.exit_code, int) and job.exit_code != 0:
+        return job.exit_code
+    return 1
+
+
+def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=None) -> int:
+    """Queue a command, wait for its turn, run it and stream its output; exit with its code."""
+    out = out or sys.stdout.buffer
+    argv, command = run_spec(list(args.argv))
+    hosts = machine_config.load()
+    where = args.where
+    if where != "auto" and where not in hosts:
+        raise SystemExit(f"unknown machine {where!r}; use auto or one of: {', '.join(hosts)}")
+    detected, handle = _submitter(args.priority)
+    try:
+        mem, vram = parse_size(args.mem), parse_size(args.vram)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    if args.cpu <= 0 or mem <= 0 or args.minutes <= 0:
+        raise SystemExit("--cpu, --mem and --minutes must be positive")
+    if args.gpu and where not in ("auto", "local"):
+        raise SystemExit("GPU jobs run only on local (the only GPU); use --where local or auto")
+    job_id = args.name or f"r-{uuid.uuid4().hex[:6]}"
+    cwd = os.getcwd()
+    job = store.Job(
+        id=job_id,
+        kind="command",
+        created=time.time(),
+        command=command,
+        argv=argv,
+        cwd=cwd,
+        remote_cwd=args.remote_cwd or "",
+        cpu=float(args.cpu),
+        mem_mb=mem,
+        minutes=float(args.minutes),
+        gpu=int(args.gpu),
+        vram_mb=vram,
+        priority=int(args.priority),
+        where=where,
+        owner=detected or None,
+        owner_handle=handle,
+        client_launch=True,
+    )
+    with store.transaction() as jobs:
+        existing = jobs.get(job_id)
+        if existing and existing.state not in store.FINAL:
+            raise SystemExit(f"{job_id!r} is still {existing.state}; pick another --name")
+        jobs[job_id] = job
+    _start_dispatcher()
+    launched_on = None
+    try:
+        said = ""
+        while True:
+            job = store.load()[job_id]
+            if job.state in store.FINAL:
+                print(f"cloudwork run: {job_id} {job.state}: {job.reason}", file=sys.stderr)
+                return exit_code(job)
+            if job.state == "queued":
+                if job.waiting and not said:
+                    said = job.waiting
+                    print(
+                        f"cloudwork run: {job_id} waits in the queue: {job.waiting}"
+                        f"{_eta_text(job)}. Ctrl+C cancels.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                sleep(POLL)
+                continue
+            break  # starting: our turn
+        host = hosts[job.machine]
+        launched_on = host
+        status = call(host, "launch", _run_payload(job, host), timeout=180)
+        with store.transaction() as jobs:
+            dispatcher.apply_status(jobs[job_id], status)
+            jobs[job_id].started = time.time()
+        if status.get("state") in store.FINAL:
+            job = _finish_run(job_id, status)
+            print(f"cloudwork run: {job_id} {job.state}: {job.reason}", file=sys.stderr)
+            return exit_code(job)
+        final = {}
+        for kind, data in stream(host, "follow", {"id": job_id}):
+            if kind == "out":
+                out.write(data)
+                out.flush()
+            else:
+                final = data
+        job = _finish_run(job_id, final)
+        if job.state != "done":
+            detail = f" ({job.reason})" if job.reason else ""
+            print(f"cloudwork run: {job_id} {job.state}{detail}", file=sys.stderr)
+        return exit_code(job)
+    except KeyboardInterrupt:
+        _cancel_run(job_id, launched_on, call)
+        print(f"\ncloudwork run: cancelled {job_id}", file=sys.stderr)
+        return 130
