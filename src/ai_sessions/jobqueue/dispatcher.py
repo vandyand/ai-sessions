@@ -25,6 +25,7 @@ from pathlib import Path
 from .. import __version__
 from ..cloudwork import store as cloud_store
 from . import alerts, remote, scheduler, store
+from . import capabilities as capability_cache
 from . import machines as machine_config
 
 INTERVAL = 30.0
@@ -54,6 +55,7 @@ def _sched_job(job: store.Job) -> scheduler.Job:
         os=job.os,
         machine=job.machine,
         started=job.started,
+        needs=tuple(job.needs or ()),
     )
 
 
@@ -210,9 +212,22 @@ def ensure_watchdogs(hosts, probes, call=remote.call, log=print) -> None:
             log(f"{name}: watchdog start failed: {exc}")
 
 
-def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print, alert=_alert) -> dict:
+def tick(
+    now=None,
+    call=remote.call,
+    hosts=None,
+    notify=_notify,
+    log=print,
+    alert=_alert,
+    refresh=None,
+    capabilities=None,
+) -> dict:
     """One pass: refresh running jobs (and send their progress alerts), then start whatever
-    the scheduler allows."""
+    the scheduler allows.
+
+    ``capabilities`` (machine -> capability names or None) defaults to the cached machine
+    checks; ``refresh(hosts, log)`` is called when jobs wait, to renew entries older than
+    24 hours off the hot path (the loop passes capabilities.refresh_stale_async)."""
     now = time.time() if now is None else now
     hosts = machine_config.load() if hosts is None else hosts
     jobs = store.load()
@@ -307,6 +322,13 @@ def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print, aler
         for name in hosts
         if any(job.where in ("", "auto") or job.where == name for job in waiting)
     }
+    if capabilities is None:
+        capabilities = capability_cache.capability_map(hosts)
+    if refresh is not None and any(job.needs for job in waiting):
+        try:
+            refresh(hosts, log)
+        except Exception as exc:
+            log(f"capabilities refresh failed: {exc}")
     measured, probes = measure({n: h for n, h in hosts.items() if n in wanted}, call)
     for name in hosts:
         measured.setdefault(name, None)
@@ -319,6 +341,7 @@ def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print, aler
         measured,
         now,
         aging_minutes(),
+        capabilities,
     )
     with store.transaction() as current:
         for job in waiting:
@@ -328,6 +351,8 @@ def tick(now=None, call=remote.call, hosts=None, notify=_notify, log=print, aler
             machine, eta = plan.reservations.get(job.id, ("", 0.0))
             record.eta, record.eta_machine = eta, machine
             record.waiting = plan.waiting.get(job.id, "")
+            if plan.skipped.get(job.id) and "fits no machine" not in record.waiting:
+                record.waiting += f" (skipped {plan.skipped[job.id]})"
             record.effective_priority = plan.priority.get(job.id, job.priority)
         starting = []
         for job_id, machine in plan.starts:
@@ -415,7 +440,7 @@ def loop(interval: float = INTERVAL, generation: str = "") -> int:
         while True:
             seen = wake_path.stat().st_mtime if wake_path.exists() else 0
             try:
-                tick(log=log)
+                tick(log=log, refresh=capability_cache.refresh_stale_async)
             except Exception:
                 log("pass failed:\n" + traceback.format_exc())
             active = any(job.state in store.ACTIVE for job in store.load().values())

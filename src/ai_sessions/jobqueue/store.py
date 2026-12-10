@@ -78,6 +78,8 @@ class Job:
     heartbeat_cpu: float | None = None
     overdue_alerted: bool = False
     alerts: list = field(default_factory=list)  # {"at", "kind", "text"} per alert
+    # Capabilities the job needs (claude, git-push, gpu, ...), declared or implied by its kind.
+    needs: list = field(default_factory=list)
 
 
 def _dir() -> Path:
