@@ -139,6 +139,7 @@ def machine(name: str, entry: dict) -> Machine:
         max_minutes=float(entry.get("max_minutes", 0) or 0),
         paid_rank=int(entry.get("rank", 1)),
         currency="usd",
+        group="modal",
     )
 
 

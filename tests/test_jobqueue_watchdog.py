@@ -485,6 +485,24 @@ class ComplianceAndLoadTests(unittest.TestCase):
         self.assertAlmostEqual(web["queue_minutes"], 2.0, delta=0.2)
         self.assertEqual(rows[0]["who"], "res-wkr")  # most outside work first
 
+    def test_queue_share_never_passes_100_percent(self):
+        # Rounding the minutes before the share once showed 1.17 min as 1.2 -> 102%.
+        rows = watchcmd.compliance_rows(
+            [{"who": "w", "project": "p", "cpu_minutes": -0.01}],
+            [
+                {"who": "w", "project": "p", "cpu_minutes": 1.17},
+                {"who": "v", "project": "q", "cpu_minutes": 0.56},
+                {"who": "u", "project": "r", "cpu_minutes": 0.56},
+            ],
+        )
+        self.assertTrue(all(0 <= r["in_queue_percent"] <= 100 for r in rows), rows)
+        self.assertEqual(next(r for r in rows if r["who"] == "w")["in_queue_percent"], 100)
+        mixed = watchcmd.compliance_rows(
+            [{"who": "w", "project": "p", "cpu_minutes": 0.04}],
+            [{"who": "w", "project": "p", "cpu_minutes": 1.16}],
+        )
+        self.assertEqual(mixed[0]["in_queue_percent"], 97)
+
     def test_tracked_trees_count_in_the_machine_load(self):
         spec = Machine("local", "windows", 32, 65536, 0, 0, 0.5)
         probe = {"cpus": 32, "cpu_free": 26, "mem_total_mb": 65536, "mem_free_mb": 50000}

@@ -35,7 +35,9 @@ for this PC), `watchdog` (see [Watchdog](#watchdog)) and `note`.
 
 Paid providers (3.45.0+): `"kind": "colab"` (see [Paid GPUs: Colab](#paid-gpus-colab))
 and `"kind": "modal"` (see [Paid GPUs: Modal](#paid-gpus-modal)). An entry with
-`"mode": "manual"` is listed by `cloudwork machines` and never scheduled.
+`"mode": "manual"` is listed by `cloudwork machines` and never scheduled. The
+top-level key `"project_caps"` is a setting, not a machine (see
+[Per-project caps](#per-project-caps-on-paid-providers), 3.46.0+).
 
 Targets need only SSH and Python 3.11+: the runner (`jobqueue/runner.py`,
 standard library only) is sent over stdin on every call and copied into each
@@ -201,16 +203,31 @@ listed: "(skipped: pro lacks uv)".
 
 Colab is a machine of `"kind": "colab"` in `machines.json`, run through the `colab`
 CLI (google-colab-cli, signed in; its token is in Windows Credential Manager, so no
-vault secret is involved). The entry on this PC:
+vault secret is involved). Each colab entry is one **pool**: one Google account with
+Colab Pro, chosen by `"profile"` (3.46.0+). The entries on this PC:
 
 ```json
 "colab": {
-  "kind": "colab",
+  "kind": "colab", "profile": "default",
   "gpu_types": {"T4": 1.8, "L4": 2.0, "A100": 15.0, "H100": 25.0},
   "cpu_units_hour": 0.1, "floor_units": 50, "max_concurrent": 1, "max_minutes": 720,
   "rank": 0, "rates_checked": "2026-12-10"
-}
+},
+"colab-b": { "kind": "colab", "profile": "b", ...the same... }
 ```
+
+**Pools (3.46.0+).** Profile `default` is the plain `colab` sign-in. Any other
+profile runs the CLI as `PYTHON .../jobqueue/colab_profile.py PROFILE ARGS`, where
+PYTHON is the colab tool's own Python (`%APPDATA%\uv\tools\google-colab-cli\Scripts\python.exe`,
+or `AI_SESSIONS_COLAB_PYTHON`); the wrapper gives the profile its own token
+(Credential Manager entry `google-colab-cli:PROFILE`) and session state
+(`~/.config/colab-cli/sessions-PROFILE.json`). To sign a new profile in, run that
+command once with `usage` and finish the browser sign-in; then add an entry. Each pool
+has its own balance (`colab_usage.json` for default, `colab_usage_PROFILE.json`
+otherwise), floor, `max_concurrent` and sweep; the ledger and the session registry
+are shared and each row names its pool and profile. `--where colab` (the kind) means
+any pool, and the scheduler picks the eligible pool with the most units above its
+floor (balance - floor - running jobs' worst case); `--where colab-b` pins one.
 
 Compute units per hour. Colab does not publish them; these are the higher of the
 figures measured by others as of December 10, 2026
@@ -247,10 +264,22 @@ unpacked into the job folder's `results` and removed from the log. The exit code
 back as an `[aisq] command exited N` line. At 1.5x `--minutes` plus 5 minutes the
 dispatcher kills its own `colab` process and runs `colab stop -s cw-ID`.
 
-**Teardown.** At the end of each job: `colab stop -s cw-ID`. Every dispatcher pass
-while a session of ours is not confirmed gone (at most once a minute) reads `colab
-sessions` and stops any `cw-*` session we started (`colab_sessions.json`) whose job
-ended, is gone or is past its deadline. Sessions we did not start are never stopped.
+**Teardown.** `colab run` without `--keep` is not trusted to release the VM (a direct
+run left its session up on December 10, 2026). At the end of each job (done, failed,
+cancelled or past its hard stop) the dispatcher runs `colab stop -s cw-ID` on the
+job's profile and then checks the server's list (`colab sessions`) that `cw-ID` is
+gone, retrying the stop after 3, 10 and 30 seconds. A session still listed raises an
+alert to the job's owner naming the pool, profile and session, and a `"kind": "paid"`
+alert line in `history.jsonl`. Every dispatcher pass, per pool, while a session of ours
+is not confirmed gone or the last `colab usage` showed active assignments (at most
+once a minute per pool), reads that pool's `colab sessions` and stops any `cw-*`
+session we started there (`colab_sessions.json`) whose job ended, is gone or is past
+its deadline; after 3 such stops it alerts the owner. Sessions with other names
+belong to other users of the account (for example a worker's direct `colab run`) and
+are never stopped. A server assignment with no local name (`[?] ENDPOINT` in `colab
+sessions`, or more active assignments in `colab usage` than sessions listed) raises
+an alert at most once an hour per pool, in the dispatcher log and `history.jsonl`; it
+is not stopped.
 
 **Ledger.** `colab_ledger.json` keeps each job's project, GPU, estimate, session and
 the balance before and after it; the difference is its actual use, also written to
@@ -260,6 +289,30 @@ show the balance, units used this month, running jobs' worst case and use per
 project. Use by anything else on the account between the two readings counts toward
 the job, and the balance lags by minutes: a short job often shows no drop, so its
 actual stays unknown and the estimate stands in.
+
+## Per-project caps on paid providers
+
+3.46.0+. `machines.json` may cap each project's monthly use of a paid provider:
+
+```json
+"project_caps": {"sc2": {"colab_units": 200}, "lego": {"colab_units": 100, "usd": 5}}
+```
+
+`colab_units` caps all Colab pools together; `usd` caps Modal. The project is the
+owner session's project handle (the handle's first part: `sc2` for `sc2-wrk-1`), else
+the name of the folder the job was submitted from; it is also the project in the
+ledgers and the per-project rollups. A paid start waits while
+
+    this month's spend + running jobs' worst case + this job's worst case  >  cap
+
+where this month's spend is each finished job's actual use, or its estimate when the
+actual is unknown (calendar month, UTC). The reason names the cap ("project cap: sc2
+colab cap 200.00 CU/month: used 199.90 CU this month + running up to 0.00 CU; this
+job up to 0.24 CU"). A project without a cap is held only by the pool's own gate.
+
+Keys in `project_caps` whose value is not an object are ignored, so the live file
+carries `"mode": "manual"` there: versions before 3.46.0 read every top-level key as a
+machine, and that keeps them from scheduling one called `project_caps`.
 
 ## Paid GPUs: Modal
 

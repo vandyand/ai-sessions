@@ -23,9 +23,11 @@ Paid machines (``Machine.paid``: Colab, Modal) take a job only when it opts in
 (``--where NAME`` or ``--allow-paid``) or needs a GPU no free machine has (more
 VRAM, or a ``--gpu-type`` none of them lists). A busy free GPU never sends work to
 a paid one. They come last in ``auto``'s preference (Colab's prepaid units before
-Modal's dollars, by ``paid_rank``), hold at most ``max_jobs`` at
-once, and start a job only while its worst-case cost fits the spend room the
-dispatcher passes in (``Gate``).
+Modal's dollars, by ``paid_rank``; among pools of one rank, the one with the most
+spend room), hold at most ``max_jobs`` at once, and start a job only while its
+worst-case cost fits the spend room the dispatcher passes in (``Gate``) and, when
+its project has a monthly cap for that provider, the project's room (``caps``).
+``--where colab`` names a provider (``Machine.group``): any of its pools.
 
 Nothing here does I/O: the dispatcher passes in the machines, the jobs and the
 measured load, and applies the plan.
@@ -84,6 +86,7 @@ class Machine:
     max_minutes: float = 0.0  # longest --minutes it takes; 0 = no limit
     paid_rank: int = 0  # among paid machines, lower is preferred (prepaid Colab units first)
     currency: str = "usd"  # what its costs and gate are counted in: "usd" or "units"
+    group: str = ""  # paid provider kind ("colab", "modal"): --where GROUP means any pool
 
     @property
     def usable(self) -> Res:
@@ -106,6 +109,7 @@ class Job:
     gpu_type: str = ""  # a specific GPU type (paid providers name them: T4, A100-40GB, ...)
     allow_paid: bool = False  # --allow-paid: auto may use a paid provider
     max_usd: float = 0.0  # --max-usd: refuse a paid start whose worst case costs more; 0 = none
+    project: str = ""  # the owner's project, for per-project caps on paid providers
 
 
 @dataclass(frozen=True)
@@ -116,6 +120,24 @@ class Gate:
     room: float
     text: str  # "month-to-date $3.10 (billing ...) + running $1.20, stop at $25"
     currency: str = "usd"  # "usd" or "units" (Colab compute units)
+
+
+def where_matches(where: str, machine: Machine) -> bool:
+    """Whether --where WHERE allows the machine: auto, its name, or its provider group."""
+    return (
+        where in ("", "auto")
+        or where == machine.name
+        or bool(machine.group and where == machine.group)
+    )
+
+
+def pinned_to(where: str, machine: Machine) -> bool:
+    """Whether --where names this machine (or its provider group) rather than auto."""
+    return where not in ("", "auto") and where_matches(where, machine)
+
+
+def cap_key(machine: Machine, project: str) -> str:
+    return f"{machine.group}:{project}"
 
 
 def amount(value: float, currency: str = "usd") -> str:
@@ -185,10 +207,10 @@ def eligible(
     ``capabilities`` maps a machine to the set of capability names it had at its last
     check, or None when unknown; an unknown machine is not held back. ``machines`` (all
     of them) decides whether a GPU job needs a paid machine."""
-    if job.where not in ("", "auto") and job.where != machine.name:
+    if not where_matches(job.where, machine):
         return f"--where {job.where}"
     if machine.paid:
-        if job.where != machine.name and not job.allow_paid:
+        if not pinned_to(job.where, machine) and not job.allow_paid:
             if not needs_paid(job, machines or []):
                 return "paid: opt in with --allow-paid or --where " + machine.name
         missing = [need for need in job.needs if need not in PAID_NEEDS]
@@ -242,6 +264,7 @@ def plan(
     hint_measured: dict[str, Res] | None = None,
     gates: dict[str, Gate] | None = None,
     costs: dict[str, dict[str, float]] | None = None,
+    caps: dict[str, Gate] | None = None,
 ) -> Plan:
     """Decide starts and reservations for one dispatcher pass.
 
@@ -255,10 +278,13 @@ def plan(
     to tell a pinned job which other machines could start it now (``Plan.hints``).
     ``gates`` (paid machine -> Gate) and ``costs`` (paid machine -> job id -> worst-case
     USD) hold paid starts to the spend room; a paid machine without a gate starts nothing.
+    ``caps`` (``cap_key(machine, project)`` -> Gate) holds a project's paid starts to its
+    monthly cap on that provider; a project without one is not capped.
     """
     result = Plan()
     by_name = {m.name: m for m in machines}
     gates = dict(gates or {})
+    caps = dict(caps or {})
     costs = costs or {}
     count = {m.name: sum(1 for job in running if job.machine == m.name) for m in machines}
     free = {m.name: m.usable for m in machines}
@@ -286,6 +312,9 @@ def plan(
             gate, usd = gates.get(machine.name), cost(job, machine)
             if gate is None or usd is None or usd > gate.room + 1e-9:
                 return "cost"
+            cap = caps.get(cap_key(machine, job.project)) if job.project else None
+            if cap is not None and usd > cap.room + 1e-9:
+                return "cap"
         if not job.need.fits_in(free[machine.name]):
             return "budget"
         real = actual.get(machine.name)
@@ -315,11 +344,13 @@ def plan(
             room.cpu / usable.cpu if usable.cpu else 0.0,
             room.mem / usable.mem if usable.mem else 0.0,
         )
-        # Paid machines last; CPU-only work goes to machines without a GPU first, then to
-        # the most headroom.
+        # Paid machines last (among pools of one rank, the most spend room first); CPU-only
+        # work goes to machines without a GPU first, then to the most headroom.
+        gate = gates.get(machine.name) if machine.paid else None
         return (
             machine.paid,
             machine.paid_rank,
+            -(gate.room if gate is not None else 0.0),
             bool(machine.gpus) and not job.need.gpu,
             -headroom,
             machine.name,
@@ -389,11 +420,16 @@ def plan(
                 count[name] += 1
                 gate = gates[name]
                 gates[name] = replace(gate, room=gate.room - (cost(job, machine) or 0.0))
+                key = cap_key(machine, job.project)
+                if job.project and key in caps:
+                    caps[key] = replace(
+                        caps[key], room=caps[key].room - (cost(job, machine) or 0.0)
+                    )
             result.starts.append((job.id, name))
             continue
         options = []
         for machine in candidates:
-            if machine.name in reserved or blocks[machine.name] in ("unreachable", "cost"):
+            if machine.name in reserved or blocks[machine.name] in ("unreachable", "cost", "cap"):
                 continue
             at = _earliest(job.need, free[machine.name], releases[machine.name], now)
             if at is not None:
@@ -401,7 +437,14 @@ def plan(
         if not options:
             kinds = set(blocks.values())
             held = [m for m in candidates if blocks[m.name] == "cost"]
-            if held:
+            capped = [m for m in candidates if blocks[m.name] == "cap"]
+            if capped and not held:
+                m = capped[0]
+                cap, usd = caps[cap_key(m, job.project)], cost(job, m) or 0.0
+                result.waiting[job.id] = (
+                    f"project cap: {cap.text}; this job up to {amount(usd, m.currency)}"
+                )
+            elif held:
                 m = held[0]
                 gate, usd = gates.get(m.name), cost(job, m)
                 result.waiting[job.id] = (

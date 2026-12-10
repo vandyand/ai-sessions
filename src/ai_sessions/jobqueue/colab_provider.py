@@ -16,8 +16,20 @@ and streams its output, which the hidden ``colab`` process writes to the job's
 the job folder's ``results`` and removed from the log. The exit code comes back as a
 ``[aisq] command exited N`` line.
 
+**Pools.** Each machines.json entry of kind colab is one pool: one Google account,
+named by its ``profile`` ("default" = the plain ``colab`` sign-in; any other name runs
+the CLI through ``colab_profile.py PROFILE`` with the colab tool's own Python, which
+keeps a separate token and session state per profile). Each pool has its own balance,
+floor, max_concurrent and sweep; the ledger and session registry are shared files
+whose rows name the pool and profile. ``--where colab`` (the kind) means any pool;
+``--where colab-b`` pins one. The scheduler picks the pool with the most room.
+
 **Hard stop.** The dispatcher kills our own ``colab`` client at 1.5x ``--minutes``
-(plus startup time) and then runs ``colab stop -s cw-ID``.
+(plus startup time). After every job (done, failed, cancelled or timed out) the
+session is stopped with ``colab stop -s cw-ID`` and then checked gone in the pool's
+``colab sessions`` (the server's list); the stop is retried with backoff, and a
+session still listed raises an alert to the job's owner naming the pool and session.
+``colab run`` without ``--keep`` is not trusted to release the VM.
 
 **Budget.** ``gate`` reads the balance from ``colab usage`` (cached two minutes) and
 holds a start when balance - running jobs' worst case - this job's worst case would
@@ -26,12 +38,17 @@ The ledger (``colab_ledger.json``) records the balance before and after each job
 its actual use is known when it ends; that is also a ``"event": "cost"`` line in
 history.jsonl.
 
-**Teardown.** Every dispatcher pass ``sweep``s ``colab sessions`` and stops any session
-named ``cw-...`` that we started (``colab_sessions.json``) whose job ended, is gone or
-is past its deadline. It never stops a session it did not start.
+**Teardown.** Every dispatcher pass ``sweep``s each pool's ``colab sessions`` and stops
+any session named ``cw-...`` that we started on that profile (``colab_sessions.json``)
+whose job ended, is gone or is past its deadline. It never stops a session it did not
+start: sessions with other names belong to other users of the account. A server
+assignment with no local name (``[?]`` in ``colab sessions``, or more active
+assignments in ``colab usage`` than sessions listed) raises an alert; it is not stopped.
 
 ``AI_SESSIONS_COLAB_CLI`` (a JSON list, or a command line) replaces the CLI command,
-for tests with a fake ``colab``. Signing in is the CLI's own (Windows Credential
+for tests with a fake ``colab`` (a non-default profile then gets ``--config
+sessions-PROFILE.json`` first, as the wrapper passes). ``AI_SESSIONS_COLAB_PYTHON``
+names the colab tool's Python when it is not in uv's usual tool folder. Signing in is the CLI's own (Windows Credential
 Manager); no secret passes through here.
 """
 
@@ -63,6 +80,7 @@ CPU_UNITS = 0.1  # a CPU-only runtime
 
 DEFAULT_ENTRY = {
     "kind": "colab",
+    "profile": "default",
     "gpu_types": dict(GPU_UNITS),
     "cpu_units_hour": CPU_UNITS,
     "floor_units": 50,
@@ -86,7 +104,10 @@ FINAL = common.FINAL
 NO_WINDOW = common.NO_WINDOW
 END_MARK = "[aisq] command exited "
 OUT_BEGIN, OUT_END = "[aisq-outputs-begin]", "[aisq-outputs-end]"
-SESSION_LINE = re.compile(r"^\[([^\]]+)\]\s")
+SESSION_LINE = re.compile(r"^\[([^\]]+)\]\s+(\S+)")
+STOP_BACKOFF = (3.0, 10.0, 30.0)  # waits between stop attempts while a session is still listed
+SWEEP_ALERT_TRIES = 3  # sweeps that found a stopped session still listed before an alert
+ORPHAN_ALERT_EVERY = 3600.0
 
 
 class ColabError(RuntimeError):
@@ -123,6 +144,7 @@ def machine(name: str, entry: dict) -> Machine:
         max_minutes=float(entry.get("max_minutes", 0) or 0),
         paid_rank=int(entry.get("rank", 0)),
         currency="units",
+        group="colab",
     )
 
 
@@ -180,24 +202,60 @@ def describe_rates(entry: dict) -> str:
 # ---------------------------------------------------------------- the colab CLI
 
 
-def cli_argv() -> list[str]:
+def profile_of(entry: dict | None) -> str:
+    return str((entry or {}).get("profile") or "default")
+
+
+def _tag(profile: str) -> str:
+    return "" if profile == "default" else "_" + re.sub(r"[^A-Za-z0-9-]+", "-", profile)
+
+
+def colab_python() -> str:
+    """The colab tool's own Python (it has ``colab_cli``; ai-sessions' Python does not)."""
+    named = os.environ.get("AI_SESSIONS_COLAB_PYTHON")
+    if named:
+        return named
+    if os.name == "nt":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+        found = base / "uv" / "tools" / "google-colab-cli" / "Scripts" / "python.exe"
+    else:
+        data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+        found = Path(data) / "uv" / "tools" / "google-colab-cli" / "bin" / "python"
+    if not found.exists():
+        raise ColabError(
+            f"the colab tool's Python is not at {found}; install google-colab-cli with uv "
+            "or set AI_SESSIONS_COLAB_PYTHON"
+        )
+    return str(found)
+
+
+def cli_argv(profile: str = "default") -> list[str]:
+    """The colab command for a profile: plain ``colab`` for "default", else the vendored
+    ``colab_profile.py PROFILE`` wrapper run with the colab tool's Python."""
     override = os.environ.get("AI_SESSIONS_COLAB_CLI")
     if override:
         text = override.strip()
-        return (
+        argv = (
             json.loads(text) if text.startswith("[") else shlex.split(text, posix=os.name != "nt")
         )
-    return [shutil.which("colab") or "colab"]
+        if profile != "default":
+            argv += ["--config", f"sessions-{profile}.json"]
+        return argv
+    if profile == "default":
+        return [shutil.which("colab") or "colab"]
+    return [colab_python(), str(Path(__file__).with_name("colab_profile.py")), profile]
 
 
 def cli_env() -> dict:
     return dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
 
 
-def run_cli(args: list[str], timeout: float = 120) -> subprocess.CompletedProcess:
+def run_cli(
+    args: list[str], timeout: float = 120, profile: str = "default"
+) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(
-            [*cli_argv(), *args],
+            [*cli_argv(profile), *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -223,18 +281,18 @@ def _write(path: Path, data) -> None:
     common._write(path, data)
 
 
-def _usage_path() -> Path:
-    return _folder() / "colab_usage.json"
+def _usage_path(profile: str = "default") -> Path:
+    return _folder() / f"colab_usage{_tag(profile)}.json"
 
 
-def usage(now: float | None = None, max_age: float = USAGE_MAX_AGE) -> dict:
-    """{"at", "balance", "rate", "assignments"} from `colab usage`, reused for max_age
-    seconds. Raises ColabError when it cannot be read."""
+def usage(now: float | None = None, max_age: float = USAGE_MAX_AGE, profile="default") -> dict:
+    """{"at", "balance", "rate", "assignments"} from `colab usage` on a profile, reused for
+    max_age seconds. Raises ColabError when it cannot be read."""
     now = time.time() if now is None else now
-    cached = _read(_usage_path())
+    cached = _read(_usage_path(profile))
     if cached and now - float(cached.get("at") or 0) < max_age:
         return cached
-    result = run_cli(["usage"], timeout=60)
+    result = run_cli(["usage"], timeout=60, profile=profile)
     text = (result.stdout or "") + "\n" + (result.stderr or "")
     found = {}
     for key, pattern in (
@@ -249,7 +307,7 @@ def usage(now: float | None = None, max_age: float = USAGE_MAX_AGE) -> dict:
         err = " ".join(text.split())[-300:]
         raise ColabError(f"colab usage failed (exit {result.returncode}): {err}")
     report = dict(found, at=now)
-    _write(_usage_path(), report)
+    _write(_usage_path(profile), report)
     return report
 
 
@@ -257,18 +315,28 @@ def session_name(job_id: str) -> str:
     return "cw-" + re.sub(r"[^A-Za-z0-9-]+", "-", job_id).strip("-")[:48]
 
 
-def sessions() -> list[str]:
-    """Names of the active sessions `colab sessions` lists ("?" lines skipped)."""
-    result = run_cli(["sessions"], timeout=60)
+def session_list(profile: str = "default") -> tuple[list[str], list[str]]:
+    """(names, unnamed endpoints) of the server's active assignments on a profile, from
+    `colab sessions`; an unnamed one ("[?] endpoint") has no local session state."""
+    result = run_cli(["sessions"], timeout=60, profile=profile)
     if result.returncode != 0:
         err = " ".join(((result.stderr or "") + (result.stdout or "")).split())[-300:]
         raise ColabError(f"colab sessions failed (exit {result.returncode}): {err}")
-    names = []
+    names, unnamed = [], []
     for line in (result.stdout or "").splitlines():
         match = SESSION_LINE.match(line.strip())
-        if match and match.group(1) not in ("?", "colab"):
+        if not match or match.group(1) == "colab":
+            continue
+        if match.group(1) == "?":
+            unnamed.append(match.group(2))
+        else:
             names.append(match.group(1))
-    return names
+    return names, unnamed
+
+
+def sessions(profile: str = "default") -> list[str]:
+    """Names of the active sessions `colab sessions` lists ("?" lines skipped)."""
+    return session_list(profile)[0]
 
 
 # ---------------------------------------------------------------- registry, ledger, sweep
@@ -301,26 +369,38 @@ def cost_of(row: dict) -> float:
     return float(row.get("expected") or 0.0) if row.get("ended") else 0.0
 
 
-def ledger_total(month: str) -> float:
-    return round(sum(cost_of(r) for r in ledger().values() if r.get("month") == month), 4)
+def _in_pool(row: dict, pool: str | None) -> bool:
+    return pool is None or row.get("pool", "colab") == pool
 
 
-def rollup(month: str | None = None) -> dict[str, float]:
+def ledger_total(month: str, pool: str | None = None) -> float:
+    return round(
+        sum(cost_of(r) for r in ledger().values() if r.get("month") == month and _in_pool(r, pool)),
+        4,
+    )
+
+
+def rollup(month: str | None = None, pool: str | None = None) -> dict[str, float]:
     month = month or common._month()
     out: dict[str, float] = {}
     for row in ledger().values():
-        if row.get("month") == month:
+        if row.get("month") == month and _in_pool(row, pool):
             key = row.get("project") or "(none)"
             out[key] = round(out.get(key, 0.0) + cost_of(row), 4)
     return out
 
 
+def _profile_of_session(name: str) -> str:
+    return str((_read(_sessions_path()).get(name) or {}).get("profile") or "default")
+
+
 def stop_session(name: str) -> bool:
-    """`colab stop -s NAME` for a session we started. Refuses names we did not."""
+    """`colab stop -s NAME` for a session we started (on the profile it was started on).
+    Refuses names we did not start."""
     known = _read(_sessions_path())
     if name not in known:
         raise ColabError(f"{name} was not started by the job queue; not stopping it")
-    result = run_cli(["stop", "-s", name], timeout=120)
+    result = run_cli(["stop", "-s", name], timeout=120, profile=_profile_of_session(name))
     known = _read(_sessions_path())
     if name in known:
         known[name].update(stopped=True, stopped_at=time.time())
@@ -328,20 +408,77 @@ def stop_session(name: str) -> bool:
     return result.returncode == 0
 
 
-_SWEPT = {"at": 0.0}
+def stop_and_verify(name: str, sleep=time.sleep, backoff=None) -> tuple[bool, str]:
+    """Stop a session we started, then check the server's list (`colab sessions` on its
+    profile) that it is gone, retrying the stop with backoff. (gone, what was seen)."""
+    backoff = STOP_BACKOFF if backoff is None else backoff
+    seen = ""
+    for attempt in range(len(backoff) + 1):
+        try:
+            stop_session(name)
+        except ColabError as exc:
+            seen = str(exc)[:200]
+        try:
+            listed = sessions(_profile_of_session(name))
+        except ColabError as exc:
+            seen = f"could not list sessions: {str(exc)[:200]}"
+        else:
+            if name not in listed:
+                known = _read(_sessions_path())
+                if name in known:
+                    known[name].update(confirmed=True, verified_at=time.time())
+                    _write(_sessions_path(), known)
+                return True, ""
+            seen = "still listed by colab sessions"
+        if attempt < len(backoff):
+            sleep(backoff[attempt])
+    return False, seen
 
 
-def sweep(entry: dict, jobs: dict, now: float | None = None, log=print, force=False) -> list:
-    """Stop any cw-* session we started whose job ended, is gone, or is past its deadline.
-    One `colab sessions` call, at most every SWEEP_EVERY seconds, only while a session of
-    ours is not yet confirmed gone."""
+def leak_text(pool: str, profile: str, name: str, job_id: str, seen: str) -> str:
+    return (
+        f"cloudwork: Colab session {name} (job {job_id}) on pool {pool} (profile {profile}) "
+        f"may still be running and using compute units: {seen}. Stop it by hand: "
+        f"colab{'' if profile == 'default' else '-profile ' + profile} stop -s {name}"
+    )
+
+
+_SWEPT: dict[str, float] = {}
+_ORPHAN_ALERTED: dict[str, float] = {}
+
+
+def sweep(
+    entry: dict,
+    jobs: dict,
+    now: float | None = None,
+    log=print,
+    force=False,
+    alerts: list | None = None,
+    pool: str = "colab",
+) -> list:
+    """Stop any cw-* session we started on this pool's profile whose job ended, is gone, or
+    is past its deadline. One `colab sessions` call (the server's list), at most every
+    SWEEP_EVERY seconds per pool, while a session of ours is not yet confirmed gone or the
+    last `colab usage` showed active assignments. Never stops a session we did not start.
+
+    ``alerts`` (a list) collects {"job", "text"}: a session still listed after
+    SWEEP_ALERT_TRIES stops, and unnamed server assignments (once an hour per pool)."""
     now = time.time() if now is None else now
+    profile = profile_of(entry)
+    alerts = [] if alerts is None else alerts
     known = _read(_sessions_path())
-    open_names = [n for n, rec in known.items() if not rec.get("confirmed")]
-    if not open_names or (not force and now - _SWEPT["at"] < SWEEP_EVERY):
+    open_names = [
+        n
+        for n, rec in known.items()
+        if not rec.get("confirmed") and str(rec.get("profile") or "default") == profile
+    ]
+    cached = _read(_usage_path(profile))
+    busy = float(cached.get("assignments") or 0) > 0
+    if not (open_names or busy) or (not force and now - _SWEPT.get(profile, 0.0) < SWEEP_EVERY):
         return []
-    _SWEPT["at"] = now
-    listed = set(sessions())
+    _SWEPT[profile] = now
+    names, unnamed = session_list(profile)
+    listed = set(names)
     stopped = []
     for name in open_names:
         rec = known[name]
@@ -353,10 +490,42 @@ def sweep(entry: dict, jobs: dict, now: float | None = None, log=print, force=Fa
                 rec["confirmed"] = True
             continue
         if name.startswith("cw-") and (done or over):
-            log(f"colab: stopping leftover session {name} (job {rec.get('job')})")
-            run_cli(["stop", "-s", name], timeout=120)
-            rec.update(stopped=True, stopped_at=now)
+            tries = int(rec.get("sweep_stops") or 0)
+            if tries >= SWEEP_ALERT_TRIES and not rec.get("leak_alerted"):
+                rec["leak_alerted"] = now
+                alerts.append(
+                    dict(
+                        job=rec.get("job", ""),
+                        text=leak_text(
+                            pool,
+                            profile,
+                            name,
+                            rec.get("job", ""),
+                            f"still listed after {tries} stops",
+                        ),
+                    )
+                )
+            log(f"colab ({pool}): stopping leftover session {name} (job {rec.get('job')})")
+            run_cli(["stop", "-s", name], timeout=120, profile=profile)
+            rec.update(stopped=True, stopped_at=now, sweep_stops=tries + 1)
             stopped.append(name)
+    fresh = now - float(cached.get("at") or 0) < USAGE_MAX_AGE
+    extra = int(float(cached.get("assignments") or 0)) - len(names) - len(unnamed)
+    if (unnamed or (fresh and extra > 0)) and (
+        now - _ORPHAN_ALERTED.get(profile, 0.0) >= ORPHAN_ALERT_EVERY
+    ):
+        _ORPHAN_ALERTED[profile] = now
+        what = ", ".join(unnamed) if unnamed else f"{extra} more than `colab sessions` names"
+        alerts.append(
+            dict(
+                job="",
+                text=(
+                    f"cloudwork: Colab pool {pool} (profile {profile}) has active assignments "
+                    f"with no session name ({what}); the queue does not stop them. Check "
+                    "`colab sessions` on that account and stop any that are not needed."
+                ),
+            )
+        )
     latest = _read(_sessions_path())
     for name in open_names:
         if name in latest:
@@ -373,7 +542,7 @@ def settle(entry: dict, now: float | None = None) -> list:
 def gate(entry: dict, running_worst: float, now: float | None = None, log=print) -> Gate:
     floor = float(entry.get("floor_units", 50))
     try:
-        report = usage(now)
+        report = usage(now, profile=profile_of(entry))
     except ColabError as exc:
         log(f"colab usage unreadable: {exc}")
         return Gate(
@@ -501,12 +670,13 @@ def launch(host, payload: dict, popen=subprocess.Popen) -> dict:
     script.write_text(
         script_source(spec, pack_inputs(list(payload.get("inputs") or []))), encoding="utf-8"
     )
+    profile = profile_of(entry)
     try:
-        before = usage(max_age=0).get("balance")
+        before = usage(max_age=0, profile=profile).get("balance")
     except ColabError:
         before = None
     name = session_name(job_id)
-    argv = [*cli_argv(), "run"]
+    argv = [*cli_argv(profile), "run"]
     if gpu_type:
         argv += ["--gpu", gpu_type]
     if float(payload["mem_mb"]) > HIGH_MEM_MB:
@@ -515,7 +685,14 @@ def launch(host, payload: dict, popen=subprocess.Popen) -> dict:
     started = time.time()
     deadline = started + limit + STARTUP_SECONDS
     known = _read(_sessions_path())
-    known[name] = {"job": job_id, "at": started, "deadline": deadline, "stopped": False}
+    known[name] = {
+        "job": job_id,
+        "at": started,
+        "deadline": deadline,
+        "stopped": False,
+        "profile": profile,
+        "pool": host.name,
+    }
     _write(_sessions_path(), known)
     log = open(work / "output.log", "ab")
     flags = NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -553,6 +730,8 @@ def launch(host, payload: dict, popen=subprocess.Popen) -> dict:
         cost_estimate=cost["worst"],
         cost_expected=cost["expected"],
         app_id=name,
+        pool=host.name,
+        profile=profile,
     )
     _write(work / "status.json", status)
     ledger_update(
@@ -560,6 +739,8 @@ def launch(host, payload: dict, popen=subprocess.Popen) -> dict:
         month=common._month(started),
         project=payload.get("project") or "",
         owner=payload.get("owner") or "",
+        pool=host.name,
+        profile=profile,
         gpu_type=gpu_type,
         session=name,
         expected=cost["expected"],
@@ -613,16 +794,18 @@ def unpack_outputs(work: Path) -> int:
     return count
 
 
-def _finish(host, work: Path, status: dict, state: str, reason: str, exit_code=None) -> dict:
+def _finish(
+    host, work: Path, status: dict, state: str, reason: str, exit_code=None, sleep=None
+) -> dict:
     now = time.time()
     name = status.get("session") or session_name(status["id"])
-    try:
-        stop_session(name)
-    except ColabError:
-        pass  # the sweep retries
+    profile = profile_of(host.entry)
+    gone, seen = stop_and_verify(name, sleep=sleep or time.sleep)
+    if not gone:  # the sweep keeps trying; the owner hears now
+        status["leak"] = leak_text(host.name, profile, name, status["id"], seen)
     unpack_outputs(work)
     try:
-        after = usage(max_age=0).get("balance")
+        after = usage(max_age=0, profile=profile).get("balance")
     except ColabError:
         after = None
     row = ledger().get(status["id"], {})
@@ -713,7 +896,7 @@ def quote(entry: dict, cpu: float, mem_mb: float, gpu: int, gpu_type: str, vram_
         f"{chosen or 'CPU'} {cost['hourly']:g} CU/h: about {cost['expected']:.2f} CU, at most "
         f"{cost['worst']:.2f} CU (hard stop at {timeout_minutes(entry, float(minutes)):g} min)"
     )
-    known = _read(_usage_path())
+    known = _read(_usage_path(profile_of(entry)))
     floor = float(entry.get("floor_units", 50))
     if known.get("balance") is not None and float(known["balance"]) - cost["worst"] < floor:
         raise ValueError(
@@ -724,8 +907,9 @@ def quote(entry: dict, cpu: float, mem_mb: float, gpu: int, gpu_type: str, vram_
 
 
 def summary(name: str, entry: dict, jobs, fresh: bool = False) -> list[str]:
+    profile = profile_of(entry)
     try:
-        report = usage() if fresh else _read(_usage_path())
+        report = usage(profile=profile) if fresh else _read(_usage_path(profile))
     except ColabError as exc:
         report = {"error": str(exc)}
     if report.get("balance") is not None:
@@ -736,11 +920,13 @@ def summary(name: str, entry: dict, jobs, fresh: bool = False) -> list[str]:
     month = common._month()
     running = [j for j in jobs if j.machine == name and j.state in ("starting", "running")]
     worst = sum(float(j.cost_estimate or 0) for j in running)
+    account = "" if profile == "default" else f" (profile {profile})"
     lines = [
-        f"{name}: {balance}; this month {ledger_total(month):.2f} CU by the queue; "
-        f"{len(running)} running (up to {worst:.2f} CU); floor {float(entry.get('floor_units', 50)):g} CU"
+        f"{name}{account}: {balance}; this month {ledger_total(month, name):.2f} CU by the "
+        f"queue; {len(running)} running (up to {worst:.2f} CU); floor "
+        f"{float(entry.get('floor_units', 50)):g} CU"
     ]
-    projects = rollup(month)
+    projects = rollup(month, name)
     if projects:
         lines.append(
             "  by project: "

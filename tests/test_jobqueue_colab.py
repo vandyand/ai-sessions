@@ -19,6 +19,7 @@ from ai_sessions.jobqueue import (
     identity,
     machines,
     modal_provider,
+    providers,
     store,
 )
 from ai_sessions.jobqueue.modal_provider import _alive as _pid_alive  # reaps zombies on Linux
@@ -32,6 +33,10 @@ state = Path(os.environ["FAKE_COLAB_DIR"])
 args = sys.argv[1:]
 with open(state / "calls.jsonl", "a", encoding="utf-8") as handle:
     handle.write(json.dumps({"args": args}) + "\n")
+if args[:1] == ["--config"]:  # a non-default profile: its own account state
+    state = state / Path(args[1]).stem
+    state.mkdir(exist_ok=True)
+    args = args[2:]
 
 def load(name, default):
     try:
@@ -56,9 +61,12 @@ elif args[0] == "sessions":
         print("[colab] No active sessions found on server.")
     for name in names:
         print(f"[{name}] gpu-t4-s-abc | Hardware: T4 | Shape: STANDARD | Variant: GPU")
+    for endpoint in load("orphans.json", []):
+        print(f"[?] {endpoint} | Hardware: T4 | Shape: STANDARD | Variant: GPU")
 elif args[0] == "stop":
     name = args[args.index("-s") + 1]
-    save("sessions.json", [n for n in load("sessions.json", []) if n != name])
+    if not (state / "stuck").exists():
+        save("sessions.json", [n for n in load("sessions.json", []) if n != name])
 elif args[0] == "run":
     name = args[args.index("-s") + 1]
     save("sessions.json", load("sessions.json", []) + [name])
@@ -80,7 +88,8 @@ elif args[0] == "run":
     code = int(os.environ.get("FAKE_EXIT", "0"))
     print(f"[aisq] command exited {code}", flush=True)
     save("balance.json", load("balance.json", 595.2) - 0.5)
-    save("sessions.json", [n for n in load("sessions.json", []) if n != name])
+    if not (state / "run_keeps").exists():  # `colab run` normally releases the VM
+        save("sessions.json", [n for n in load("sessions.json", []) if n != name])
     sys.exit(code)
 else:
     print("unknown", args, file=sys.stderr)
@@ -92,6 +101,7 @@ def all_hosts():
     return {
         "local": machines.Host(Machine("local", "windows", 32, 65536, 1, 11264, 0.5, 0.9)),
         "colab": machines.build("colab", dict(colab_provider.DEFAULT_ENTRY)),
+        "colab-b": machines.build("colab-b", dict(colab_provider.DEFAULT_ENTRY, profile="b")),
         "modal": machines.build("modal", dict(modal_provider.DEFAULT_ENTRY)),
     }
 
@@ -182,9 +192,13 @@ class ColabCase(unittest.TestCase):
         self.session.start()
         self.hosts = patch.object(machines, "load", all_hosts)
         self.hosts.start()
-        colab_provider._SWEPT["at"] = 0.0
+        colab_provider._SWEPT.clear()
+        colab_provider._ORPHAN_ALERTED.clear()
+        self.backoff = patch.object(colab_provider, "STOP_BACKOFF", (0.0, 0.0, 0.0))
+        self.backoff.start()
 
     def tearDown(self):
+        self.backoff.stop()
         self.hosts.stop()
         self.session.stop()
         self.env.stop()
@@ -294,13 +308,17 @@ class LifecycleTests(ColabCase):
 
     def test_unit_gate_and_unreadable_balance_hold(self):
         (self.fake_dir / "balance.json").write_text("50.1")
+        (self.fake_dir / "sessions-b").mkdir()
+        (self.fake_dir / "sessions-b" / "balance.json").write_text("50.1")
         self.submit("--name", "g1")
         self.tick()
         job = store.load()["g1"]
         self.assertEqual(job.state, "queued")
         self.assertIn("colab spend gate: balance 50.10 CU", job.waiting)
         (self.cw / "colab_usage.json").unlink()
+        (self.cw / "colab_usage_b.json").unlink()
         (self.fake_dir / "usage_fails").write_text("x")
+        (self.fake_dir / "sessions-b" / "usage_fails").write_text("x")
         self.tick()
         self.assertIn("Colab balance unreadable", store.load()["g1"].waiting)
         self.assertFalse(any(c[0] == "run" for c in self.calls()))
@@ -340,6 +358,216 @@ class DisplayTests(ColabCase):
         self.assertIn("compute units per hour: T4 1.8", out)
         self.assertIn("colab: balance 595.20 CU", out)
         self.assertIn("floor 50 CU", out)
+
+
+class PoolTests(ColabCase):
+    def test_profile_argv_uses_the_vendored_wrapper(self):
+        with patch.dict(os.environ, {"AI_SESSIONS_COLAB_PYTHON": "C:/colab/python.exe"}):
+            os.environ.pop("AI_SESSIONS_COLAB_CLI")
+            argv = colab_provider.cli_argv("b")
+        self.assertEqual(argv[0], "C:/colab/python.exe")
+        self.assertTrue(argv[1].endswith("colab_profile.py"))
+        self.assertTrue(Path(argv[1]).exists())
+        self.assertEqual(argv[2], "b")
+
+    def test_where_colab_spreads_to_the_pool_with_most_room_and_pins(self):
+        a = colab_provider.machine("colab", colab_provider.DEFAULT_ENTRY)
+        b = colab_provider.machine("colab-b", dict(colab_provider.DEFAULT_ENTRY, profile="b"))
+        jobs = [
+            Job("x", Res(1, 1024, 1, 4096), 10, where="colab"),
+            Job("y", Res(1, 1024, 1, 4096), 10, where="colab"),
+            Job("z", Res(1, 1024, 1, 4096), 10, where="colab-b", submitted=1.0),
+        ]
+        result = plan(
+            jobs,
+            [],
+            [a, b],
+            {"colab": Res(8, 51200), "colab-b": Res(8, 51200)},
+            1000.0,
+            gates={"colab": Gate(540.0, "a", "units"), "colab-b": Gate(560.0, "b", "units")},
+            costs={"colab": {"x": 30, "y": 30, "z": 30}, "colab-b": {"x": 30, "y": 30, "z": 30}},
+        )
+        # x takes b (more room); then a has more room for y; z is pinned to b, which
+        # runs max_concurrent 1 already.
+        self.assertEqual(result.starts, [("x", "colab-b"), ("y", "colab")])
+        self.assertIn("max_concurrent", result.waiting["z"])
+
+    def test_pinned_pool_runs_on_its_profile_and_records_the_pool(self):
+        self.submit("--name", "p1")  # --where colab: both at 595.2, name breaks the tie
+        code, out = self.run_cli(
+            "start", "--where", "colab-b", "--gpu-type", "T4", "--minutes", "2", "--mem", "1G",
+            "--command", "nvidia-smi", "--name", "p2",
+        )  # fmt: skip
+        self.assertEqual(code, 0, out)
+        self.tick()
+        self.wait_exit("p2")
+        self.tick()
+        self.assertEqual(store.load()["p2"].machine, "colab-b")
+        run = next(c for c in self.calls() if "run" in c and "cw-p2" in c)
+        self.assertEqual(run[:3], ["--config", "sessions-b.json", "run"])
+        self.assertEqual(colab_provider.ledger()["p2"]["pool"], "colab-b")
+        known = json.loads((self.cw / "colab_sessions.json").read_text())
+        self.assertEqual(known["cw-p2"]["profile"], "b")
+        stops = [c for c in self.calls() if "stop" in c and "cw-p2" in c]
+        self.assertTrue(stops and all(c[:2] == ["--config", "sessions-b.json"] for c in stops))
+        self.assertTrue((self.cw / "colab_usage_b.json").exists())
+
+
+class TeardownTests(ColabCase):
+    def test_finish_retries_stop_verifies_and_alerts_the_owner(self):
+        sent = Path(self.tmp.name) / "sent.jsonl"
+        (self.fake_dir / "run_keeps").write_text("x")  # colab run does not release
+        (self.fake_dir / "stuck").write_text("x")  # and stop does not either
+        self.submit("--name", "s1")
+        self.tick()
+        self.wait_exit("s1")
+        with patch.dict(os.environ, {"AI_SESSIONS_QUEUE_NOTIFY_FILE": str(sent)}):
+            dispatcher.tick(
+                call=FakeSSH(),
+                hosts=all_hosts(),
+                log=lambda m: None,
+                alert=lambda job, text: dispatcher.send_owner("owner-x", text),
+            )
+        stops = [c for c in self.calls() if c[0] == "stop" and "cw-s1" in c]
+        # 4 tries when the job ends, then the same pass's sweep tries once more.
+        self.assertEqual(len(stops), 1 + len(colab_provider.STOP_BACKOFF) + 1)
+        job = store.load()["s1"]
+        self.assertEqual(job.state, "done")
+        rows = [json.loads(x) for x in sent.read_text(encoding="utf-8").splitlines()]
+        leak = [r for r in rows if "may still be running" in r["text"]]
+        self.assertEqual(len(leak), 1, rows)
+        self.assertIn("cw-s1", leak[0]["text"])
+        self.assertIn("pool colab", leak[0]["text"])
+        history = (self.cw / "history.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"kind": "paid"', history)
+
+    def test_finish_verified_gone_raises_nothing(self):
+        (self.fake_dir / "run_keeps").write_text("x")  # run leaves it; our stop releases it
+        self.submit("--name", "s2")
+        self.tick()
+        self.wait_exit("s2")
+        self.tick()
+        stops = [c for c in self.calls() if c[0] == "stop" and "cw-s2" in c]
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(self.calls_sessions(), [])
+        known = json.loads((self.cw / "colab_sessions.json").read_text())
+        self.assertTrue(known["cw-s2"]["confirmed"])
+        self.assertNotIn('"kind": "paid"', (self.cw / "history.jsonl").read_text())
+
+    def calls_sessions(self):
+        return json.loads((self.fake_dir / "sessions.json").read_text())
+
+    def test_sweep_alerts_after_repeated_stops_and_on_unnamed_assignments(self):
+        (self.fake_dir / "stuck").write_text("x")
+        (self.fake_dir / "sessions.json").write_text(json.dumps(["cw-old", "sc2-direct"]))
+        (self.fake_dir / "orphans.json").write_text(json.dumps(["gpu-t4-s-orphan"]))
+        now = time.time()
+        book = {"cw-old": {"job": "old", "deadline": now - 3600, "profile": "default"}}
+        (self.cw / "colab_sessions.json").write_text(json.dumps(book))
+        jobs = {"old": store.Job("old", "command", now, state="done")}
+        entry = colab_provider.DEFAULT_ENTRY
+        raised = []
+        for i in range(colab_provider.SWEEP_ALERT_TRIES + 1):
+            colab_provider.sweep(entry, jobs, now + i, lambda m: None, True, raised, "colab")
+        stops = [c[2] for c in self.calls() if c[0] == "stop"]
+        self.assertEqual(set(stops), {"cw-old"})  # never sc2-direct, never the orphan
+        orphan = [a for a in raised if "no session name" in a["text"]]
+        self.assertEqual(len(orphan), 1)  # once an hour, not every sweep
+        self.assertIn("gpu-t4-s-orphan", orphan[0]["text"])
+        leak = [a for a in raised if a["job"] == "old"]
+        self.assertEqual(len(leak), 1)
+        self.assertIn("still listed after 3 stops", leak[0]["text"])
+
+    def test_sweep_is_per_profile(self):
+        (self.fake_dir / "sessions-b").mkdir()
+        (self.fake_dir / "sessions-b" / "sessions.json").write_text(json.dumps(["cw-bjob"]))
+        (self.fake_dir / "sessions.json").write_text(json.dumps(["cw-bjob"]))
+        now = time.time()
+        book = {"cw-bjob": {"job": "bjob", "deadline": now + 600, "profile": "b"}}
+        (self.cw / "colab_sessions.json").write_text(json.dumps(book))
+        jobs = {"bjob": store.Job("bjob", "command", now, state="done")}
+        entry_a = colab_provider.DEFAULT_ENTRY
+        entry_b = dict(colab_provider.DEFAULT_ENTRY, profile="b")
+        self.assertEqual(colab_provider.sweep(entry_a, jobs, now, lambda m: None, True), [])
+        self.assertEqual(
+            colab_provider.sweep(entry_b, jobs, now, lambda m: None, True, pool="colab-b"),
+            ["cw-bjob"],
+        )
+        self.assertEqual(json.loads((self.fake_dir / "sessions.json").read_text()), ["cw-bjob"])
+        self.assertEqual(
+            json.loads((self.fake_dir / "sessions-b" / "sessions.json").read_text()), []
+        )
+
+
+class ProjectCapTests(ColabCase):
+    def test_cap_project_from_owner_handle(self):
+        self.assertEqual(providers.cap_project("sc2-wrk-1", "output"), "sc2")
+        self.assertEqual(providers.cap_project("", "Model-Grid"), "model-grid")
+
+    def test_scheduler_holds_a_capped_project_with_the_reason(self):
+        a = colab_provider.machine("colab", dict(colab_provider.DEFAULT_ENTRY, max_concurrent=3))
+        jobs = [
+            Job("x", Res(1, 1024, 1, 4096), 10, where="colab", project="sc2"),
+            Job("y", Res(1, 1024, 1, 4096), 10, where="colab", project="sc2", submitted=1),
+            Job("z", Res(1, 1024, 1, 4096), 10, where="colab", project="other", submitted=2),
+        ]
+        result = plan(
+            jobs,
+            [],
+            [a],
+            {"colab": Res(8, 51200)},
+            1000.0,
+            gates={"colab": Gate(500.0, "a", "units")},
+            costs={"colab": {"x": 3.0, "y": 3.0, "z": 3.0}},
+            caps={"colab:sc2": Gate(5.0, "sc2 colab cap 200.00 CU/month: used ...", "units")},
+        )
+        self.assertEqual(result.starts, [("x", "colab"), ("z", "colab")])
+        self.assertIn("project cap: sc2 colab cap 200.00 CU/month", result.waiting["y"])
+
+    def test_cap_gate_counts_ledger_and_running_and_holds_in_a_tick(self):
+        month = modal_provider._month()
+        colab_provider.ledger_update(
+            "old", month=month, project="sc2", expected=50, ended=1.0, actual=190.0
+        )
+        colab_provider.ledger_update("est", month=month, project="sc2", expected=4.0, ended=1.0)
+        colab_provider.ledger_update("other", month=month, project="lego", actual=99, ended=1)
+        hosts = all_hosts()
+        running = store.Job(
+            "r1", "command", 1.0, state="running", machine="colab-b", owner_handle="sc2-wrk-2"
+        )
+        running.cost_estimate = 2.5
+        caps = providers.cap_gates(hosts, [running], {"sc2": {"colab_units": 200}}, month)
+        gate = caps["colab:sc2"]
+        self.assertAlmostEqual(gate.room, 200 - 194 - 2.5)
+        self.assertIn("used 194.00 CU this month + running up to 2.50 CU", gate.text)
+        caps_file = {"sc2": {"colab_units": 200}}
+        # 199.9 used: this job's worst case (0.24 CU) no longer fits under 200.
+        colab_provider.ledger_update("more", month=month, project="sc2", actual=5.9, ended=1)
+        self.submit("--name", "c1")
+        store.update("c1", owner_handle="sc2-wrk-1")
+        with patch.object(machines, "project_caps", lambda: caps_file):
+            self.tick()
+        job = store.load()["c1"]
+        self.assertEqual(job.state, "queued")
+        self.assertIn("project cap: sc2 colab cap 200.00 CU/month", job.waiting)
+
+
+class MachinesFileTests(unittest.TestCase):
+    def test_project_caps_is_not_a_machine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"AI_SESSIONS_CLOUDWORK_DIR": tmp}):
+                machines.path().write_text(
+                    json.dumps(
+                        {
+                            "colab-b": dict(colab_provider.DEFAULT_ENTRY, profile="b"),
+                            "project_caps": {"sc2": {"colab_units": 200}},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                self.assertEqual(list(machines.load()), ["colab-b"])
+                self.assertEqual(machines.project_caps(), {"sc2": {"colab_units": 200}})
+                self.assertEqual(machines.load()["colab-b"].spec.group, "colab")
 
 
 if __name__ == "__main__":

@@ -60,6 +60,7 @@ def _sched_job(job: store.Job) -> scheduler.Job:
         gpu_type=job.gpu_type,
         allow_paid=job.allow_paid,
         max_usd=float(job.max_usd or 0.0),
+        project=providers.cap_project(job.owner_handle, job.project),
     )
 
 
@@ -124,7 +125,7 @@ def launch_payload(record: store.Job, host) -> dict:
         gpu_type=record.gpu_type,
         vram_mb=record.vram_mb,
         inputs=list(record.inputs or []),
-        project=record.project,
+        project=providers.cap_project(record.owner_handle, record.project),
         owner=record.owner or "",
     )
 
@@ -340,7 +341,7 @@ def paid_gates(hosts, waiting, running, now: float, log=print) -> tuple[dict, di
         maybe = [
             j
             for j in waiting
-            if j.where == name or (j.where in ("", "auto") and (j.allow_paid or j.gpu))
+            if j.where in (name, host.kind) or (j.where in ("", "auto") and (j.allow_paid or j.gpu))
         ]
         if not maybe:
             continue
@@ -365,15 +366,47 @@ def paid_gates(hosts, waiting, running, now: float, log=print) -> tuple[dict, di
     return gates, costs
 
 
-def sweep_paid(hosts, jobs: dict, now: float, log=print) -> None:
+def sweep_paid(hosts, jobs: dict, now: float, log=print) -> list[dict]:
+    """Each paid machine's teardown sweep; returns the alerts it raised ({"job", "text"}:
+    a Colab session still listed after repeated stops, or unnamed server assignments)."""
+    raised: list[dict] = []
     for host in hosts.values():
         if host.paid:
             try:
                 provider = providers.module(host)
-                provider.sweep(host.entry, jobs, now, log)
+                if host.kind == "colab":
+                    provider.sweep(host.entry, jobs, now, log, alerts=raised, pool=host.name)
+                else:
+                    provider.sweep(host.entry, jobs, now, log)
                 provider.settle(host.entry, now)
             except Exception as exc:  # never break the pass
                 log(f"{host.name}: sweep failed: {exc}")
+    return raised
+
+
+def raise_paid_alerts(raised: list[dict], jobs: dict, now: float, alert, log=print) -> None:
+    """Record and send paid-provider alerts: to the job's owner when there is a job, else
+    to the log and history.jsonl only (no owner to tell)."""
+    for item in raised:
+        job = jobs.get(item.get("job") or "")
+        text = item["text"]
+        log(text)
+        if job is None:
+            try:
+                with open(folder() / "history.jsonl", "a", encoding="utf-8") as handle:
+                    line = dict(event="alert", id="", kind="paid", text=text, at=now)
+                    handle.write(json.dumps(line) + "\n")
+            except OSError:
+                pass
+            continue
+        try:
+            store.record_alert(job, "paid", text, now)
+        except OSError:
+            pass
+        try:
+            alert(job, text)
+        except Exception as exc:
+            log(f"{job.id}: paid alert failed: {exc}")
 
 
 _WATCHDOG_TRIED: dict[str, float] = {}
@@ -455,7 +488,7 @@ def tick(
                 updates.update(call(host, "status", {"ids": ids}))
         except Exception as exc:
             log(f"{name}: status failed: {exc}")
-    finished, alerting = [], []
+    finished, alerting, leaks = [], [], []
     unit = alerts.minute()
     with store.transaction() as current:
         for job_id, status in updates.items():
@@ -465,6 +498,8 @@ def tick(
             apply_status(job, status)
             if job.state in store.FINAL:
                 finished.append(job)
+                if status.get("leak"):
+                    leaks.append({"job": job.id, "text": status["leak"]})
                 continue
             if alerts.observe(job, status, now):
                 alerting.append((job, "resumed", ""))
@@ -500,7 +535,8 @@ def tick(
             alert(job, text)
         except Exception as exc:
             log(f"{job.id}: {kind} alert failed: {exc}")
-    sweep_paid(hosts, jobs, now, log)
+    leaks += sweep_paid(hosts, jobs, now, log)
+    raise_paid_alerts(leaks, jobs, now, alert, log)
     # 2. Schedule.
     waiting = [j for j in jobs.values() if j.state == "queued" and not j.cancel_requested]
     running = [j for j in jobs.values() if j.state in ("starting", "running")]
@@ -516,7 +552,7 @@ def tick(
     wanted = {
         name
         for name in hosts
-        if any(job.where in ("", "auto") or job.where == name for job in waiting)
+        if any(job.where in ("", "auto", name, hosts[name].kind) for job in waiting)
     }
     loads = read_loads()
     if any(job.where not in ("", "auto") for job in waiting):
@@ -549,6 +585,17 @@ def tick(
     }
     ensure_watchdogs(hosts, probes, ssh_call, log)
     gates, costs = paid_gates(hosts, waiting, running, now, log)
+    caps = {}
+    if gates:
+        try:
+            caps = providers.cap_gates(
+                hosts,
+                waiting + running,
+                machine_config.project_caps(),
+                providers.module("modal")._month(now),
+            )
+        except Exception as exc:  # an unreadable cap holds nothing back; say so
+            log(f"project caps unreadable: {exc}")
     plan = scheduler.plan(
         [_sched_job(j) for j in waiting],
         [_sched_job(j) for j in running],
@@ -560,6 +607,7 @@ def tick(
         recent,
         gates,
         costs,
+        caps,
     )
     with store.transaction() as current:
         for job in waiting:
