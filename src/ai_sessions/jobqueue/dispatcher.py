@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..cloudwork import store as cloud_store
-from . import alerts, remote, scheduler, store
+from . import alerts, modal_provider, remote, scheduler, store
 from . import capabilities as capability_cache
 from . import machines as machine_config
 
@@ -57,6 +57,9 @@ def _sched_job(job: store.Job) -> scheduler.Job:
         machine=job.machine,
         started=job.started,
         needs=tuple(job.needs or ()),
+        gpu_type=job.gpu_type,
+        allow_paid=job.allow_paid,
+        max_usd=float(job.max_usd or 0.0),
     )
 
 
@@ -117,12 +120,27 @@ def launch_payload(record: store.Job, host) -> dict:
         minutes=record.minutes,
         author_name=record.author_name,
         author_email=record.author_email,
+        gpu=record.gpu,
+        gpu_type=record.gpu_type,
+        vram_mb=record.vram_mb,
+        inputs=list(record.inputs or []),
+        project=record.project,
+        owner=record.owner or "",
     )
 
 
 def apply_status(job: store.Job, status: dict, now: float | None = None) -> None:
     now = time.time() if now is None else now
-    for key in ("reason", "exit_code", "summary", "branch", "pushed", "peak_mem_mb"):
+    for key in (
+        "reason",
+        "exit_code",
+        "summary",
+        "branch",
+        "pushed",
+        "peak_mem_mb",
+        "app_id",
+        "cost_estimate",
+    ):
         if key in status and status[key] is not None:
             setattr(job, key, status[key])
     seconds = status.get("cpu_seconds")
@@ -311,6 +329,50 @@ def save_loads(measured: dict, probes: dict, now: float) -> dict:
     return loads
 
 
+def paid_gates(hosts, waiting, running, now: float, log=print) -> tuple[dict, dict]:
+    """(gates, costs) for the scheduler: each paid machine's spend room and each waiting
+    job's worst-case cost there. Billing is read only when a waiting job might go there."""
+    gates, costs = {}, {}
+    for name, host in hosts.items():
+        if not host.paid:
+            continue
+        maybe = [
+            j
+            for j in waiting
+            if j.where == name or (j.where in ("", "auto") and (j.allow_paid or j.gpu))
+        ]
+        if not maybe:
+            continue
+        costs[name] = {}
+        for job in maybe:
+            try:
+                costs[name][job.id] = modal_provider.job_estimate(host.entry, job)[1]["worst"]
+            except ValueError:
+                continue
+        worst = 0.0
+        for job in running:
+            if job.machine != name:
+                continue
+            if job.cost_estimate is None:
+                try:
+                    job.cost_estimate = modal_provider.job_estimate(host.entry, job)[1]["worst"]
+                except ValueError:
+                    job.cost_estimate = 0.0
+            worst += float(job.cost_estimate)
+        gates[name] = modal_provider.gate(host.entry, round(worst, 4), now, log)
+    return gates, costs
+
+
+def sweep_paid(hosts, jobs: dict, now: float, log=print) -> None:
+    for host in hosts.values():
+        if host.paid:
+            try:
+                modal_provider.sweep(host.entry, jobs, now, log)
+                modal_provider.settle(host.entry, now)
+            except Exception as exc:  # never break the pass
+                log(f"{host.name}: sweep failed: {exc}")
+
+
 _WATCHDOG_TRIED: dict[str, float] = {}
 
 
@@ -353,6 +415,11 @@ def tick(
     24 hours off the hot path (the loop passes capabilities.refresh_stale_async)."""
     now = time.time() if now is None else now
     hosts = machine_config.load() if hosts is None else hosts
+    ssh_call = call
+
+    def call(host, op, payload, **kwargs):  # paid providers are answered on this PC
+        return (modal_provider.call if host.paid else ssh_call)(host, op, payload, **kwargs)
+
     jobs = store.load()
     # 1. Cancel and refresh started jobs, per machine.
     by_machine: dict[str, list[store.Job]] = {}
@@ -428,6 +495,7 @@ def tick(
             alert(job, text)
         except Exception as exc:
             log(f"{job.id}: {kind} alert failed: {exc}")
+    sweep_paid(hosts, jobs, now, log)
     # 2. Schedule.
     waiting = [j for j in jobs.values() if j.state == "queued" and not j.cancel_requested]
     running = [j for j in jobs.values() if j.state in ("starting", "running")]
@@ -474,7 +542,8 @@ def tick(
         for name, entry in loads.items()
         if now - float(entry.get("at") or 0) <= 2 * HINT_PROBE_SECONDS and entry.get("room")
     }
-    ensure_watchdogs(hosts, probes, call, log)
+    ensure_watchdogs(hosts, probes, ssh_call, log)
+    gates, costs = paid_gates(hosts, waiting, running, now, log)
     plan = scheduler.plan(
         [_sched_job(j) for j in waiting],
         [_sched_job(j) for j in running],
@@ -484,6 +553,8 @@ def tick(
         aging_minutes(),
         capabilities,
         recent,
+        gates,
+        costs,
     )
     with store.transaction() as current:
         for job in waiting:
@@ -514,6 +585,8 @@ def tick(
                 continue
             record.state, record.machine, record.started = "starting", machine, now
             record.waiting, record.eta, record.eta_machine = "", 0.0, ""
+            if machine in costs:
+                record.cost_estimate = costs[machine].get(job_id)
             starting.append(record)
     for record in starting:
         host = hosts[record.machine]

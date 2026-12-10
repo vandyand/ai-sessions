@@ -33,6 +33,11 @@ folder; default `%LOCALAPPDATA%\ai-sessions-jobs` on Windows,
 `~/.local/share/ai-sessions-jobs` on Linux, and `jobs` in the cloudwork folder
 for this PC), `watchdog` (see [Watchdog](#watchdog)) and `note`.
 
+Two more kinds of entry (3.45.0+): a paid provider, `"kind": "modal"` (see
+[Paid GPUs: Modal](#paid-gpus-modal)), and a manual one, `{"kind": "colab",
+"mode": "manual", "plan": "Colab Pro", "units": 595.2}`, which `cloudwork machines`
+lists and the scheduler never uses.
+
 Targets need only SSH and Python 3.11+: the runner (`jobqueue/runner.py`,
 standard library only) is sent over stdin on every call and copied into each
 job folder, so ai-sessions versions on the targets do not matter.
@@ -67,6 +72,10 @@ cloudwork start --where WHERE [--name NAME] [--cpu N] [--mem SIZE] [--minutes M]
 | `--ref` | branch, tag or commit the clone checks out | origin default |
 | `--owner` | session address to notify | the submitting session |
 | `--replace` | reuse the name of a job that already ended | off |
+| `--gpu-type` | GPU type for a paid provider (`T4`, `L4`, `A10G`, `L40S`, `A100-40GB`, `A100-80GB`, `H100`); implies `--gpu 1` | cheapest with `--vram` |
+| `--allow-paid` | `auto` may use a paid provider when no free machine can start the job now | off |
+| `--max-usd` | refuse a paid start whose worst case costs more | none |
+| `--input` | small file or folder (512M in all) for a paid job's Volume (`$AISQ_INPUTS`); repeatable | none |
 | `--json` | print the job record as JSON | off |
 
 The cloud-worker flags (`--harness`, `--session`, `--via`, `--env`,
@@ -188,6 +197,93 @@ A job pinned with `--where NAME` that another machine could start now says so:
 pinned jobs wait, the dispatcher measures the other machines at most every 5
 minutes for this. With `--where auto`, machines skipped for a missing need are
 listed: "(skipped: pro lacks uv)".
+
+## Paid GPUs: Modal
+
+Modal is a machine of `"kind": "modal"` in `machines.json`. The entry on this PC
+(rates checked at https://modal.com/pricing on December 10, 2026; per-second prices
+x 3600):
+
+```json
+"modal": {
+  "kind": "modal",
+  "gpu_types": {"T4": 0.54, "L4": 0.7416, "A10G": 0.99, "L40S": 1.9908,
+                "A100-40GB": 2.1888, "A100-80GB": 2.6892, "H100": 4.2912},
+  "cpu_core_hour": 0.04716, "mem_gib_hour": 0.007992, "build_usd": 0.02,
+  "stop_at_usd": 25, "max_concurrent": 2, "max_minutes": 240,
+  "secrets": ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"], "rates_checked": "2026-12-10"
+}
+```
+
+USD per hour per GPU, per physical core and per GiB. The Starter plan includes $30 of
+compute a month; regions cost 1.15-1.75x and non-preemptible 3x, and neither is used.
+Edit the rates when Modal's page changes.
+
+**When it is used.** Only when the job opts in (`--where modal`, or `--allow-paid` with
+`--where auto`) or needs a GPU no free machine has: `--vram` above local's 11G, or a
+`--gpu-type` local does not list. A busy local GPU never sends a job there on its own:
+without `--allow-paid` it waits for local. Among machines that can start a job, paid
+ones come last. At most `max_concurrent` jobs run there at once, `--minutes` may not
+exceed `max_minutes`, and agent tasks (`--task`) are refused (no signed-in harness in
+a container).
+
+**Price and spend gate.** Worst case = (GPU rate + `--cpu` x core rate + `--mem` GiB
+x memory rate) x the hard stop (1.5x `--minutes`, at most `max_minutes`) +
+`build_usd`. Submitting with `--where modal` prints it ("T4 $0.60/h: about $0.04, at
+most $0.05 (hard stop at 3 min)") and refuses a job whose worst case is over
+`--max-usd` or `stop_at_usd`. Each dispatcher pass holds a paid start while
+
+    max(Modal billing month-to-date, our ledger month-to-date)
+      + worst case of running paid jobs + this job's worst case  >  stop_at_usd
+
+and `cloudwork queue` says so: "modal spend gate: month-to-date $24.99 (billing
+$24.99, ledger $0.00) + running jobs up to $0.00, stop at $25; this job up to $0.05".
+The cap is global: every project's jobs on this PC share it. The billing report
+(`modal billing report --for "this month" --json`, the whole workspace, so other
+Modal use counts too) is read at most every 10 minutes and cached in
+`modal_billing.json`. If it cannot be read and nothing is cached for this month,
+paid jobs are held ("Modal billing unreadable").
+
+**Execution.** On this PC the dispatcher clones `--clone --ref` into the job folder,
+writes a small Modal app there (`aisq_app.py`: one function with the job's `--cpu`,
+`--mem` (limit 1.5x), GPU type and `timeout` = the hard stop; `min_containers=0`,
+`max_containers=1`, `scaledown_window=2`, no retries) and starts `modal run --detach`
+in a hidden process whose output is the job's `output.log`, so stall, heartbeat and
+overdue alerts, `cloudwork log` and `cloudwork run` streaming work as usual. The image
+is the repo's `.cloudwork/modal_image.py` (a module that defines `image`, a
+`modal.Image` or a function taking the `modal` module) with the code added at
+`/work`; otherwise `debian_slim` (Python 3.12) with git and uv, the code copied to
+`/work` and `uv sync` when it has a `pyproject.toml` (the venv goes on PATH). The
+command runs under `bash -lc` in `/work` (in `/aisq` without `--clone`). `--input`
+files are uploaded to the job's Volume `aisq-ID` (`$AISQ_INPUTS`); files written to
+`$AISQ_OUTPUTS` are downloaded into the job folder's `results` at the end. The app id
+is recorded on the job (`app_id`).
+
+**Secrets.** The Modal CLI always runs through `jobqueue/modal_env.ps1`: pwsh loads
+the vault (`Unlock-DevSecrets`) and sets the entry's `secrets` in that process only,
+then runs `modal`. Python never sees the values; they are never in job commands,
+files, logs or the container.
+
+**Teardown.** When a job ends (done, failed, timeout, cancel) its app is stopped
+(`modal app stop ID -y`) and its Volume deleted. Every dispatcher pass (at most once a
+minute) lists apps once and stops any app id we launched (`modal_apps.json`, or an
+`aisq-ID` app for a job in our ledger whose id never reached us) whose job has ended
+or which is 10 minutes past its deadline. App ids we did not launch are never stopped.
+
+**Ledger.** `modal_ledger.json` keeps each paid job's month, project (the `--cwd`
+folder's name), GPU type, expected and worst-case cost, app id and, once the billing
+report shows the app, its actual cost (looked up while the dispatcher runs, for up to
+3 days after the job ends). Finished-job lines in `history.jsonl` carry `app_id`,
+`gpu_type`, `project` and `cost_estimate_usd`; each actual cost is a line with
+`"event": "cost"`. `cloudwork machines` shows the rates, this month's billing and
+ledger totals, running jobs' worst case and spend per project; `cloudwork queue` adds
+the same lines when a paid job is listed.
+
+**Limits.** Billing is per workspace and per day, so another app's use counts against
+the cap and an actual cost can take hours to appear (the expected estimate stands in
+until then). Costs of jobs from an earlier month are not reconciled after the month
+ends. If this PC is off when a job ends, the app keeps running until its own timeout
+(1.5x `--minutes`); the next dispatcher pass stops whatever is left.
 
 ## Enforcement (what protects the machines)
 

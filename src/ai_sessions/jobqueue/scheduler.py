@@ -19,6 +19,13 @@ A job past its estimate is not stopped; it is expected to finish "soon": 25%
 past its estimate, or a minute from now if that has passed too. A waiting job
 gains one priority point for every ``aging_minutes`` it waits, up to 10.
 
+Paid machines (``Machine.paid``, e.g. Modal) take a job only when it opts in
+(``--where NAME`` or ``--allow-paid``) or needs a GPU no free machine has (more
+VRAM, or a ``--gpu-type`` none of them lists). A busy free GPU never sends work to
+a paid one. They come last in ``auto``'s preference, hold at most ``max_jobs`` at
+once, and start a job only while its worst-case cost fits the spend room the
+dispatcher passes in (``Gate``).
+
 Nothing here does I/O: the dispatcher passes in the machines, the jobs and the
 measured load, and applies the plan.
 """
@@ -70,6 +77,10 @@ class Machine:
     vram: float = 0.0  # MB
     budget: float = 1.0  # share queue jobs may hold together (their reservations)
     ceiling: float = 1.0  # share the whole machine may use after a start (everyone's load)
+    paid: bool = False  # a paid provider: opt-in only, behind a spend gate
+    gpu_types: tuple = ()  # GPU types it offers (paid) or has; --gpu-type must be one
+    max_jobs: int = 0  # most jobs running at once; 0 = no limit
+    max_minutes: float = 0.0  # longest --minutes it takes; 0 = no limit
 
     @property
     def usable(self) -> Res:
@@ -89,6 +100,23 @@ class Job:
     machine: str = ""  # set for running jobs
     started: float = 0.0  # set for running jobs
     needs: tuple = ()  # capability names: claude, git-push, gpu, ... (jobqueue/capabilities.py)
+    gpu_type: str = ""  # a specific GPU type (paid providers name them: T4, A100-40GB, ...)
+    allow_paid: bool = False  # --allow-paid: auto may use a paid provider
+    max_usd: float = 0.0  # --max-usd: refuse a paid start whose worst case costs more; 0 = none
+
+
+@dataclass(frozen=True)
+class Gate:
+    """A paid machine's spend room this pass: what may still be spent (USD) and how that
+    was worked out, for the waiting reason."""
+
+    room: float
+    text: str  # "month-to-date $3.10 (billing ...) + running $1.20, stop at $25"
+
+
+# Needs a paid provider can meet: its containers get git (the code is cloned on this PC),
+# uv and the GPU type asked for; never a signed-in agent harness.
+PAID_NEEDS = frozenset({"git", "gpu", "uv"})
 
 
 @dataclass
@@ -122,13 +150,44 @@ def overdue(started: float, minutes: float, now: float, factor: float = 1.0) -> 
     return bool(started) and now - started > minutes * 60 * factor
 
 
-def eligible(job: Job, machine: Machine, capabilities: dict | None = None) -> str:
+def _gpu_short(job: Job, machine: Machine) -> bool:
+    """Whether the machine lacks the GPU the job needs (none, too little VRAM, wrong type)."""
+    if not job.need.gpu:
+        return False
+    if not machine.gpus or job.need.vram > machine.vram + 1e-9:
+        return True
+    return bool(job.gpu_type) and job.gpu_type not in machine.gpu_types
+
+
+def needs_paid(job: Job, machines: list[Machine]) -> bool:
+    """A GPU job that no free machine can ever take: more VRAM than any has, or a
+    --gpu-type none lists. Only then may auto use a paid machine unasked."""
+    free = [m for m in machines if not m.paid]
+    return bool(job.need.gpu) and all(_gpu_short(job, m) for m in free)
+
+
+def eligible(
+    job: Job,
+    machine: Machine,
+    capabilities: dict | None = None,
+    machines: list[Machine] | None = None,
+) -> str:
     """Empty when the job may ever run on the machine, else why not.
 
     ``capabilities`` maps a machine to the set of capability names it had at its last
-    check, or None when unknown; an unknown machine is not held back."""
+    check, or None when unknown; an unknown machine is not held back. ``machines`` (all
+    of them) decides whether a GPU job needs a paid machine."""
     if job.where not in ("", "auto") and job.where != machine.name:
         return f"--where {job.where}"
+    if machine.paid:
+        if job.where != machine.name and not job.allow_paid:
+            if not needs_paid(job, machines or []):
+                return "paid: opt in with --allow-paid or --where " + machine.name
+        missing = [need for need in job.needs if need not in PAID_NEEDS]
+        if missing:
+            return "missing " + ", ".join(missing)
+        if machine.max_minutes and job.minutes > machine.max_minutes + 1e-9:
+            return f"--minutes over its max_minutes {machine.max_minutes:g}"
     have = (capabilities or {}).get(machine.name)
     if job.needs and have is not None:
         missing = [need for need in job.needs if need not in have]
@@ -138,6 +197,8 @@ def eligible(job: Job, machine: Machine, capabilities: dict | None = None) -> st
         return f"--os {job.os}"
     if job.need.gpu and not machine.gpus:
         return "no GPU"
+    if job.gpu_type and job.gpu_type not in machine.gpu_types:
+        return f"no {job.gpu_type}"
     if not job.need.fits_in(machine.usable):
         return "larger than the machine's budget"
     return ""
@@ -171,6 +232,8 @@ def plan(
     aging_minutes: float = DEFAULT_AGING_MINUTES,
     capabilities: dict | None = None,
     hint_measured: dict[str, Res] | None = None,
+    gates: dict[str, Gate] | None = None,
+    costs: dict[str, dict[str, float]] | None = None,
 ) -> Plan:
     """Decide starts and reservations for one dispatcher pass.
 
@@ -182,9 +245,14 @@ def plan(
     off machines that lack one of their ``needs``; ``Plan.skipped`` says which.
     ``hint_measured`` (same form as ``measured``, possibly a few minutes old) is used only
     to tell a pinned job which other machines could start it now (``Plan.hints``).
+    ``gates`` (paid machine -> Gate) and ``costs`` (paid machine -> job id -> worst-case
+    USD) hold paid starts to the spend room; a paid machine without a gate starts nothing.
     """
     result = Plan()
     by_name = {m.name: m for m in machines}
+    gates = dict(gates or {})
+    costs = costs or {}
+    count = {m.name: sum(1 for job in running if job.machine == m.name) for m in machines}
     free = {m.name: m.usable for m in machines}
     releases: dict[str, list[tuple[float, Res]]] = {m.name: [] for m in machines}
     for job in running:
@@ -200,7 +268,16 @@ def plan(
         actual[name] = room
     reserved: dict[str, tuple[float, Res]] = {}  # machine -> (time, resources left at that time)
 
+    def cost(job: Job, machine: Machine) -> float | None:
+        return (costs.get(machine.name) or {}).get(job.id)
+
     def startable(job: Job, machine: Machine) -> str:
+        if machine.paid:
+            if machine.max_jobs and count[machine.name] >= machine.max_jobs:
+                return "concurrency"
+            gate, usd = gates.get(machine.name), cost(job, machine)
+            if gate is None or usd is None or usd > gate.room + 1e-9:
+                return "cost"
         if not job.need.fits_in(free[machine.name]):
             return "budget"
         real = actual.get(machine.name)
@@ -230,8 +307,9 @@ def plan(
             room.cpu / usable.cpu if usable.cpu else 0.0,
             room.mem / usable.mem if usable.mem else 0.0,
         )
-        # CPU-only work goes to machines without a GPU first, then to the most headroom.
-        return (bool(machine.gpus) and not job.need.gpu, -headroom, machine.name)
+        # Paid machines last; CPU-only work goes to machines without a GPU first, then to
+        # the most headroom.
+        return (machine.paid, bool(machine.gpus) and not job.need.gpu, -headroom, machine.name)
 
     order = sorted(
         waiting,
@@ -239,7 +317,11 @@ def plan(
     )
     for job in order:
         result.priority[job.id] = effective_priority(job, now, aging_minutes)
-        reasons = {m.name: eligible(job, m, capabilities) for m in machines}
+        reasons = {m.name: eligible(job, m, capabilities, machines) for m in machines}
+        for m in machines:
+            usd = cost(job, m)
+            if m.paid and not reasons[m.name] and job.max_usd and usd and usd > job.max_usd:
+                reasons[m.name] = f"worst case ${usd:.2f} is over --max-usd {job.max_usd:g}"
         skipped = [
             f"{n} lacks {why.removeprefix('missing ')}"
             for n, why in reasons.items()
@@ -260,7 +342,8 @@ def plan(
                 m.name
                 for m in machines
                 if m.name != job.where
-                and not eligible(unpinned, m, capabilities)
+                and not m.paid
+                and not eligible(unpinned, m, capabilities, machines)
                 and could_start(job, m)
             ]
             if others:
@@ -281,22 +364,36 @@ def plan(
             if name in reserved and end > reserved[name][0]:
                 at, spare = reserved[name]
                 reserved[name] = (at, spare - job.need)
+            if machine.paid:
+                count[name] += 1
+                gate = gates[name]
+                gates[name] = replace(gate, room=gate.room - (cost(job, machine) or 0.0))
             result.starts.append((job.id, name))
             continue
         options = []
         for machine in candidates:
-            if machine.name in reserved or blocks[machine.name] == "unreachable":
+            if machine.name in reserved or blocks[machine.name] in ("unreachable", "cost"):
                 continue
             at = _earliest(job.need, free[machine.name], releases[machine.name], now)
             if at is not None:
                 options.append((at, preference(job, machine), machine))
         if not options:
             kinds = set(blocks.values())
-            result.waiting[job.id] = (
-                "machines unreachable"
-                if kinds == {"unreachable"}
-                else "waiting behind another job's reservation"
-            )
+            held = [m for m in candidates if blocks[m.name] == "cost"]
+            if held:
+                m = held[0]
+                gate, usd = gates.get(m.name), cost(job, m)
+                result.waiting[job.id] = (
+                    f"{m.name} spend gate: {gate.text}; this job up to ${usd:.2f}"
+                    if gate is not None and usd is not None
+                    else f"{m.name} spend gate: {gate.text if gate else 'spend unknown'}"
+                )
+            else:
+                result.waiting[job.id] = (
+                    "machines unreachable"
+                    if kinds == {"unreachable"}
+                    else "waiting behind another job's reservation"
+                )
             continue
         at, _, machine = min(options, key=lambda item: (item[0], item[1]))
         name = machine.name
@@ -310,5 +407,6 @@ def plan(
             "budget": "waiting for budget to free up",
             "load": "machine busy (measured load)",
             "reservation": "waiting behind another job's reservation",
+            "concurrency": f"{name} runs its max_concurrent {machine.max_jobs} jobs already",
         }.get(why, "waiting")
     return result

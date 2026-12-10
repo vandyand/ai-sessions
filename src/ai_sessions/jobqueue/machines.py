@@ -22,6 +22,12 @@ code change. Each entry::
                                 #  "mem": "8G", "exempt": ["pattern"], "exempt_user": true}
     }
 
+A paid provider has ``"kind": "modal"`` (see jobqueue/modal_provider.py: GPU types
+and rates, ``stop_at_usd``, ``max_concurrent``, ``max_minutes``, vault ``secrets``); it
+is scheduled only for jobs that opt in or need a GPU no free machine has. An entry with
+``"mode": "manual"`` (``"kind": "colab"``) is listed by ``cloudwork machines`` and
+never scheduled.
+
 ``hops`` of ``["elite", "hetzner-1"]`` runs ``ssh elite ssh hetzner-1 ...``,
 for a host reachable only through another one. ``"ssh": [...]`` instead gives
 the whole command prefix verbatim.
@@ -126,14 +132,20 @@ class Host:
     base: str = ""
     note: str = ""
     watchdog: object = None  # machines.json "watchdog": true/false or an object; None = unset
+    kind: str = "ssh"  # "ssh" (this PC or over SSH) or "modal" (a paid provider)
+    entry: dict = field(default_factory=dict)  # the raw machines.json entry
 
     @property
     def name(self) -> str:
         return self.spec.name
 
     @property
+    def paid(self) -> bool:
+        return self.kind == "modal"
+
+    @property
     def local(self) -> bool:
-        return not self.hops and not self.ssh
+        return not self.paid and not self.hops and not self.ssh
 
 
 def path() -> Path:
@@ -149,7 +161,22 @@ def raw() -> dict[str, dict]:
     return json.loads(target.read_text(encoding="utf-8") or "{}")
 
 
+def manual(entry: dict) -> bool:
+    """Listed by `cloudwork machines`, never scheduled (Colab: run by hand)."""
+    return str(entry.get("mode", "")).lower() == "manual" or entry.get("kind") == "colab"
+
+
 def build(name: str, entry: dict) -> Host:
+    kind = str(entry.get("kind") or "ssh").lower()
+    if kind == "modal":
+        from . import modal_provider
+
+        return Host(
+            spec=modal_provider.machine(name, entry),
+            kind="modal",
+            note=str(entry.get("note") or ""),
+            entry=dict(entry),
+        )
     spec = Machine(
         name=name,
         os=str(entry.get("os", "linux")).lower(),
@@ -168,8 +195,14 @@ def build(name: str, entry: dict) -> Host:
         base=str(entry.get("base") or ""),
         note=str(entry.get("note") or ""),
         watchdog=entry.get("watchdog"),
+        entry=dict(entry),
     )
 
 
 def load() -> dict[str, Host]:
-    return {name: build(name, entry) for name, entry in raw().items()}
+    """The schedulable machines (manual entries such as Colab are left out)."""
+    return {name: build(name, entry) for name, entry in raw().items() if not manual(entry)}
+
+
+def manual_entries() -> dict[str, dict]:
+    return {name: entry for name, entry in raw().items() if manual(entry)}

@@ -112,7 +112,9 @@ def check_one(host, call=remote.call, timeout: float = CHECK_TIMEOUT) -> dict:
 
 
 def check_machines(hosts: dict, call=remote.call, timeout: float = CHECK_TIMEOUT) -> dict:
-    """Check the given machines in parallel and cache the replies; returns name -> entry."""
+    """Check the given machines in parallel and cache the replies; returns name -> entry.
+    Paid providers are skipped: they have no machine to check."""
+    hosts = {n: h for n, h in hosts.items() if not getattr(h, "paid", False)}
     if not hosts:
         return {}
     with ThreadPoolExecutor(max_workers=max(1, len(hosts))) as pool:
@@ -127,7 +129,12 @@ def check_machines(hosts: dict, call=remote.call, timeout: float = CHECK_TIMEOUT
 def stale(hosts: dict, cache: dict | None = None, now: float | None = None) -> list[str]:
     cache = load_cache() if cache is None else cache
     now = time.time() if now is None else now
-    return [n for n in hosts if now - float((cache.get(n) or {}).get("at") or 0) > MAX_AGE]
+    return [
+        n
+        for n, h in hosts.items()
+        if not getattr(h, "paid", False)
+        and now - float((cache.get(n) or {}).get("at") or 0) > MAX_AGE
+    ]
 
 
 _REFRESH = {"thread": None, "tried": 0.0}
