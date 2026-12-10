@@ -28,6 +28,7 @@ os.environ.setdefault("AI_SESSIONS_CACHE_DIR", str(_ISOLATED / "cache"))
 os.environ["AI_SESSIONS_HANDLE_TITLES"] = "0"
 os.environ["AI_SESSIONS_DESK_ANSWER_CHECK"] = "0"
 os.environ["AI_SESSIONS_DESK_ACTIVITY"] = "0"
+os.environ.setdefault("AI_SESSIONS_CLOUDWORK_DIR", tempfile.mkdtemp(prefix="ais-cloudwork-test-"))
 
 from ai_sessions import jsonl_tracking  # noqa: E402
 

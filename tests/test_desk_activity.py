@@ -174,3 +174,38 @@ def test_background_agents_count_as_activity(tmp_path):
         {"team": [dict(found, handle="w", role="team", idle_minutes=20, address="a")]}, now=now
     )
     assert "waiting on 2 background tasks" in text
+
+
+def test_cloud_workers_listed_and_owner_told_once(tmp_path, monkeypatch):
+    from ai_sessions.cloudwork import store as cloud_store
+
+    monkeypatch.setattr(cloud_store, "store_dir", lambda: tmp_path)
+    now = time.time()
+    for name, owner, created in (
+        ("mine-fix", "claude:sup", now - 600),
+        ("other", "claude:elsewhere", now - 600),
+        ("old", "claude:sup", now - 10 * 86400),
+    ):
+        cloud_store.save(
+            cloud_store.Worker(
+                name, "codex", "r", "C:/x", "b", "t", owner, created, state="running"
+            )
+        )
+    snapshot = {"sources": [{"tool": "claude", "session_id": "sup", "role": "supervisor"}]}
+
+    def ask(worker):
+        return cloud_store.update(worker.name, state="question", summary="Which branch?")
+
+    told = []
+    rows, checked = activity.cloud(snapshot, now=now, refresh_fn=ask, notify=told.append)
+    assert [row["name"] for row in rows] == ["mine-fix"] and rows[0]["state"] == "question"
+    assert len(told) == 1 and checked == now
+    rows, _ = activity.cloud(
+        snapshot, previous={"cloud_checked": 0}, now=now + 400, refresh_fn=ask, notify=told.append
+    )
+    assert len(told) == 1
+    text = activity.markdown({"team": [], "cloud": rows}, now=now)
+    assert (
+        "mine-fix (codex cloud worker): question (needs an answer: cloudwork steer mine-fix)"
+        in text
+    )

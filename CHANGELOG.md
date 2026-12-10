@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.35.0 — 2026-12-10
+
+- **`ses layout` always opens a new maximized window.** In a window that already had tabs its numbered splits landed on the wrong panes, because Windows Terminal numbers panes across the whole window. `--new-window` is gone.
+- **Desk team activity lists cloud workers.** Cloud workers started in the last three days by a watched session appear with their state (fetched at most every five minutes). When one waits on a question, permission or blocker, the session that started it gets one message pointing at `cloudwork steer`.
+
 ## 3.34.0 — 2026-12-10
 
 - **`ses layout PROJECT...`** opens a Windows Terminal tab with one column per project: the Desk conversation on top, the supervisor and Desk view in the middle, up to three recently active workers at the bottom, each opened by handle. Every split targets a pane by number, so the shape is exact after a reboot. `--preview` labels the panes without opening sessions; `--dry-run` lists who goes where; `--new-window` opens a maximized window.
