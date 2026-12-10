@@ -174,7 +174,11 @@ def positive_seconds(value):
     return number
 
 
-def watch(store, name: str, interval: float, stop: threading.Event, activity=None) -> None:
+def watch(
+    store, name: str, interval: float, stop: threading.Event, activity=None, dormancy=None
+) -> None:
+    from .dormancy import Dormancy
+
     finished = threading.Event()
     workers = []
 
@@ -183,12 +187,29 @@ def watch(store, name: str, interval: float, stop: threading.Event, activity=Non
             return finished.is_set() or stop.is_set()
 
     stopping = Stopping()
+    if dormancy is None:
+
+        def publish(since):
+            if activity is not None:
+                activity["dormant_since"] = since
+
+        dormancy = Dormancy(store, name, publish=publish)
+
+    def asleep() -> bool:
+        """While the desk is dormant, park this loop until it wakes or stops."""
+        if not dormancy.dormant:
+            return False
+        dormancy.wait_awake(stopping, 60)
+        return True
+
     if store is not None:
 
         def deliver():
             from .notifications import drain
 
             while not stopping.is_set():
+                if asleep():
+                    continue
                 try:
                     drain(store, name, stop=stopping)
                     health = "ok"
@@ -206,12 +227,17 @@ def watch(store, name: str, interval: float, stop: threading.Event, activity=Non
         def check_wake():
             from .wake import WakeStore, run_configured
 
+            outcome = None
             while not stopping.is_set():
+                # An unconfigured wake pilot has nothing to poll while the desk sleeps.
+                if outcome == "unconfigured" and asleep():
+                    continue
                 try:
                     outcome = run_configured(store, name, now=time.time, stop=stopping)
                     if outcome != "unconfigured":
                         WakeStore(store).record_poll(name, outcome)
                 except Exception:
+                    outcome = None
                     try:
                         WakeStore(store).record_poll(name, "unavailable")
                     except (OSError, RuntimeError, ValueError):
@@ -222,6 +248,8 @@ def watch(store, name: str, interval: float, stop: threading.Event, activity=Non
             from . import answer_check
 
             while not stopping.is_set():
+                if asleep():
+                    continue
                 try:
                     if answer_check.enabled() and answer_check.due(store, name):
                         answer_check.check(store, name)
@@ -233,6 +261,8 @@ def watch(store, name: str, interval: float, stop: threading.Event, activity=Non
             from . import activity
 
             while not stopping.is_set():
+                if asleep():
+                    continue
                 try:
                     if os.environ.get("AI_SESSIONS_DESK_ACTIVITY", "1") != "0":
                         activity.refresh(store, name)
@@ -250,21 +280,30 @@ def watch(store, name: str, interval: float, stop: threading.Event, activity=Non
             workers.append(worker)
             worker.start()
     try:
-        _watch(store, name, interval, stop, activity)
+        _watch(store, name, interval, stop, activity, dormancy)
     finally:
         finished.set()
+        dormancy.wake()
         for worker in workers:
             worker.join(timeout=1)
 
 
-def _watch(store, name: str, interval: float, stop: threading.Event, activity=None) -> None:
+def _watch(
+    store, name: str, interval: float, stop: threading.Event, activity=None, dormancy=None
+) -> None:
     from .observer import refresh
 
     failures = 0
     while not stop.is_set():
+        if dormancy is not None and dormancy.dormant:
+            # Stat-only check; the full pass resumes as soon as anything changes.
+            if not dormancy.check_wake():
+                stop.wait(interval)
+                continue
         started = time.monotonic()
         if activity is not None:
             activity["busy"] = True
+        result = None
         try:
             result = refresh(store, name, stop=stop)
             failures = failures + 1 if result.get("error") else 0
@@ -274,6 +313,8 @@ def _watch(store, name: str, interval: float, stop: threading.Event, activity=No
         finally:
             if activity is not None:
                 activity["busy"] = False
+        if dormancy is not None and result is not None and dormancy.after_pass(result):
+            failures = 0
         delay = min(900, interval * (2 ** min(failures, 4))) if failures else interval
         stop.wait(max(1, delay - (time.monotonic() - started)))
 
@@ -562,6 +603,7 @@ def main(argv=None) -> int:
         "reply",
         "sources",
         "activity",
+        "idle",
         "-h",
         "--help",
     }
@@ -648,6 +690,37 @@ def main(argv=None) -> int:
         help="Add every worker and manager in the supervisor's project",
     )
     sources_parser.add_argument("--json", action="store_true")
+    idle_parser = commands.add_parser(
+        "idle",
+        help="Idle-worker nudges and dormancy settings for a desk",
+        description="Nudge a worker that sits idle with no queue job running, and choose when "
+        "a desk with no activity goes dormant. Without options, shows the settings.",
+    )
+    idle_parser.add_argument("name", help="Session handle, native ID, slug, or saved desk name")
+    idle_parser.add_argument(
+        "--nudge", choices=("on", "off"), help="turn idle-worker nudges on or off (default off)"
+    )
+    idle_parser.add_argument(
+        "--minutes", type=float, help="idle minutes before a nudge (default 10)"
+    )
+    idle_parser.add_argument(
+        "--lane",
+        action="append",
+        default=[],
+        metavar="WORKER=FILE",
+        help="lane queue file whose first open item a worker is told about; "
+        "WORKER is its handle or tool:session-id; an empty FILE removes it",
+    )
+    pause = idle_parser.add_mutually_exclusive_group()
+    pause.add_argument("--pause", action="store_true", help="hold nudges without losing settings")
+    pause.add_argument("--resume", action="store_true", help="resume held nudges")
+    idle_parser.add_argument(
+        "--dormant-hours",
+        type=float,
+        help="hours without any watched transcript change before the desk goes dormant "
+        "(default 48; 0 never)",
+    )
+    idle_parser.add_argument("--json", action="store_true")
     listing = commands.add_parser("list", help="List saved desks")
     listing.add_argument("--json", action="store_true")
     check = commands.add_parser("check", help="Check a watched source")
@@ -687,6 +760,7 @@ def main(argv=None) -> int:
             "history",
             "dismiss",
             "reply",
+            "idle",
         ):
             args.name = resolve_desk_name(
                 store,
@@ -730,6 +804,53 @@ def main(argv=None) -> int:
                 print(json.dumps(dict(name=args.name, **value), ensure_ascii=False))
             else:
                 print(markdown(value) or "No watched team sessions are readable.")
+        elif args.action == "idle":
+            from . import idle
+
+            lanes = {}
+            for entry in args.lane:
+                worker, sep, path = entry.partition("=")
+                if not sep or not worker.strip():
+                    raise ValueError("--lane takes WORKER=FILE")
+                if path.strip():
+                    path = str(Path(path.strip()).expanduser().resolve())
+                lanes[worker.strip()] = path.strip()
+            changes = dict(
+                nudge=None if args.nudge is None else args.nudge == "on",
+                minutes=args.minutes,
+                dormant_hours=args.dormant_hours,
+                paused=True if args.pause else False if args.resume else None,
+                lanes=lanes,
+            )
+            if lanes or any(v is not None for k, v in changes.items() if k != "lanes"):
+                config = idle.save_config(store, args.name, **changes)
+            else:
+                config = idle.load_config(store, args.name)
+            if args.json:
+                print(json.dumps(dict(name=args.name, **config), ensure_ascii=False))
+            else:
+                state = (
+                    "paused"
+                    if config["nudge"] and config["paused"]
+                    else "on"
+                    if config["nudge"]
+                    else "off"
+                )
+                print(
+                    f"{args.name}: idle-worker nudges {state}, after {config['minutes']:g} min "
+                    "idle with no queue job running."
+                )
+                for worker, path in sorted(config["lanes"].items()):
+                    item = idle.next_item(path)
+                    print(f"  {worker}: {path}" + (f" (next: {item})" if item else ""))
+                hours = config["dormant_hours"]
+                print(
+                    f"Dormant after {hours:g} h with no watched transcript change."
+                    if hours
+                    else "Never goes dormant."
+                )
+                if not config["nudge"]:
+                    print(f"Turn on: ses desk idle {args.name} --nudge on")
         elif args.action == "sources":
             from .time_format import eastern_time
 
@@ -871,9 +992,18 @@ def main(argv=None) -> int:
             print(f"Observer running for {args.name}. Use ses desk stop {args.name} to stop.")
         elif args.action == "status":
             row = status(store, args.name)
+            extra = {}
+            if row.get("dormant_since"):
+                from .time_format import eastern_time
+
+                when = eastern_time(datetime.fromtimestamp(row["dormant_since"], timezone.utc))
+                extra["dormant"] = (
+                    f"dormant since {when}; wakes when a watched transcript changes "
+                    "or a request or answer arrives"
+                )
             print(
                 json.dumps(
-                    dict(row, log=str(folder(store, args.name) / "observer.log")),
+                    dict(row, **extra, log=str(folder(store, args.name) / "observer.log")),
                     ensure_ascii=False,
                 )
             )

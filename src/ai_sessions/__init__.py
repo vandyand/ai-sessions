@@ -1,6 +1,6 @@
 """Browse, bridge, and resume Codex CLI, Claude Code, OpenCode, and Grok sessions."""
 
-__version__ = "3.38.2"
+__version__ = "3.40.0"
 
 from .diagnostics import trace_context, trace_event
 

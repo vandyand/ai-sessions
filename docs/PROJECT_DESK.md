@@ -366,6 +366,60 @@ ses desk activity mine-sup-1 --json
 
 Set `AI_SESSIONS_DESK_ACTIVITY=0` to turn the background check off.
 
+## Idle workers
+
+Workers often start a long job, end their turn, and then sit idle until a
+supervisor check-in. A desk can nudge them instead. Nudges are off until a desk
+turns them on:
+
+```powershell
+ses desk idle lego-sup-1 --nudge on                      # default: after 10 idle minutes
+ses desk idle lego-sup-1 --minutes 15
+ses desk idle lego-sup-1 --lane lego-wrk-1=C:\Users\vandy\TOP\output\lane-queue\APP.md
+ses desk idle lego-sup-1 --pause                         # hold nudges; --resume restarts them
+ses desk idle lego-sup-1                                 # show the settings and each lane's next item
+ses desk idle lego-sup-1 --nudge off
+```
+
+A worker is a watched session whose handle has `-wrk-` (or any session given a
+`--lane`). When one has written nothing for the configured minutes, has no turn in
+progress, no tool call or background task running, no question open, and owns no
+queued, starting or running `cloudwork` queue job, it gets one message over
+sessions messaging:
+
+> You've been idle N min with no queue job running. Next item in your lane:
+> ITEM. Long jobs: run them with `cloudwork start`/`cloudwork run` — you'll be
+> messaged when they end.
+
+ITEM is the first `- ` line of the worker's lane file that is not marked
+`status: done`, `blocked`, `parked`, `cancelled` or similar, outside a
+`Proposed` section; without a lane file it reads "check your queue". The worker
+is not nudged again until it replies. If it has not replied after the same number
+of minutes, the supervisor gets one message naming the worker and its next item.
+Sessions quiet for six hours or more are left alone, as are dormant desks. Team
+activity in `review.md` marks a nudged worker (`nudged 2:10 PM ET`, plus
+`supervisor told`).
+
+## Worker time
+
+`review.md` ends with **Worker time** for the last three Eastern days: for each
+worker, minutes active (it wrote to its transcript or had a turn or tool call in
+progress), waiting (idle while a queue job, a background task or your answer was
+pending) and idle without a job. Only the last is lost time. The totals are added
+up from the minute-by-minute activity check, so time while the observer was
+stopped or the desk was dormant is not counted.
+
+## Dormant desks
+
+When none of a desk's watched transcripts has changed for 48 hours, its observer
+goes dormant: no briefing passes, and the outbox, discussion, answer and activity
+checks pause. Once a minute it only compares the transcripts' modification times
+and the desk's revision, which every request, answer and discussion bumps. Any
+change wakes it to the normal cadence within a minute; a desk woken by a request
+or answer stays awake at least an hour. `ses desk status NAME` shows
+`"dormant": "dormant since ..."` while it sleeps. Change the threshold with
+`ses desk idle NAME --dormant-hours 24`; `--dormant-hours 0` keeps a desk awake.
+
 ## Standing approval for team sessions
 
 Sessions with a worker, manager, supervisor or desk handle (`-wrk-`, `-mgr-`,

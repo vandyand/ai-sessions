@@ -139,13 +139,17 @@ def outbox_available(store, name):
     try:
         row = status(store, name)
         checked_at = row.get("outbox_checked_at")
+        # A dormant observer checks the outbox again within a minute of the
+        # request that wakes it, so its last good check still counts.
+        fresh = type(checked_at) in {int, float} and (
+            bool(row.get("dormant_since")) or 0 <= time.time() - checked_at <= OUTBOX_HEALTH_MAX_AGE
+        )
         return (
             row.get("state") == "running"
             and row.get("version") == __version__
             and row.get("protocol") == OBSERVER_PROTOCOL
             and row.get("outbox") == "ok"
-            and type(checked_at) in {int, float}
-            and 0 <= time.time() - checked_at <= OUTBOX_HEALTH_MAX_AGE
+            and fresh
         )
     except Exception:
         return False
@@ -349,14 +353,21 @@ def serve(store, name, generation, interval):
         write(location / "status.json", row)
         diagnostic("Observer started")
         from .discussion_worker import serve as serve_discussion
+        from .dormancy import Dormancy
 
         shared_stop = Stop()
+        published = PublishedActivity()
+
+        def publish(since):
+            published["dormant_since"] = since
+
+        dormancy = Dormancy(store, name, publish=publish)
         feedback = threading.Thread(
-            target=serve_discussion, args=(store, name, shared_stop), daemon=True
+            target=serve_discussion, args=(store, name, shared_stop, dormancy), daemon=True
         )
         feedback.start()
         try:
-            watch(store, name, interval, shared_stop, PublishedActivity())
+            watch(store, name, interval, shared_stop, published, dormancy)
         except Exception:
             diagnostic("Observer exited unexpectedly; reopen the live view to restart")
             raise

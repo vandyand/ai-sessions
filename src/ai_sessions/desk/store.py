@@ -126,6 +126,15 @@ def bounded_decisions(decisions):
     return bounded
 
 
+_VALID_DETAILS: dict = {}
+
+
+def _remember(memo, valid):
+    if len(_VALID_DETAILS) >= 4096:
+        _VALID_DETAILS.clear()
+    _VALID_DETAILS[memo] = valid
+
+
 class Store:
     def __init__(self, root=None, *, readonly=False):
         self.root = (
@@ -265,17 +274,32 @@ class Store:
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='decision_details'").fetchone():
             from .decisions import core_fingerprint, validate_details, validate_evidence
 
+            pinned = json.dumps(
+                [
+                    [s.get("tool"), s.get("session_id"), s.get("storage"), s.get("home")]
+                    for s in snapshot["sources"]
+                ]
+            )
             for key, fingerprint, value in db.execute(
                 "SELECT key,core_hash,data FROM decision_details WHERE desk=?", (name,)
             ):
                 if key not in cores or core_fingerprint(cores[key]) != fingerprint:
                     continue
+                # Validation resolves every evidence path; a desk with a long history
+                # spent most of each read on it. The verdict depends only on the stored
+                # text and the pinned sources, so it is remembered.
+                memo = (value, pinned)
+                if _VALID_DETAILS.get(memo) is False:
+                    continue
                 try:
                     details = json.loads(value)
-                    validate_details(details)
-                    validate_evidence(details["evidence"], snapshot["sources"])
+                    if memo not in _VALID_DETAILS:
+                        validate_details(details)
+                        validate_evidence(details["evidence"], snapshot["sources"])
                     snapshot["decision_details"][key] = details
+                    _remember(memo, True)
                 except (ValueError, TypeError, KeyError):
+                    _remember(memo, False)
                     continue
         if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='decision_enrichment_attempts'"

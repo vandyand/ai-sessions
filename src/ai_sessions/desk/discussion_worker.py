@@ -306,8 +306,12 @@ def process_once(store, name, stop=None, runner=None):
 DISCUSSION_POLL = 5
 
 
-def serve(store, name, stop):
+def serve(store, name, stop, dormancy=None):
     while not stop.is_set():
+        if dormancy is not None and dormancy.dormant:
+            # A new discussion bumps the desk revision, which wakes the desk.
+            dormancy.wait_awake(stop, 60)
+            continue
         try:
             process_once(store, name, stop)
         except backend.ObservationCancelled:

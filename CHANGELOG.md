@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.40.0 — 2026-12-10
+
+- **Idle-worker nudges (off until a desk opts in).** `ses desk idle NAME --nudge on` makes the desk message a worker that has been idle 10 minutes (`--minutes`) with no turn in progress, no background task and no live `cloudwork` queue job, naming the next open item of its lane file (`--lane WORKER=FILE`). One nudge per idle stretch; if it goes unanswered, the supervisor is told once. `--pause`/`--resume` hold nudges.
+- **Worker time in the review.** `review.md` shows, per worker per Eastern day, minutes active, waiting on a job, background task or your answer, and idle with nothing running (the lost time).
+- **Dormant desks sleep.** A desk whose watched transcripts have not changed for 48 hours (`--dormant-hours`, 0 = never) stops its passes and background checks and only compares file times and its revision once a minute, waking on any transcript change, request or answer. `ses desk status` shows "dormant since …". On a copy of a desk quiet for two days the observer went from 22% of a core to under 0.1%.
+- **Busy desks use less CPU.** Reading a desk re-validated every stored decision detail and resolved each evidence path, several times every five seconds; the verdict is now remembered, and unchanged team transcripts are no longer re-parsed every minute. On a copy of an active team desk the observer went from 10.6% to 4.7% of a core.
+
 ## 3.38.2 — 2026-12-10
 
 - **Desk background processes no longer search every Claude project folder on each pass.** A watched session's transcript location is reused while the file exists.
