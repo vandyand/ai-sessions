@@ -385,7 +385,10 @@ exceeded memory"). CPU is capped at --cpu cores. Jobs past their time estimate
 are not stopped. Everything runs headless: no windows on any machine.
 
 The queue dispatcher (a hidden background loop on this PC) starts on its own;
-the owner (this session) gets a message when the job ends."""
+the owner (this session) gets a message when the job ends, when its log goes
+silent for --stall-min minutes (default 15), every --heartbeat-min minutes if
+set, and once when it runs past 1.5x its --minutes estimate. So start long work,
+take your next task, and let the messages call you back."""
 
 START_EPILOG = """\
 Examples:
@@ -398,6 +401,10 @@ Examples:
   # GPU training on this PC, high priority (user or sup/mgr/desk sessions only)
   cloudwork start --where local --gpu 1 --vram 8G --cpu 4 --mem 16G --minutes 90 \\
       --priority 9 --name train-v2 --command "python train.py --epochs 5"
+
+  # Long training: heartbeat every 20 minutes, stall alert after 10 silent minutes
+  cloudwork start --where local --cpu 4 --mem 8G --minutes 120 --heartbeat-min 20 \
+      --stall-min 10 --name ft-v3 --command "python finetune.py --log-every 50"
 
   # Agent task on a Linux machine, in a fresh clone of this repo
   cloudwork start --where auto --os linux --cpu 2 --mem 4G --minutes 45 \\
@@ -430,7 +437,11 @@ its shell. The output streams back over one SSH connection.
 Limits: the command is capped at --cpu cores and stopped above 1.5x --mem ("stopped:
 exceeded memory"). --minutes is an estimate for scheduling, never a time limit.
 stdout and stderr arrive merged, on stdout. Exit codes: the command's own; 130 after
-Ctrl+C; 1 when it was stopped or could not start."""
+Ctrl+C; 1 when it was stopped or could not start.
+
+Progress messages: the session that runs it also gets a message if the output goes
+silent for --stall-min minutes (default 15), every --heartbeat-min minutes if set, and
+once past 1.5x --minutes, because an agent's turn may end while it waits."""
 
 RUN_EPILOG = """\
 Examples:
@@ -442,6 +453,9 @@ Examples:
 
   # Wherever it can start soonest, in that machine's environment
   cloudwork run --where auto --cpu 4 --mem 8G -- python3 sweep.py
+
+  # A 45-minute gate: stall alert after 5 silent minutes, a heartbeat every 15
+  cloudwork run --cpu 4 --mem 8G --minutes 45 --stall-min 5 --heartbeat-min 15 -- python gate.py
 
   # A shell command line with a pipe: one quoted argument
   cloudwork run --cpu 1 --mem 1G -- "python report.py | findstr ERROR"
@@ -492,6 +506,28 @@ def _wrap(text: str, width: int = 88) -> str:
         else:
             out.append(textwrap.fill(" ".join(block.split()), width))
     return "\n\n".join(out)
+
+
+def _alert_flags(group) -> None:
+    group.add_argument(
+        "--stall-min",
+        type=float,
+        default=15.0,
+        metavar="MIN",
+        help="message the owner once if the job's log gets no new output for this many "
+        "minutes (default 15; 0 = off). The message gives minutes silent, run time vs "
+        "estimate, CPU use while silent (silent but busy vs silent and idle), the last 5 log "
+        "lines and the next commands; it re-arms when output resumes",
+    )
+    group.add_argument(
+        "--heartbeat-min",
+        type=float,
+        default=0.0,
+        metavar="MIN",
+        help="also message the owner every this many minutes with run time vs estimate, CPU "
+        "use and the last log line (default 0 = off). Print sanity numbers early (loss for "
+        "the first steps, rows read) so a heartbeat shows a bad run",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -648,6 +684,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--ref",
         help="branch, tag or commit the clone checks out (default: the origin's default branch)",
     )
+    _alert_flags(q)
     p.set_defaults(func=cmd_start)
 
     p = command(
@@ -710,6 +747,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--name",
         help="job id: lowercase letters, digits and dashes, max 41 (default r-XXXXXX)",
     )
+    _alert_flags(p)
     p.add_argument(
         "argv",
         nargs=argparse.REMAINDER,
@@ -768,7 +806,9 @@ def build_parser() -> argparse.ArgumentParser:
         "States: queued (waiting), starting, running, done (exit 0), failed (non-zero exit "
         "or launch error), stopped (the OS stopped it: exceeded memory), cancelled, lost (its "
         "machine no longer knows it, e.g. after a reboot). Running past the estimate shows "
-        "'(over estimate)'; it is not stopped.\n\n"
+        "'(over estimate)'; it is not stopped. A running job whose log has had no new output "
+        "for its --stall-min minutes shows 'silent 17m' under ETA / RESULT (its owner got one "
+        'message; `cloudwork queue --json` lists every alert under "alerts").\n\n'
         "Also starts the hidden dispatcher if jobs are waiting and it is not running.",
         "Examples:\n  cloudwork queue\n  cloudwork queue --all\n"
         "  cloudwork queue --owner proj-sup-1\n  cloudwork queue --json",

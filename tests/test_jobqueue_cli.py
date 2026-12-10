@@ -432,6 +432,137 @@ class RunTests(QueueTestCase):
         self.assertEqual(store.load()["r-1"].state, "lost")
 
 
+class AlertTests(QueueTestCase):
+    """Stall, heartbeat and overdue messages, driven by a fake clock and fake log sizes."""
+
+    def start_job(self, *flags, minutes="100"):
+        fake = FakeMachines(IDLE)
+        code, out = self.run_cli(
+            "start",
+            "--where",
+            "elite",
+            "--cpu",
+            "1",
+            "--mem",
+            "256M",
+            "--minutes",
+            minutes,
+            "--name",
+            "a",
+            "--command",
+            "x",
+            *flags,
+        )
+        self.assertEqual(code, 0, out)
+        dispatcher.tick(call=fake, hosts=hosts(), log=lambda m: None)
+        store.update("a", started=1000.0)
+        self.sent = []
+        return fake
+
+    def at(self, fake, now, size, cpu=None, tail=("step 1 loss 2.31",)):
+        fake.status["a"] = {
+            "id": "a",
+            "state": "running",
+            "log_size": size,
+            "log_tail": list(tail),
+            "cpu_seconds": cpu,
+        }
+        result = dispatcher.tick(
+            now=now,
+            call=fake,
+            hosts=hosts(),
+            log=lambda m: None,
+            alert=lambda job, text: self.sent.append(text),
+        )
+        return result["alerts"]
+
+    def test_stall_alerts_once_reports_busy_cpu_and_rearms(self):
+        fake = self.start_job("--stall-min", "15")
+        self.assertEqual(self.at(fake, 1000, 10, cpu=0.0), [])
+        self.assertEqual(self.at(fake, 1000 + 14 * 60, 10, cpu=100.0), [])
+        self.assertEqual(self.at(fake, 1000 + 16 * 60, 10, cpu=1920.0), [("a", "stall")])
+        text = self.sent[0]
+        for part in (
+            "queue job a on elite",
+            "NOTHING for 16m",
+            "ran 16m of a 100m estimate",
+            "silent but BUSY: 2.0 CPUs",
+            "step 1 loss 2.31",
+            "cloudwork log a",
+            "cloudwork cancel a",
+        ):
+            self.assertIn(part, text)
+        self.assertEqual(self.at(fake, 1000 + 20 * 60, 10, cpu=1920.0), [])  # once only
+        job = store.load()["a"]
+        row = commands.describe(job, 1000 + 20 * 60)
+        self.assertEqual(row["note"], "silent 20m")
+        self.at(fake, 1000 + 21 * 60, 50, cpu=1920.0)  # output resumes: re-armed
+        job = store.load()["a"]
+        self.assertFalse(job.stall_alerted)
+        self.assertEqual([a["kind"] for a in job.alerts], ["stall", "resumed"])
+        self.assertEqual(commands.describe(job, 1000 + 22 * 60)["note"], "")
+        self.assertEqual(self.at(fake, 1000 + 37 * 60, 50, cpu=1920.0), [("a", "stall")])
+        self.assertIn("silent and IDLE: 0.00 CPUs", self.sent[-1])
+        history = [
+            json.loads(line)
+            for line in open(os.path.join(self.tmp.name, "history.jsonl"), encoding="utf-8")
+        ]
+        self.assertEqual(
+            [h["kind"] for h in history if h.get("event") == "alert"], ["stall", "resumed", "stall"]
+        )
+
+    def test_stall_off_and_unknown_cpu(self):
+        fake = self.start_job("--stall-min", "0")
+        self.at(fake, 1000, 10)
+        self.assertEqual(self.at(fake, 1000 + 60 * 60, 10), [])
+        store.update("a", stall_min=5.0)
+        self.assertEqual(self.at(fake, 1000 + 61 * 60, 10), [("a", "stall")])
+        self.assertIn("CPU use over the silence unknown", self.sent[0])
+
+    def test_heartbeat_every_interval_with_last_line(self):
+        fake = self.start_job("--heartbeat-min", "10", "--stall-min", "0", minutes="60")
+        self.assertEqual(self.at(fake, 1000 + 5 * 60, 10, cpu=300.0), [])
+        self.assertEqual(
+            self.at(fake, 1000 + 10 * 60, 20, cpu=600.0, tail=("a", "loss 0.9")),
+            [("a", "heartbeat")],
+        )
+        self.assertIn("ran 10m of a 60m estimate; 1.0 CPUs avg", self.sent[0])
+        self.assertIn("last line: loss 0.9", self.sent[0])
+        self.assertEqual(self.at(fake, 1000 + 15 * 60, 30, cpu=900.0), [])
+        self.assertEqual(self.at(fake, 1000 + 20 * 60, 40, cpu=1800.0), [("a", "heartbeat")])
+        self.assertIn("2.0 CPUs avg since the last beat", self.sent[1])
+
+    def test_overdue_once_at_one_and_a_half_times_the_estimate(self):
+        fake = self.start_job("--stall-min", "0", minutes="10")
+        self.assertEqual(self.at(fake, 1000 + 14 * 60, 10), [])
+        self.assertEqual(self.at(fake, 1000 + 16 * 60, 20), [("a", "overdue")])
+        self.assertIn("OVERDUE: ran 16m of a 10m estimate", self.sent[0])
+        self.assertEqual(self.at(fake, 1000 + 30 * 60, 30), [])
+
+    def test_alert_minute_env_override_and_flag_validation(self):
+        with patch.dict(os.environ, {"AI_SESSIONS_QUEUE_ALERT_MINUTE_SECONDS": "1"}):
+            fake = self.start_job("--stall-min", "3")
+            self.at(fake, 1000, 10)
+            self.assertEqual(self.at(fake, 1004, 10), [("a", "stall")])
+        code, out = self.submit("--name", "b", "--command", "x", "--stall-min", "-1")
+        self.assertIn("--stall-min and --heartbeat-min", out)
+
+    def test_run_records_the_flags(self):
+        code, out = self.run_cli(
+            "start", "--where", "auto", "--name", "c", "--command", "x", "--heartbeat-min", "7"
+        )
+        job = store.load()["c"]
+        self.assertEqual((job.stall_min, job.heartbeat_min), (15.0, 7.0))
+
+    def test_dry_run_file_receives_messages(self):
+        path = os.path.join(self.tmp.name, "sent.jsonl")
+        with patch.dict(os.environ, {"AI_SESSIONS_QUEUE_NOTIFY_FILE": path}):
+            dispatcher.send_owner("claude:abc", "hello")
+            dispatcher.send_owner(None, "nobody")
+        rows = [json.loads(line) for line in open(path, encoding="utf-8")]
+        self.assertEqual([(r["to"], r["text"]) for r in rows], [("claude:abc", "hello")])
+
+
 class HelpTests(unittest.TestCase):
     """Every command explains itself: description, examples, and help on every argument."""
 
@@ -457,6 +588,20 @@ class HelpTests(unittest.TestCase):
                     self.assertTrue(
                         action.help and len(action.help) > 10, f"{name} {action.dest} has no help"
                     )
+
+    def test_alert_flags_documented_on_start_and_run(self):
+        parser = cli.build_parser()
+        subparsers = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+        for name in ("start", "run"):
+            sub = subparsers.choices[name]
+            flags = {opt: a for a in sub._actions for opt in a.option_strings}
+            for flag in ("--stall-min", "--heartbeat-min"):
+                with self.subTest(command=name, flag=flag):
+                    self.assertIn("minutes", flags[flag].help)
+                    self.assertIn("default", flags[flag].help)
+                    self.assertIn("0 = off", flags[flag].help)
+            self.assertIn("--heartbeat-min", sub.epilog)
+            self.assertIn("--stall-min", sub.epilog)
 
     def test_help_renders(self):
         parser = cli.build_parser()

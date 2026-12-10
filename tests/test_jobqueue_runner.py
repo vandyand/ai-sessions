@@ -108,6 +108,24 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("42", out.read_text())
 
+    def test_running_status_carries_log_size_and_tail(self):
+        folder = self.base / "j3"
+        folder.mkdir()
+        runner._write_json(folder / "status.json", {"id": "j3", "state": "running", "pid": 1})
+        lines = "".join(f"line {i}\n" for i in range(2000)) + "progress 10%\rprogress 20%\r\n"
+        (folder / "output.log").write_text(lines, encoding="utf-8", newline="")
+        with (
+            patch.object(runner, "_pid_alive", lambda pid: True),
+            patch.object(runner, "_linux_status", lambda folder, status: status),
+        ):
+            status = runner.status_of({"base": str(self.base)}, "j3")
+        self.assertEqual(status["log_size"], (folder / "output.log").stat().st_size)
+        self.assertEqual(
+            status["log_tail"],
+            ["line 1997", "line 1998", "line 1999", "progress 10%", "progress 20%"],
+        )
+        self.assertEqual(runner.log_activity(self.base / "none"), {"log_size": 0, "log_tail": []})
+
     def test_status_of_missing_job_is_lost(self):
         self.assertEqual(runner.status_of({"base": str(self.base)}, "nope")["state"], "lost")
 

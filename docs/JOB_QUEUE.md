@@ -87,7 +87,8 @@ to push on the target (see "Machine readiness").
 ```
 cloudwork run [--cpu N] [--mem SIZE] [--minutes M] [--gpu 1 --vram SIZE]
               [--priority 1-10] [--where local|auto|NAME] [--remote-cwd PATH]
-              [--name NAME] -- COMMAND ARGS...
+              [--name NAME] [--stall-min MIN] [--heartbeat-min MIN]
+              -- COMMAND ARGS...
 ```
 
 `cloudwork run` behaves like running the command directly, but inside the
@@ -111,6 +112,9 @@ only the job's own process tree and exits 130. Defaults: `--cpu 2`, `--mem 4G`,
   runner op streams the log back over one SSH connection.
 - If the waiting `cloudwork run` dies before launching, the dispatcher marks
   the job `lost` after 120 seconds.
+- Progress alerts ([below](#progress-alerts-stall-heartbeat-overdue)) apply to
+  `cloudwork run` too: the caller is attached, but it is usually an agent whose
+  turn may end while the command runs.
 
 ## Scheduling
 
@@ -167,7 +171,7 @@ OS mismatch) stays queued with the reason; cancel it and resubmit.
 
 | Command | Does |
 |---|---|
-| `cloudwork queue [--all] [--owner X] [--json]` | id, owner handle, machine, state, priority (aged), run time vs estimate, ETA or result |
+| `cloudwork queue [--all] [--owner X] [--json]` | id, owner handle, machine, state, priority (aged), run time vs estimate, ETA or result ("silent 17m" for a stalled job) |
 | `cloudwork machines [--no-probe] [--json]` | capacity, budget, what queue jobs hold, measured load and headroom, unreachable machines, linger warnings |
 | `cloudwork status ID [--json]` | refreshes one job: state, time, peak memory, CPU seconds, summary |
 | `cloudwork log ID` | the job's output log (last 200 KB) and its folder |
@@ -177,6 +181,58 @@ OS mismatch) stays queued with the reason; cancel it and resubmit.
 States: `queued`, `starting`, `running`, `done` (exit 0), `failed` (non-zero
 exit or launch error), `stopped` (exceeded memory), `cancelled`, `lost` (the
 machine no longer knows the job, for example after a reboot).
+
+## Progress alerts: stall, heartbeat, overdue
+
+Agents start long jobs and end their turn, so the dispatcher messages the
+owner while a job runs, not only when it ends. Run anything longer than about
+2 minutes through `cloudwork start` or `cloudwork run`, then take your next
+task: you are messaged when it ends, stalls, or at heartbeats.
+
+| Alert | When | Flag (per job, `start` and `run`) |
+|---|---|---|
+| stall | the job's output log has had no new output for MIN minutes. One message; it re-arms when output resumes | `--stall-min MIN` (default 15; 0 = off) |
+| heartbeat | every MIN minutes of run time | `--heartbeat-min MIN` (default 0 = off) |
+| overdue | once, when run time passes 1.5x `--minutes` (`scheduler.OVERDUE_ALERT`) | always on |
+
+A stall message gives the job id, machine, minutes silent, run time against
+the estimate, CPU use over the silent window ("silent but BUSY: 3.8 CPUs avg"
+versus "silent and IDLE: 0.00 CPUs avg"; "unknown" when the machine did not
+report it), the last 5 log lines and the next commands (`cloudwork log ID`,
+`cloudwork cancel ID`). A heartbeat gives run time against the estimate, CPU
+use since the last beat and the last log line. **Print sanity numbers early**
+(loss for the first steps, rows read, the first score) so a heartbeat shows a
+bad run in minutes rather than after hours.
+
+```
+cloudwork start --where local --cpu 4 --mem 8G --minutes 120 --heartbeat-min 20     --stall-min 10 --name ft-v3 --command "python finetune.py --log-every 50"
+cloudwork run --cpu 4 --mem 8G --minutes 45 --stall-min 5 --heartbeat-min 15 -- python gate.py
+```
+
+How it works, and what it costs: the dispatcher already reads every running
+job's status once per pass (about every 30 seconds), with one call per machine.
+The runner adds the output log's size and its last 5 lines (one read of at most
+4 KB per running job) to that reply, so alerts need no extra SSH call. The
+dispatcher notes when the size last changed by its own clock (no clock skew
+between machines). CPU use comes from the same status: systemd's
+`CPUUsageNSec` on Linux; on Windows the job's supervisor records the Job
+Object's CPU time in `status.json` every 5 seconds (jobs launched before 3.41.0
+report it only at the end, so their CPU shows as unknown). Silence is measured
+at the pass interval, so an alert may come up to one pass late.
+
+`cloudwork queue` and `cloudwork status` show "silent 17m" under ETA / RESULT
+for a running job that has been quiet for its stall threshold. Every alert is
+kept on the job record (`alerts` in `cloudwork queue --json`, the last 50) and
+appended to `history.jsonl` as a line with `"event": "alert"` and `kind`
+`stall`, `heartbeat`, `overdue` or `resumed` (output came back after a stall;
+recorded, not messaged). Finished-job lines have no `event` field.
+
+Messages go through the same path as the end-of-job notice: `sessions send`
+to the owner, hidden, with a 60-second timeout, best effort. Environment
+switches: `AI_SESSIONS_QUEUE_NOTIFY=0` sends nothing;
+`AI_SESSIONS_QUEUE_NOTIFY_FILE=PATH` is a dry run that appends each message to
+PATH as a JSON line instead of sending it; `AI_SESSIONS_QUEUE_ALERT_MINUTE_SECONDS=N`
+makes an alert "minute" N seconds (default 60; for tests only).
 
 ## Watchdog
 
@@ -252,8 +308,9 @@ A hidden background loop on this PC (`python -m ai_sessions.jobqueue.dispatcher
 --loop`, `CREATE_NO_WINDOW`, single instance by file lock), started by
 `cloudwork start --where` and by `cloudwork queue` when jobs wait. It refreshes
 running jobs over SSH, measures machines, applies the scheduler's plan, and
-messages the owner session (`sessions send`) once when its job ends
-(`AI_SESSIONS_QUEUE_NOTIFY=0` turns that off). It exits after 15 idle minutes
+messages the owner session (`sessions send`) once when its job ends and with
+the [progress alerts](#progress-alerts-stall-heartbeat-overdue)
+(`AI_SESSIONS_QUEUE_NOTIFY=0` turns all messages off). It exits after 15 idle minutes
 and restarts itself on a version change. Log: `dispatcher.log`; state:
 `jobs.json` (file-locked) in the cloudwork folder.
 
