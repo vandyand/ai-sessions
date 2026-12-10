@@ -335,7 +335,7 @@ Commands by use:
                    exits with its code): the way to run heavy work on these machines
   start            start a cloud worker, or queue a job with --where
   queue            the job queue: who, where, state, time used vs estimate, ETA
-  machines         queue machines: capacity, budget, queue use, measured load
+  machines         queue machines: capacity, load; --check capabilities; setup harnesses
   cancel           cancel a queued or running job
   watchdog         heavy work outside the queue: status, compliance, exemptions
   status/log/pull  state, output and branch of a cloud worker or a queue job
@@ -370,7 +370,9 @@ QUEUE JOB (--where auto or a machine name): give an estimate (--cpu, --mem,
                     origin, branch job/ID, run `claude -p
                     --dangerously-skip-permissions` headless, then commit and
                     push job/ID. Needs claude signed in and git push access
-                    there. `cloudwork pull ID` fetches the branch.
+                    there (it needs claude,git,git-push automatically, and
+                    checks fetch and push in seconds before the agent runs).
+                    `cloudwork pull ID` fetches the branch.
 
 Scheduling: higher --priority first (1-10, 10 highest), first come first served
 among equals. A job that cannot start reserves the earliest time enough budget
@@ -389,6 +391,51 @@ the owner (this session) gets a message when the job ends, when its log goes
 silent for --stall-min minutes (default 15), every --heartbeat-min minutes if
 set, and once when it runs past 1.5x its --minutes estimate. So start long work,
 take your next task, and let the messages call you back."""
+
+MACHINES_DESCRIPTION = """\
+Show each queue machine: OS, how it is reached, capacity, budget (the share of CPU
+and RAM queue jobs may use together), what running queue jobs hold, and a live load
+measurement over SSH.
+
+The measured headroom is what may start now: CPU = cpus x budget - current load;
+memory = available - total x (1 - budget). Other people's work counts, so a busy
+machine shows e.g. 'actual load 1.3/2 CPUs leaves 0.2 CPU ... within the 0.75 budget'
+and jobs wait or go elsewhere.
+
+--check gathers capabilities in one SSH round trip per machine, all machines in
+parallel: OS, CPUs, RAM, free disk on the job volume, GPU and VRAM, the harnesses
+(claude, codex, grok, ai-sessions: installed, version against the latest release,
+signed in), git (reads GitHub? can push?) and python/uv versions. It prints a table and
+a problems list with the fix for each. Nothing secret is read: sign-in comes from the
+harness's own status command or whether its auth file exists; push access from a
+dry-run push that changes nothing. Results are cached with the time in
+capabilities.json (the dispatcher refreshes entries older than 24 hours); latest
+versions are looked up at most once a day.
+
+Scheduling uses the cache: `start --needs claude,git-push` (agent tasks need claude,
+git and git-push on their own) keeps a job off machines that lack a need; `--where
+auto` skips them (`cloudwork queue` says which and why) and a pinned `--where NAME`
+fails at once with the reason. A machine never checked is not held back.
+
+setup NAME installs or updates the harnesses on one machine, headless, with each
+harness's standard method (claude: its native installer or `claude update`, npm -g
+where it was installed with npm; codex: npm -g or `codex update`; grok: x.ai's
+installer or `grok update`; ai-sessions: pip in its venv, or uv tool). Up-to-date
+harnesses are skipped. It never signs in: at the end it prints what you must do by
+hand on that machine (sign in, `gh auth login`). Use --dry-run first.
+
+Machines are defined in machines.json in the cloudwork folder (written with the
+defaults on first use): os, cpus, mem, gpus, vram, budget, hops (ssh aliases to chain;
+[] = this PC), python, base. Edit it to add or retune a machine."""
+
+MACHINES_EPILOG = """\
+Examples:
+  cloudwork machines
+  cloudwork machines --check
+  cloudwork machines --check pro elite --json
+  cloudwork machines setup pro --dry-run
+  cloudwork machines setup elite --harness claude,ai-sessions
+"""
 
 START_EPILOG = """\
 Examples:
@@ -409,6 +456,9 @@ Examples:
   # Agent task on a Linux machine, in a fresh clone of this repo
   cloudwork start --where auto --os linux --cpu 2 --mem 4G --minutes 45 \\
       --task "Fix the flaky test in tests/test_sync.py and run the suite"
+
+  # A command that pushes with git: only machines whose check shows git push access
+  cloudwork start --where auto --needs git-push --clone --command "make release-notes"
 """
 
 
@@ -495,6 +545,14 @@ Examples:
   cloudwork watchdog start --machine pro
   cloudwork watchdog release 38572
 """
+
+
+NEEDS_HELP = (
+    "comma-separated capabilities the machine must have, from its last `cloudwork machines "
+    "--check`: claude, codex, grok, ai-sessions (installed and signed in), git (reads "
+    "GitHub), git-push, gpu, uv, node (default: none; --task adds claude,git,git-push). "
+    "auto skips machines without them; a pinned --where fails at once"
+)
 
 
 def _wrap(text: str, width: int = 88) -> str:
@@ -668,6 +726,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("windows", "linux"),
         help="run only on machines with this OS (default: any)",
     )
+    q.add_argument("--needs", metavar="LIST", help=NEEDS_HELP)
     q.add_argument(
         "--remote-cwd",
         metavar="PATH",
@@ -747,6 +806,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--name",
         help="job id: lowercase letters, digits and dashes, max 41 (default r-XXXXXX)",
     )
+    p.add_argument("--needs", metavar="LIST", help=NEEDS_HELP)
     _alert_flags(p)
     p.add_argument(
         "argv",
@@ -831,26 +891,46 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command(
         "machines",
-        "show queue machines: capacity, budget, queue use and measured load",
-        "Show each queue machine: OS, how it is reached, capacity, budget (the share of CPU "
-        "and RAM queue jobs may use together), what running queue jobs hold, and a live "
-        "measurement over SSH.\n\n"
-        "The measured headroom is what may start now: CPU = cpus x budget - current load; "
-        "memory = available - total x (1 - budget). Other people's work counts, so a busy "
-        "machine shows e.g. 'actual load 1.3/2 CPUs leaves 0.2 CPU ... within the 0.75 "
-        "budget' and jobs wait or go elsewhere.\n\n"
-        "Machines are defined in machines.json in the cloudwork folder (written with the "
-        "defaults on first use): os, cpus, mem, gpus, vram, budget, hops (ssh aliases to "
-        "chain; [] = this PC), python, base. Edit it to add or retune a machine.",
-        "Examples:\n  cloudwork machines\n  cloudwork machines --no-probe\n"
-        "  cloudwork machines --json",
+        "queue machines: capacity and load; --check capabilities; setup harnesses",
+        MACHINES_DESCRIPTION,
+        MACHINES_EPILOG,
+    )
+    p.add_argument(
+        "names",
+        nargs="*",
+        metavar="NAME",
+        help="machines to show or check (default: all in machines.json), or `setup NAME` to "
+        "install or update harnesses on one machine",
+    )
+    p.add_argument(
+        "--check",
+        action="store_true",
+        help="check capabilities over SSH (one round trip per machine, all in parallel, up to "
+        "120 s each): OS, CPUs, RAM, free disk, GPU, harness versions and sign-in, git read and "
+        "push, python/uv. Caches the result in capabilities.json; prints a table and problems",
+    )
+    p.add_argument(
+        "--harness",
+        metavar="LIST",
+        help="setup only: comma-separated harnesses to install or update: claude, codex, grok, "
+        "ai-sessions (default: all four)",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="setup only: check the machine and print the plan (commands included) without "
+        "changing anything",
     )
     p.add_argument(
         "--no-probe",
         action="store_true",
-        help="skip the live SSH measurement; show only configuration and queue use",
+        help="skip the live SSH load measurement; show only configuration and queue use",
     )
-    p.add_argument("--json", action="store_true", help="print machines and probes as JSON")
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="print machines, check results or the setup plan as JSON",
+    )
     p.set_defaults(func=lambda args: _queue().cmd_machines(args))
 
     p = command(

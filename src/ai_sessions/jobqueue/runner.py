@@ -546,7 +546,7 @@ def _finish(folder: Path, *, exit_code, exceeded, cancelled, peak_mem_mb, cpu_se
     elif exit_code == 0:
         state, reason = "done", ""
     else:
-        state, reason = "failed", f"exit code {exit_code}"
+        state, reason = "failed", result.get("reason") or f"exit code {exit_code}"
     if peak_mem_mb is None:
         peak_mem_mb = result.get("peak_mem_mb") or status.get("peak_mem_mb")
     if exceeded and status.get("mem_limit_mb"):
@@ -571,17 +571,43 @@ def _finish(folder: Path, *, exit_code, exceeded, cancelled, peak_mem_mb, cpu_se
 # ---------------------------------------------------------------- the job itself
 
 
-def _git(args, cwd, check=True):
-    result = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **_quiet(),
+def git_env() -> dict:
+    """git never prompts and never opens a login window (Git Credential Manager included):
+    a missing credential fails at once instead of hanging a headless job."""
+    env = dict(os.environ)
+    count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    env.update(
+        {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GCM_INTERACTIVE": "never",
+            "GIT_ASKPASS": "",
+            "SSH_ASKPASS": "",
+            "GIT_SSH_COMMAND": env.get("GIT_SSH_COMMAND")
+            or "ssh -o BatchMode=yes -o ConnectTimeout=15",
+            f"GIT_CONFIG_KEY_{count}": "credential.interactive",
+            f"GIT_CONFIG_VALUE_{count}": "never",
+            "GIT_CONFIG_COUNT": str(count + 1),
+        }
     )
+    return env
+
+
+def _git(args, cwd, check=True, timeout=None):
+    try:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=git_env(),
+            timeout=timeout,
+            **_quiet(),
+        )
+    except subprocess.TimeoutExpired:
+        result = subprocess.CompletedProcess(["git", *args], 124, "", f"timed out after {timeout}s")
     print(f"$ git {' '.join(args)}\n{result.stdout}{result.stderr}".rstrip(), flush=True)
     if check and result.returncode != 0:
         raise RuntimeError(f"git {args[0]} failed: {result.stderr.strip()[:300]}")
@@ -609,6 +635,10 @@ def run_job(folder: Path) -> int:
         stream.reconfigure(encoding="utf-8", errors="replace")
     spec = _read_json(folder / "spec.json")
     work = Path(spec.get("cwd") or folder)
+    if spec.get("kind") == "task":
+        failure = preflight_read(spec, folder)
+        if failure:
+            return failure
     if spec.get("repo"):
         work = folder / "work"
         if not work.exists():
@@ -673,6 +703,66 @@ def _run_command(spec: dict, work: Path) -> int:
     return subprocess.run(["/bin/bash", "-lc", command], **streams).returncode
 
 
+PREFLIGHT_FAILED = 3  # exit code of a task stopped before its agent ran
+PREFLIGHT_FIX = (
+    "run `gh auth login` and `gh auth setup-git` on this machine, or add a GitHub SSH key"
+)
+
+
+def _fail_preflight(folder: Path, reason: str, code: int = PREFLIGHT_FAILED, **extra) -> int:
+    print(f"preflight: {reason}", flush=True)
+    result = {"pushed": False, "summary": reason, "reason": reason, **extra}
+    _write_json(folder / "result.json", result)
+    return code
+
+
+def _short(text: str) -> str:
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    return " ".join(lines[-2:])[-240:]
+
+
+def preflight_read(spec: dict, folder: Path) -> int:
+    """Before cloning: can this machine read the repo at all? Seconds, not an agent run."""
+    probe = _git(["ls-remote", spec["repo"], "HEAD"], folder, check=False, timeout=60)
+    if probe.returncode != 0:
+        return _fail_preflight(
+            folder,
+            f"repo preflight: cannot read {spec['repo']}: {_short(probe.stderr)}",
+        )
+    if not shutil.which("claude"):
+        return _fail_preflight(
+            folder, "claude is not installed or not on PATH on this machine", code=127
+        )
+    return 0
+
+
+def ssh_push_url(repo: str) -> str:
+    match = re.match(r"^https://github\.com/([\w.\-]+/[\w.\-]+?)(?:\.git)?/?$", repo or "")
+    return f"git@github.com:{match.group(1)}.git" if match else ""
+
+
+def preflight_push(spec: dict, folder: Path, work: Path, branch: str) -> int:
+    """Before the agent runs: can this machine push the job branch? A dry-run push
+    authenticates and changes nothing. If https has no usable credential but a GitHub SSH
+    key works, the clone pushes over SSH instead."""
+    target = f"HEAD:refs/heads/{branch}"
+    https = _git(["push", "--dry-run", "--porcelain", "origin", target], work, False, 90)
+    if https.returncode == 0:
+        return 0
+    ssh = ssh_push_url(spec.get("repo", ""))
+    if ssh:
+        over_ssh = _git(["push", "--dry-run", "--porcelain", ssh, target], work, False, 90)
+        if over_ssh.returncode == 0:
+            _git(["remote", "set-url", "--push", "origin", ssh], work, check=False)
+            return 0
+    return _fail_preflight(
+        folder,
+        f"repo preflight: cannot push {branch} to {spec.get('repo')}: "
+        f"{_short(https.stderr)}. Fix: {PREFLIGHT_FIX}",
+        branch=branch,
+    )
+
+
 def _run_task(spec: dict, folder: Path, work: Path) -> int:
     branch = f"job/{spec['id']}"
     if spec.get("ref"):
@@ -682,9 +772,12 @@ def _run_task(spec: dict, folder: Path, work: Path) -> int:
     claude = shutil.which("claude")
     result = {"branch": branch, "pushed": False, "summary": ""}
     if not claude:
-        result["summary"] = "claude is not installed or not on PATH on this machine"
-        _write_json(folder / "result.json", result)
-        return 127
+        return _fail_preflight(
+            folder, "claude is not installed or not on PATH on this machine", code=127
+        )
+    failure = preflight_push(spec, folder, work, branch)
+    if failure:
+        return failure
     prompt = TASK_BRIEF.format(id=spec["id"], task=spec["task"].strip(), branch=branch)
     run = subprocess.run(
         [claude, "-p", "--dangerously-skip-permissions", prompt],

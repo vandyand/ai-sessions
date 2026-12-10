@@ -80,6 +80,7 @@ class Job:
     os: str = ""
     machine: str = ""  # set for running jobs
     started: float = 0.0  # set for running jobs
+    needs: tuple = ()  # capability names: claude, git-push, gpu, ... (jobqueue/capabilities.py)
 
 
 @dataclass
@@ -88,6 +89,7 @@ class Plan:
     reservations: dict[str, tuple[str, float]] = field(default_factory=dict)  # id -> (m, eta)
     waiting: dict[str, str] = field(default_factory=dict)  # id -> why it did not start
     priority: dict[str, int] = field(default_factory=dict)  # id -> effective priority
+    skipped: dict[str, str] = field(default_factory=dict)  # id -> machines skipped for needs
 
 
 def effective_priority(job: Job, now: float, aging_minutes: float) -> int:
@@ -110,10 +112,18 @@ def overdue(started: float, minutes: float, now: float, factor: float = 1.0) -> 
     return bool(started) and now - started > minutes * 60 * factor
 
 
-def eligible(job: Job, machine: Machine) -> str:
-    """Empty when the job may ever run on the machine, else why not."""
+def eligible(job: Job, machine: Machine, capabilities: dict | None = None) -> str:
+    """Empty when the job may ever run on the machine, else why not.
+
+    ``capabilities`` maps a machine to the set of capability names it had at its last
+    check, or None when unknown; an unknown machine is not held back."""
     if job.where not in ("", "auto") and job.where != machine.name:
         return f"--where {job.where}"
+    have = (capabilities or {}).get(machine.name)
+    if job.needs and have is not None:
+        missing = [need for need in job.needs if need not in have]
+        if missing:
+            return "missing " + ", ".join(missing)
     if job.os and job.os != machine.os:
         return f"--os {job.os}"
     if job.need.gpu and not machine.gpus:
@@ -149,11 +159,14 @@ def plan(
     measured: dict[str, Res | None],
     now: float,
     aging_minutes: float = DEFAULT_AGING_MINUTES,
+    capabilities: dict | None = None,
 ) -> Plan:
     """Decide starts and reservations for one dispatcher pass.
 
     ``measured`` is each machine's actually free CPU and memory right now (None
     when it could not be read); a machine starts nothing it cannot measure.
+    ``capabilities`` (machine -> capability names, or None when unknown) keeps jobs
+    off machines that lack one of their ``needs``; ``Plan.skipped`` says which.
     """
     result = Plan()
     by_name = {m.name: m for m in machines}
@@ -196,7 +209,10 @@ def plan(
     )
     for job in order:
         result.priority[job.id] = effective_priority(job, now, aging_minutes)
-        reasons = {m.name: eligible(job, m) for m in machines}
+        reasons = {m.name: eligible(job, m, capabilities) for m in machines}
+        skipped = [f"{n}: {why}" for n, why in reasons.items() if why.startswith("missing ")]
+        if skipped:
+            result.skipped[job.id] = "; ".join(skipped)
         candidates = [by_name[name] for name, why in reasons.items() if not why]
         if not candidates:
             detail = "; ".join(f"{name}: {why}" for name, why in reasons.items())

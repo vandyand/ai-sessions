@@ -56,6 +56,7 @@ cloudwork start --where WHERE [--name NAME] [--cpu N] [--mem SIZE] [--minutes M]
 | `--vram` | GPU memory needed, like `6G` | 0 |
 | `--priority` | 1-10, 10 highest. Sessions may use 1-7; 8-10 are for the user (no session) and supervisor, manager or desk sessions | 5 |
 | `--os` | only machines with this OS | any |
+| `--needs` | capabilities the machine must have (`claude`, `codex`, `grok`, `ai-sessions`, `git`, `git-push`, `gpu`, `uv`, `node`), from its last check; `--task` adds `claude,git,git-push` | none |
 | `--command` | shell command (cmd.exe on Windows, `bash -l` on Linux) | |
 | `--task`, `--task-file`, `TASK` | agent task (see below) | |
 | `--cwd` | the repo folder; a `--command` on `local` runs in it; tasks and `--clone` use its GitHub origin | `.` |
@@ -81,6 +82,19 @@ commits any changes (with the submitter's git name and email) and pushes
 `job/ID`. The summary is the tail of Claude's reply. `cloudwork pull ID`
 fetches the branch into `--cwd`. Claude must be signed in and git must be able
 to push on the target (see "Machine readiness").
+
+**Repo preflight:** before the agent starts, the runner checks in seconds that it
+can read the repo (`git ls-remote`, before cloning) and push the job branch
+(`git push --dry-run origin HEAD:refs/heads/job/ID`, which authenticates and
+changes nothing). If https has no usable credential but a GitHub SSH key works,
+the clone pushes over SSH instead (`remote set-url --push`). Otherwise the job
+fails at once with a reason such as "repo preflight: cannot push job/ID to ...:
+fatal: could not read Username ... Fix: run `gh auth login` and `gh auth
+setup-git` on this machine", and the owner gets the usual end-of-job message;
+no agent runs. Every git call the runner makes has prompts off
+(`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `credential.interactive=never`,
+ssh `BatchMode=yes`), so a missing credential can never open a login window on
+a shared machine.
 
 ## Running a command: `cloudwork run`
 
@@ -172,7 +186,9 @@ OS mismatch) stays queued with the reason; cancel it and resubmit.
 | Command | Does |
 |---|---|
 | `cloudwork queue [--all] [--owner X] [--json]` | id, owner handle, machine, state, priority (aged), run time vs estimate, ETA or result ("silent 17m" for a stalled job) |
-| `cloudwork machines [--no-probe] [--json]` | capacity, budget, what queue jobs hold, measured load and headroom, unreachable machines, linger warnings |
+| `cloudwork machines [NAME...] [--no-probe] [--json]` | capacity, budget, what queue jobs hold, measured load and headroom, unreachable machines, linger warnings, cached capabilities |
+| `cloudwork machines --check [NAME...] [--json]` | capabilities table and problems list (see [Capabilities](#capabilities-cloudwork-machines---check)) |
+| `cloudwork machines setup NAME [--harness LIST] [--dry-run] [--json]` | install or update harnesses headless (see [Harness setup](#harness-setup-cloudwork-machines-setup)) |
 | `cloudwork status ID [--json]` | refreshes one job: state, time, peak memory, CPU seconds, summary |
 | `cloudwork log ID` | the job's output log (last 200 KB) and its folder |
 | `cloudwork pull ID` | fetches `job/ID` for an agent task |
@@ -318,12 +334,108 @@ The owner is the submitting session's `harness:session-id` address, so the
 Desk's team activity lists queue jobs next to cloud workers, as
 "ID (queue job on MACHINE): state".
 
+## Capabilities (`cloudwork machines --check`)
+
+`cloudwork machines --check [NAME...]` sends `jobqueue/capprobe.py` (standard
+library only, like the runner) to each machine: one SSH round trip per
+machine, all machines in parallel, 120 seconds at most each. It gathers:
+
+- OS, CPUs, RAM, free disk on the job volume, GPU and VRAM (`nvidia-smi`);
+- per harness (claude, codex, grok, sessions/ai-sessions): installed, path,
+  version, how it was installed (npm, native, standalone, grok installer,
+  venv, pipx, uv tool), signed in, and usage-limit state (always "unknown":
+  no harness has a cheap signal yet);
+- git: version, whether it can read GitHub (`git ls-remote` of a public repo),
+  and whether it can push (a dry-run push that deletes a ref that does not
+  exist, from an empty scratch repo, over https and then over SSH; it
+  authenticates and changes nothing), `gh` present and signed in (exit code
+  only), credential helper kinds (never their arguments);
+- python, uv, node and npm versions.
+
+**No secrets are read.** Sign-in comes from the harness's own status command
+(`claude auth status --json`, keeping only loggedIn, the method and the plan;
+`codex login status`, keeping only its exit code and whether it says ChatGPT
+or API key) or, for grok, from whether `~/.grok/auth.json` exists and its age,
+never its contents. Every child process has prompts off and no window.
+
+Search PATH: a login shell's PATH on Linux (`bash -lc`) plus `~/.local/bin`,
+`~/.grok/bin`, `~/.npm-global/bin`, and on Windows `%APPDATA%\npm` and
+`%LOCALAPPDATA%\Programs\ai-sessions\Scripts`.
+
+Latest versions are looked up on this PC at most once a day and cached in
+`latest_versions.json`: claude and codex with `npm view`, grok with
+`grok update --check --json` (the target's own answer is preferred),
+ai-sessions from `__version__` on GitHub `main`.
+
+The output is a table (OS, CPU, RAM, disk free, GPU, each harness's version
+with `old` when behind the latest, `no-login` / `login?` when not signed in or
+unknown, `-` when missing; GIT `read/push`; python; uv; when checked) and a
+problems list with the fix for each, such as "pro: git push not configured
+(...): install the GitHub CLI on pro, then run `gh auth login` and `gh auth
+setup-git`". `--json` prints `{"machines", "latest", "problems"}`.
+
+Results are cached in `capabilities.json` in the cloudwork folder with the
+time of the check. `cloudwork machines` shows each machine's cached
+capability names.
+
+**Scheduling with needs.** `start` and `run` take `--needs LIST`. Agent tasks
+need `claude,git,git-push` automatically and `--clone` commands need `git`.
+A machine satisfies `claude`/`codex`/`grok` when installed and not known to be
+signed out, `ai-sessions` when installed, `git` when it reads GitHub,
+`git-push` when the dry-run push worked, `gpu` when nvidia-smi lists one,
+`uv`/`node` when present. With `--where auto` the scheduler skips machines
+missing a need and `cloudwork queue` shows them ("waiting for budget to free
+up (skipped pro: missing git-push)", or "fits no machine (... pro: missing
+git-push)"). A pinned `--where NAME` whose cached check lacks a need fails at
+submission with the reason and fix. A machine never checked, or unreachable at
+its last check, is not held back (the task preflight still protects pushes).
+While jobs with needs wait, the dispatcher refreshes entries older than 24
+hours in a background thread (one attempt per 10 minutes at most), so its pass
+never waits for it.
+
+## Harness setup (`cloudwork machines setup`)
+
+`cloudwork machines setup NAME [--harness claude,codex,grok,ai-sessions]
+[--dry-run] [--json]` checks the machine, prints one plan line per harness and
+the exact command, then (without `--dry-run`) runs the commands on the
+machine headless, one after another, 900 seconds at most each, with no window
+and prompts off, re-checks and prints the new versions. Harnesses already at
+the latest version are skipped, so it is idempotent. Methods:
+
+| Harness | Installed: update | Missing: install |
+|---|---|---|
+| claude | `npm install -g @anthropic-ai/claude-code@latest` for npm installs; otherwise `claude update` | native installer: `curl -fsSL https://claude.ai/install.sh \| bash`; Windows `irm https://claude.ai/install.ps1 \| iex` |
+| codex | `npm install -g @openai/codex@latest` for npm installs; otherwise `codex update` | `npm install -g @openai/codex@latest`; by hand when there is no npm |
+| grok | `grok update` | `curl -fsSL https://x.ai/cli/install.sh \| bash` on Linux; by hand on Windows (no documented headless installer) |
+| ai-sessions | `pip install --upgrade git+https://github.com/vandyand/ai-sessions.git` in its venv; pipx/uv tool reinstall; by hand for a shared-Python pip install | `uv tool install ...` when uv is present; otherwise a venv (`~/.local/share/ai-sessions-venv` linked into `~/.local/bin`; `%LOCALAPPDATA%\Programs\ai-sessions` on Windows) |
+
+**It never signs in.** At the end it prints what you must do by hand on that
+machine, for example "pro: run `claude` once on pro (ssh pro) and sign in, or
+`claude auth login`", "hetzner-1: after setup installs grok: run `grok login`
+on hetzner-1", "pro: install the GitHub CLI on pro, then run `gh auth login`
+and `gh auth setup-git`". Ask Andrew before installing anything on elite, pro
+(used by a subcontractor) or the Hetzner VPSs (production services).
+
 ## Machine readiness (checked December 10, 2026)
+
+`cloudwork machines --check` on December 10, 2026:
+
+```
+MACHINE    OS                       CPU  RAM  DISK FREE  GPU              CLAUDE       CODEX        GROK        AI-SESSIONS  GIT           PYTHON   UV
+local      Windows 11 (10.0.26300)  32   64G  142.4G     RTX 2080 Ti 11G  2.1.341      0.172.0 old  1.0.92 old  3.41.0       read/push     3.12.10  0.11.14
+elite      Ubuntu 24.04.4 LTS       6    15G  50.3G      -                2.1.333 old  0.172.0 old  -           3.22.3 old   read/push     3.12.3   0.12.19
+pro        Windows 11 (10.0.26300)  6    32G  1703.6G    -                2.1.333 old  -            -           3.22.3 old   read/NO-PUSH  3.15.2   -
+hetzner-2  Ubuntu 24.04.4 LTS       8    15G  15.7G      -                -            -            -           -            read/NO-PUSH  3.12.3   -
+hetzner-1  Ubuntu 24.04.3 LTS       2    4G   50.1G      -                -            -            -           -            read/NO-PUSH  3.12.3   -
+```
+
+elite's https credential belongs to another GitHub account (403 on
+vandyand repos), but its SSH key pushes, so task jobs there push over SSH.
 
 | Machine | Runs jobs | `--task` needs |
 |---|---|---|
 | `local` | yes | ready |
-| `elite` | yes; user linger on | claude signed in (credentials present), git pushes over SSH and `gh` as vandyand: ready |
-| `pro` | yes | claude installed with credentials present; **no git push access** (no `gh`, no credential helper, no GitHub SSH key or `known_hosts` entry, no git `user.name`). The runner passes the submitter's name and email; push access needs Andrew to set up a credential. |
+| `elite` | yes; user linger on | claude signed in; git pushes over SSH (its `gh`/https credential is another GitHub account, refused with 403 on vandyand repos; the task preflight switches the push to SSH): ready |
+| `pro` | yes | claude installed with credentials present; **no git push access** (no `gh`; Git Credential Manager is the system helper but holds no GitHub credential; no GitHub SSH key or `known_hosts` entry; no git `user.name`). Task jobs pinned there fail at submission; `auto` skips it. The runner passes the submitter's name and email; push access needs Andrew to set up a credential. |
 | `hetzner-2` | yes (system units as root) | claude not installed |
 | `hetzner-1` | yes, but usually too busy: about 1.2 of 2 CPUs in use leaves about 0.3 CPU within budget, so only tiny jobs fit | claude not installed |

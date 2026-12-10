@@ -12,6 +12,7 @@ import uuid
 from dataclasses import asdict
 
 from . import alerts, dispatcher, identity, remote, store
+from . import capabilities as caps
 from . import machines as machine_config
 from .machines import format_mb, parse_size
 from .scheduler import MAX_PRIORITY, MIN_PRIORITY
@@ -72,6 +73,27 @@ def _alert_settings(args) -> dict:
     return {"stall_min": stall, "heartbeat_min": heartbeat}
 
 
+def _needs(args, kind: str, where: str, hosts: dict) -> list[str]:
+    """The job's needs (declared plus implied by its kind), after failing fast when a pinned
+    machine is known to lack one."""
+    try:
+        declared = caps.parse_needs(getattr(args, "needs", None))
+    except ValueError as exc:
+        raise SystemExit(f"--needs: {exc}") from None
+    needs = caps.job_needs(declared, kind, clone=bool(getattr(args, "clone", False)))
+    if where != "auto" and needs:
+        entry = caps.load_cache().get(where)
+        missing = caps.missing_needs(needs, entry)
+        if missing:
+            age = time.time() - float(entry.get("at") or 0)
+            reasons = "; ".join(caps.why_missing(where, need, entry) for need in missing)
+            raise SystemExit(
+                f"{where} cannot run this job: {reasons}. (Checked {caps._ago(age)}; "
+                f"`cloudwork machines --check {where}` re-checks. Or use --where auto.)"
+            )
+    return needs
+
+
 def submit(args, task: str, github_remote, taken: set[str]) -> int:
     hosts = machine_config.load()
     where = args.where
@@ -93,6 +115,7 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
     if args.gpu and where not in ("auto", "local"):
         raise SystemExit("GPU jobs run only on local (the only GPU); use --where local or auto")
     watch = _alert_settings(args)
+    needs = _needs(args, "task" if task else "command", where, hosts)
     job_id = args.name or f"j-{uuid.uuid4().hex[:6]}"
     existing = store.load().get(job_id)
     if job_id in taken or (existing and not (args.replace and existing.state in store.FINAL)):
@@ -128,6 +151,7 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
         owner_handle=handle,
         author_name=_git_config(cwd, "user.name"),
         author_email=_git_config(cwd, "user.email"),
+        needs=needs,
         **watch,
     )
     with store.transaction() as jobs:
@@ -138,7 +162,9 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
     else:
         print(
             f"queued {job.id}: {job.kind} on {where}, {job.cpu:g} CPU, {format_mb(job.mem_mb)}, "
-            f"{job.minutes:g} min, priority {job.priority}. `cloudwork queue` shows it."
+            f"{job.minutes:g} min, priority {job.priority}"
+            + (f", needs {','.join(job.needs)}" if job.needs else "")
+            + ". `cloudwork queue` shows it."
         )
     return 0
 
@@ -261,9 +287,122 @@ def cmd_cancel(args, call=remote.call) -> int:
     return 0
 
 
-def cmd_machines(args, call=remote.call) -> int:
+def _pick_hosts(names: list[str]) -> dict:
     hosts = machine_config.load()
+    unknown = [n for n in names if n not in hosts]
+    if unknown:
+        raise SystemExit(
+            f"unknown machine {', '.join(unknown)}; machines: {', '.join(hosts)} "
+            "(defined in machines.json in the cloudwork folder)"
+        )
+    return {n: hosts[n] for n in names} if names else hosts
+
+
+def cmd_check(args, hosts: dict, call=remote.call) -> int:
+    """Check capabilities on the machines in parallel, cache them, print a table and problems."""
+    entries = caps.check_machines(hosts, call)
+    latest = caps.latest_versions()
+    problems = {name: caps.problems(name, entry, latest) for name, entry in entries.items()}
+    if args.json:
+        print(json.dumps({"machines": entries, "latest": latest, "problems": problems}, indent=2))
+        return 0
+    print(caps.table(entries, latest))
+    lines = [line for found in problems.values() for line in found]
+    print("\nProblems:" if lines else "\nNo problems found.")
+    for line in lines:
+        print(f"  {line}")
+    return 0
+
+
+def _parse_harnesses(text: str | None) -> list[str]:
+    wanted = []
+    for item in (text or ",".join(caps.HARNESSES)).split(","):
+        item = item.strip().lower()
+        item = "ai-sessions" if item == "sessions" else item
+        if not item:
+            continue
+        if item not in caps.HARNESSES:
+            raise SystemExit(f"--harness: unknown {item!r}; use {','.join(caps.HARNESSES)}")
+        if item not in wanted:
+            wanted.append(item)
+    return wanted
+
+
+def cmd_setup(args, names: list[str], call=remote.call) -> int:
+    """Install or update harnesses on one machine, headless; never signs in."""
+    if len(names) != 1:
+        raise SystemExit("give one machine: cloudwork machines setup NAME [--harness ...]")
+    name = names[0]
+    host = _pick_hosts([name])[name]
+    wanted = _parse_harnesses(args.harness)
+    entry = caps.check_machines({name: host}, call)[name]
+    if not entry.get("ok"):
+        raise SystemExit(f"{name} is unreachable: {entry.get('error', '')[:300]}")
+    latest = caps.latest_versions()
+    steps = caps.plan_setup(name, entry, latest, wanted)
+    runnable = [s for s in steps if s.get("argv") and s["action"] in ("install", "update")]
+    report = {"machine": name, "dry_run": bool(args.dry_run), "plan": steps}
+    if not args.json:
+        print(f"{name}: setup plan{' (dry run: nothing will be changed)' if args.dry_run else ''}")
+        for step in steps:
+            print("  " + caps.describe_step(step, entry.get("os", "linux")))
+    ok = True
+    if runnable and not args.dry_run:
+        payload = {
+            "steps": [
+                {"label": s["harness"], "argv": s["argv"], "timeout": SETUP_STEP_TIMEOUT}
+                for s in runnable
+            ],
+            "keep_going": True,
+        }
+        reply = call(
+            host,
+            "exec",
+            payload,
+            timeout=SETUP_STEP_TIMEOUT * len(runnable) + 60,
+            source=caps.source(),
+        )
+        report["results"] = reply.get("steps", [])
+        for result in report["results"]:
+            ok = ok and bool(result.get("ok"))
+            if not args.json:
+                state = "ok" if result.get("ok") else f"FAILED (exit {result.get('exit_code')})"
+                print(f"  {result.get('label')}: {state}")
+                if not result.get("ok") and result.get("tail"):
+                    print("    " + result["tail"][-600:].replace("\n", "\n    "))
+        entry = caps.check_machines({name: host}, call)[name]
+        report["after"] = {h: (entry.get("harnesses") or {}).get(h) for h in wanted}
+    elif not runnable and not args.json:
+        print("  nothing to install or update")
+    manual = caps.manual_steps(name, entry, wanted, steps)
+    manual += [f"{name}: {s['harness']}: {s['why']}" for s in steps if s["action"] == "manual"]
+    report["by_hand"] = manual
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0 if ok else 1
+    if runnable and not args.dry_run:
+        latest_row = caps.row(name, entry, latest, time.time())
+        print("  now: " + ", ".join(f"{h} {latest_row.get(h, '-')}" for h in wanted))
+    print("\nBy hand (setup never signs in):" if manual else "\nNothing to do by hand.")
+    for line in manual:
+        print(f"  {line}")
+    return 0 if ok else 1
+
+
+SETUP_STEP_TIMEOUT = 900  # seconds per install or update step
+
+
+def cmd_machines(args, call=remote.call) -> int:
+    names = list(getattr(args, "names", None) or [])
+    if names and names[0] == "setup":
+        return cmd_setup(args, names[1:], call)
+    if getattr(args, "harness", None) or getattr(args, "dry_run", False):
+        raise SystemExit("--harness and --dry-run belong to `cloudwork machines setup NAME`")
+    hosts = _pick_hosts(names)
+    if getattr(args, "check", False):
+        return cmd_check(args, hosts, call)
     jobs = store.load().values()
+    cache = caps.load_cache()
     rows = []
     for name, host in hosts.items():
         spec = host.spec
@@ -285,6 +424,8 @@ def cmd_machines(args, call=remote.call) -> int:
             running=len(running),
             reach=" -> ".join(host.hops) or ("this PC" if host.local else " ".join(host.ssh)),
             note=host.note,
+            capabilities=sorted(caps.satisfied(cache.get(name)) or []),
+            checked=(cache.get(name) or {}).get("at"),
         )
         if not args.no_probe:
             try:
@@ -315,6 +456,12 @@ def cmd_machines(args, call=remote.call) -> int:
         )
         if "status" in row:
             print(f"    {row['status']}")
+        if row["checked"]:
+            age = caps._ago(time.time() - float(row["checked"]))
+            print(
+                f"    capabilities (checked {age}): {', '.join(row['capabilities']) or 'none'}"
+                f" (`cloudwork machines --check {row['name']}` for versions and problems)"
+            )
         watch = (row.get("probe") or {}).get("watchdog") or {}
         if watch:
             mode = "caps, EXPERIMENTAL" if watch.get("cap") else "message-only"
@@ -526,6 +673,7 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
     if args.gpu and where not in ("auto", "local"):
         raise SystemExit("GPU jobs run only on local (the only GPU); use --where local or auto")
     watch = _alert_settings(args)
+    needs = _needs(args, "command", where, hosts)
     job_id = args.name or f"r-{uuid.uuid4().hex[:6]}"
     cwd = os.getcwd()
     job = store.Job(
@@ -546,6 +694,7 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
         owner=detected or None,
         owner_handle=handle,
         client_launch=True,
+        needs=needs,
         **watch,
     )
     with store.transaction() as jobs:
