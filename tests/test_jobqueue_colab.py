@@ -21,7 +21,7 @@ from ai_sessions.jobqueue import (
     modal_provider,
     store,
 )
-from ai_sessions.jobqueue.runner import _pid_alive
+from ai_sessions.jobqueue.modal_provider import _alive as _pid_alive  # reaps zombies on Linux
 from ai_sessions.jobqueue.scheduler import Gate, Job, Machine, Res, plan
 
 FAKE_COLAB = r"""
