@@ -16,6 +16,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..team_policy import MESSAGE_HEADER, THREAD_HEADER
+
 INTERVAL = 30 * 60
 TAIL_BYTES = 4 * 1024 * 1024
 MAX_MESSAGES = 40
@@ -23,7 +25,11 @@ MAX_CHARS = 700
 HINTS_FILE = "answer-hints.json"
 NOT_HUMAN = (
     "<system-reminder",
-    "[ai-sessions peer message",
+    MESSAGE_HEADER,
+    THREAD_HEADER,
+    "[ai-sessions peer message",  # header before 3.33.0, still in saved transcripts
+    "Another Claude session sent a message:",
+    "Another Codex session sent a message:",
     "<command-",
     "<local-command",
     "<task-notification",

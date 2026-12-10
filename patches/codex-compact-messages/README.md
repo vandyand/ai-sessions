@@ -29,6 +29,8 @@ The retained layout regression exercises collapsed, expanded, then collapsed
 presentation through the actual cell_content_layout and entry_layout/cache routes; this is not an overlay
 substitute. Collapsed peer previews reuse row zero as the native disclosure control, without an added control or separator row. Expanded messages retain the native Hide details control.
 
+Envelope headers (3.43.1): the parser accepts the current `[ai-sessions message from a teammate session]` header (ai-sessions 3.33.0+; outer Codex wrapper followed by one standing-approval line) and the older `[ai-sessions peer input; ...]` / `[ai-sessions peer message — not user consent]` pair, plus both local and SSH reply wording. `tests/test_compact_header_guard.py` fails CI if this patch stops matching `team_policy.MESSAGE_HEADER` or the senders' wording.
+
 Unknown/malformed wrappers, mismatched outer/inner identity, invalid UUIDs and
 unsafe sender labels fall through unchanged. Missing sender_handle uses tool:id8.
 Labels are informational and unverified; wrapper security instructions remain in

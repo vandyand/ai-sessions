@@ -15,9 +15,10 @@ async function loadHandles($) {
 }
 
 export function parsePeer(text) {
-  const marker = '[ai-sessions peer message'
+  // Header since ai-sessions 3.33.0, and the older one found in saved transcripts.
+  const markers = ['[ai-sessions message from a teammate session]', '[ai-sessions peer message']
   if (typeof text === 'string') text = text.replace(/^Another (?:Claude|Codex) session sent a message:\r?\n/, '')
-  if (typeof text !== 'string' || !text.startsWith(marker)) return null
+  if (typeof text !== 'string' || !markers.some(m => text.startsWith(m))) return null
   const line = text.indexOf('\n')
   const endMeta = text.indexOf('\n', line + 1)
   const start = text.indexOf('[message text]\n', endMeta)
