@@ -96,10 +96,14 @@ def compliance_rows(outside: list[dict], queued: list[dict]) -> list[dict]:
             row[f"{source}_minutes"] += float(item.get("cpu_minutes", 0))
     out = []
     for row in rows.values():
-        total = row["queue_minutes"] + row["outside_minutes"]
-        row["queue_minutes"] = round(row["queue_minutes"], 1)
-        row["outside_minutes"] = round(row["outside_minutes"], 1)
-        row["in_queue_percent"] = round(100 * row["queue_minutes"] / total) if total else None
+        queue = max(0.0, row["queue_minutes"])
+        outside = max(0.0, row["outside_minutes"])
+        total = queue + outside
+        # The share comes from the unrounded minutes: rounding first gave 102% or 108%.
+        share = round(100 * queue / total) if total > 0 else None
+        row["in_queue_percent"] = None if share is None else max(0, min(100, share))
+        row["queue_minutes"] = round(queue, 1)
+        row["outside_minutes"] = round(outside, 1)
         out.append(row)
     out.sort(key=lambda r: (-r["outside_minutes"], -r["queue_minutes"], r["who"]))
     return out

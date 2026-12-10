@@ -27,7 +27,12 @@ USD, ``stop_at_usd``, vault ``secrets``) or ``"kind": "colab"``
 (jobqueue/colab_provider.py: GPU rates in compute units, ``floor_units``); both take
 ``max_concurrent`` and ``max_minutes`` and are scheduled only for jobs that opt in or
 need a GPU no free machine has. An entry with ``"mode": "manual"`` is listed by
-``cloudwork machines`` and never scheduled.
+``cloudwork machines`` and never scheduled. Several colab entries are several pools
+(one per Google account, chosen by ``"profile"``); ``--where colab`` means any of them.
+
+The top-level key ``"project_caps"`` is not a machine: it caps each project's monthly
+spend on paid providers, ``{"sc2": {"colab_units": 200, "usd": 10}}`` (see
+``jobqueue/providers.py``).
 
 ``hops`` of ``["elite", "hetzner-1"]`` runs ``ssh elite ssh hetzner-1 ...``,
 for a host reachable only through another one. ``"ssh": [...]`` instead gives
@@ -162,6 +167,20 @@ def raw() -> dict[str, dict]:
     return json.loads(target.read_text(encoding="utf-8") or "{}")
 
 
+# Top-level keys of machines.json that are settings, not machines.
+SETTINGS = frozenset({"project_caps"})
+
+
+def machine_entries() -> dict[str, dict]:
+    return {name: entry for name, entry in raw().items() if name not in SETTINGS}
+
+
+def project_caps() -> dict[str, dict]:
+    """{project: {"colab_units": N, "usd": N}} from machines.json; {} when unset."""
+    caps = raw().get("project_caps") or {}
+    return {str(k): dict(v) for k, v in caps.items() if isinstance(v, dict)}
+
+
 def manual(entry: dict) -> bool:
     """Listed by `cloudwork machines`, never scheduled ("mode": "manual")."""
     return str(entry.get("mode", "")).lower() == "manual"
@@ -202,8 +221,8 @@ def build(name: str, entry: dict) -> Host:
 
 def load() -> dict[str, Host]:
     """The schedulable machines (manual entries such as Colab are left out)."""
-    return {name: build(name, entry) for name, entry in raw().items() if not manual(entry)}
+    return {name: build(name, e) for name, e in machine_entries().items() if not manual(e)}
 
 
 def manual_entries() -> dict[str, dict]:
-    return {name: entry for name, entry in raw().items() if manual(entry)}
+    return {name: entry for name, entry in machine_entries().items() if manual(entry)}

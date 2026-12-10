@@ -470,6 +470,10 @@ checked, how many jobs may run at once and this month's use. Colab: the compute-
 balance (`colab usage`), units the queue used, running jobs' worst case and the floor.
 Modal: the spend cap (stop_at_usd), its billing report (read at most every 10
 minutes), our own ledger and running jobs' worst case. Both show use per project.
+Each colab entry is one pool (one Google account, chosen by its "profile"), with its
+own balance, floor and sweep. The top-level "project_caps" key caps a project's
+monthly paid use: {"sc2": {"colab_units": 200, "usd": 10}}; the project is the owner
+session's project handle (sc2 for sc2-wrk-1). A capped job waits with the reason.
 Entries with "mode": "manual" are listed and never scheduled.
 
 Machines are defined in machines.json in the cloudwork folder (written with the
@@ -514,6 +518,9 @@ Examples:
 
   # A T4 on Colab (prepaid compute units), outputs back in the job folder's results
   cloudwork start --where colab --gpu-type T4 --minutes 20 --clone       --command "python eval.py --out $AISQ_OUTPUTS"
+
+  # The same, pinned to the second Colab account's pool
+  cloudwork start --where colab-b --gpu-type T4 --minutes 5 --command "nvidia-smi"
 
   # Local GPU, but allowed to use a paid GPU (Colab first) when local cannot take it
   cloudwork start --where auto --gpu 1 --vram 8G --minutes 20 --allow-paid --command "..."
@@ -779,7 +786,9 @@ def build_parser() -> argparse.ArgumentParser:
         "can start soonest that meets its needs (now: CPU-only work prefers machines without a "
         "GPU, then the most free budget; paid providers only with --allow-paid or a GPU no "
         "free machine has); or a machine name from `cloudwork machines`: local, elite, pro, "
-        "hetzner-1, hetzner-2, colab or modal (paid)",
+        "hetzner-1, hetzner-2, colab-b or modal (paid). A paid provider kind (colab, modal) "
+        "means any of its pools: --where colab takes the Colab pool with the most units above "
+        "its floor; --where colab-b pins that account",
     )
     q.add_argument(
         "--command",
@@ -907,7 +916,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="local",
         metavar="WHERE",
         help="local = this PC (default), auto = wherever it can start soonest, or a machine "
-        "name from `cloudwork machines` (colab, modal = paid GPUs). Elsewhere than local it runs in "
+        "name from `cloudwork machines` (colab, modal = paid GPUs; --where colab means any "
+        "Colab pool, --where colab-b pins one). Elsewhere than local it runs in "
         "that machine's own "
         "environment, in its job folder",
     )

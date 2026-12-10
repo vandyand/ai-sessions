@@ -116,7 +116,10 @@ def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tup
     allow = bool(getattr(args, "allow_paid", False))
     max_usd = float(getattr(args, "max_usd", None) or 0.0)
     inputs = [os.path.abspath(p) for p in getattr(args, "input", None) or []]
-    host = hosts.get(where)
+    pool = [h for h in hosts.values() if h.paid and h.kind == where]  # --where colab: any pool
+    host = hosts.get(where) or (pool[0] if pool else None)
+    if host is not None and host.paid and not pool:
+        pool = [host]
     paid = [h for h in hosts.values() if h.paid]
     if max_usd < 0:
         raise SystemExit("--max-usd must be positive (US dollars)")
@@ -163,10 +166,16 @@ def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tup
     if limit and args.minutes > limit:
         raise SystemExit(f"--minutes {args.minutes:g} is over {where}'s max_minutes {limit:g}")
     provider = providers.module(host)
-    try:
-        cost, shown = provider.quote(entry, cpu, mem, gpu, gpu_type, vram, args.minutes)
-    except ValueError as exc:
-        raise SystemExit(f"{where}: {exc}") from None
+    quoted, refused = None, []
+    for each in pool:  # a group (--where colab) is refused only when every pool refuses
+        try:
+            quoted = provider.quote(each.entry, cpu, mem, gpu, gpu_type, vram, args.minutes)
+            break
+        except ValueError as exc:
+            refused.append(f"{each.name}: {exc}")
+    if quoted is None:
+        raise SystemExit("; ".join(refused)) from None
+    cost, shown = quoted
     if max_usd and host.spec.currency == "usd" and cost["worst"] > max_usd:
         raise SystemExit(f"{where}: {shown}; that is over --max-usd {max_usd:g}")
     if inputs and host.kind == "colab":
@@ -181,7 +190,7 @@ def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tup
 def submit(args, task: str, github_remote, taken: set[str]) -> int:
     hosts = machine_config.load()
     where = args.where
-    if where != "auto" and where not in hosts:
+    if where != "auto" and where not in hosts and where not in paid_groups(hosts):
         raise SystemExit(
             f"unknown machine {where!r}; use auto, cloud or one of: {', '.join(hosts)} "
             "(cloudwork machines lists them)"
@@ -354,6 +363,11 @@ def cmd_queue(args) -> int:
     for line in paid_lines:
         print(line)
     return 0
+
+
+def paid_groups(hosts: dict) -> set[str]:
+    """Paid provider kinds (colab, modal): --where KIND means any machine of that kind."""
+    return {h.kind for h in hosts.values() if h.paid}
 
 
 def paid_names() -> set[str]:
@@ -582,8 +596,9 @@ def cmd_machines(args, call=remote.call) -> int:
             print(
                 f"{row['name']} (paid provider, {row['kind']}): up to {row['max_concurrent']} jobs "
                 f"at once, --minutes at most {row['max_minutes']:g} (hard stop at 1.5x); "
-                f"{row['running']} running; used only with --where {row['name']}, --allow-paid, "
-                "or a GPU no free machine has"
+                f"{row['running']} running; used only with --where {row['name']} (or "
+                f"--where {row['kind']}: any {row['kind']} pool), --allow-paid, or a GPU no "
+                "free machine has"
             )
             print(f"    {row['rates']} (checked {row['rates_checked']})")
             host = hosts[row["name"]]
@@ -645,11 +660,14 @@ def _paid_row(name: str, host, jobs) -> dict:
         note=host.note,
     )
     if host.kind == "colab":
+        profile = provider.profile_of(entry)
         row.update(
+            profile=profile,
+            by_project=provider.rollup(pool=name),
             floor_units=float(entry.get("floor_units", 50)),
             reserved_units=reserved,
-            ledger_units=provider.ledger_total(modal_provider._month()),
-            balance=provider._read(provider._usage_path()).get("balance"),
+            ledger_units=provider.ledger_total(modal_provider._month(), name),
+            balance=provider._read(provider._usage_path(profile)).get("balance"),
         )
     else:
         row.update(
@@ -843,7 +861,7 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
     argv, command = run_spec(list(args.argv))
     hosts = machine_config.load()
     where = args.where
-    if where != "auto" and where not in hosts:
+    if where != "auto" and where not in hosts and where not in paid_groups(hosts):
         raise SystemExit(f"unknown machine {where!r}; use auto or one of: {', '.join(hosts)}")
     detected, handle = _submitter(args.priority)
     try:
