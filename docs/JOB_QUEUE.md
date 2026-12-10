@@ -1,4 +1,4 @@
-# Compute job queue (`cloudwork start --where`)
+# Compute job queue (`cloudwork start --where`, `cloudwork run`, watchdog)
 
 The job queue runs commands and headless agent tasks on this PC and on SSH
 machines, inside a CPU and memory budget per machine, with priorities and
@@ -29,7 +29,7 @@ PC), `ssh` (instead of `hops`, a full command prefix such as
 target, default `python3`; this PC uses the running Python), `base` (job
 folder; default `%LOCALAPPDATA%\ai-sessions-jobs` on Windows,
 `~/.local/share/ai-sessions-jobs` on Linux, and `jobs` in the cloudwork folder
-for this PC) and `note`.
+for this PC), `watchdog` (see [Watchdog](#watchdog)) and `note`.
 
 Targets need only SSH and Python 3.11+: the runner (`jobqueue/runner.py`,
 standard library only) is sent over stdin on every call and copied into each
@@ -81,6 +81,36 @@ commits any changes (with the submitter's git name and email) and pushes
 `job/ID`. The summary is the tail of Claude's reply. `cloudwork pull ID`
 fetches the branch into `--cwd`. Claude must be signed in and git must be able
 to push on the target (see "Machine readiness").
+
+## Running a command: `cloudwork run`
+
+```
+cloudwork run [--cpu N] [--mem SIZE] [--minutes M] [--gpu 1 --vram SIZE]
+              [--priority 1-10] [--where local|auto|NAME] [--remote-cwd PATH]
+              [--name NAME] -- COMMAND ARGS...
+```
+
+`cloudwork run` behaves like running the command directly, but inside the
+queue's limits. It queues the job (owner: the calling session), prints one line
+with the reason and ETA if it has to wait, then runs it, streams stdout and
+stderr (merged) live, and exits with the command's exit code. Ctrl+C cancels
+only the job's own process tree and exits 130. Defaults: `--cpu 2`, `--mem 4G`,
+`--minutes 30`, `--where local`.
+
+- **On this PC** the command runs exactly as given, without a shell, in the
+  current folder and with the caller's exact environment (PATH, VIRTUAL_ENV,
+  CONDA_*, PYTHONPATH, everything). The waiting `cloudwork run` process
+  launches the job itself when the dispatcher gives it its turn (the job is
+  marked `starting`, and the dispatcher never launches it), so the environment
+  passes by process inheritance and is never written to disk. A program given
+  as a relative path (`.venv\Scripts\python`) is resolved against the
+  current folder, and a bare name against the caller's PATH. A single quoted
+  argument containing spaces is run as a shell command line, for pipes.
+- **Elsewhere** (`--where auto` or a machine name) it runs in that machine's
+  own environment and shell, in the job folder or `--remote-cwd`; the `follow`
+  runner op streams the log back over one SSH connection.
+- If the waiting `cloudwork run` dies before launching, the dispatcher marks
+  the job `lost` after 120 seconds.
 
 ## Scheduling
 
@@ -147,6 +177,74 @@ OS mismatch) stays queued with the reason; cancel it and resubmit.
 States: `queued`, `starting`, `running`, `done` (exit 0), `failed` (non-zero
 exit or launch error), `stopped` (exceeded memory), `cancelled`, `lost` (the
 machine no longer knows the job, for example after a reboot).
+
+## Watchdog
+
+The watchdog notices heavy work that bypasses the queue. One hidden,
+single-instance loop runs per machine (`.watchdog` in the machine's job
+folder: `state.json`, `heavy.jsonl`, `watchdog.log`, `exempt.json`). `cloudwork
+start` and `cloudwork run` start it on this PC, and the dispatcher starts it on
+remote machines that enable it, at most once every 10 minutes. The loop is a
+single standard-library file copied over SSH like the runner (psutil is used
+when present; otherwise it reads the Windows process list with one
+`NtQuerySystemInformation` call, or `/proc` on Linux).
+
+Every 30 seconds it takes one pass over the process table, groups processes
+into trees (an agent session's tree is the harness's child and everything
+below it; other trees stop at the desktop, terminal or ssh/systemd boundary),
+and flags a tree outside the queue when it averages more than `cpu` CPUs over
+`minutes` minutes or holds more than `mem` for `mem_minutes`. For each flagged
+tree it:
+
+1. attributes it to a session: allowlisted environment keys of the process
+   (`AI_SESSIONS_MESSAGE_FROM`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`,
+   `GROK_SESSION_ID`; no other variable is read or logged), else the harness
+   process's current session, then the session's handle. Trees it cannot
+   attribute are recorded as "unattributed";
+2. sends that session one message (once per tree): "Your process `python
+   liq100_resume.py` (PID 38572) has used 8 CPUs for 10 min outside the job
+   queue. Heavy work should go through the queue: `cloudwork run --cpu N
+   --mem SIZE -- <command>` (see `cloudwork run --help`).";
+3. records it (`state.json`, and CPU-minutes per pass in `heavy.jsonl`);
+4. counts it in the machine's load: the scheduler holds back the tree's
+   sustained CPU above what it uses right now, so a bursty tree does not get
+   its idle moments handed to queue jobs.
+
+**Exempt:** work the user started outside any agent session (`exempt_user`,
+default true), queue jobs, ai-sessions' own background loops, the agent
+harnesses, other users' processes, system services, and patterns
+(`cloudwork watchdog exempt PATTERN`: a PID, a substring, or a glob over the
+whole command line).
+
+**Settings** (`machines.json`, per machine): `"watchdog": true|false` or an
+object with `enabled`, `cpu` (4), `minutes` (5), `mem` ("8G"), `mem_minutes`
+(1), `interval` (30 seconds), `exempt` (list), `exempt_user` (true), `notify`
+(true). Unset means on for `local` only; the default entry for `local` is
+`{"enabled": true, "cap": false}`. Testing overrides:
+`AI_SESSIONS_WATCHDOG_{CPU,MINUTES,MEM,MEM_MINUTES,INTERVAL,CAP,CAP_CPU,NOTIFY,EXEMPT_USER}`,
+`AI_SESSIONS_WATCHDOG_NO_SEND=1` (dry run: the message is recorded, not
+sent) and `AI_SESSIONS_WATCHDOG_ONLY_PIDS=1,2,3` (look only at trees
+containing these PIDs).
+
+**EXPERIMENTAL capping** (`"cap": true`, off by default): each flagged tree
+is also capped at `cap_cpu` (2) CPUs at below-normal priority. On Windows the
+processes join a named Job Object with a hard CPU rate and BREAKAWAY_OK, never
+KILL_ON_JOB_CLOSE; on Linux they move into a systemd scope with a CPU quota
+(renice as a fallback). Processes the tree starts later join the cap on the
+next pass. Nothing is ever killed or paused. `cloudwork watchdog release PID`
+lifts the cap and restores normal priority; a released tree is not capped
+again.
+
+| Command | Does |
+|---|---|
+| `cloudwork watchdog status [--machine NAME \| --all] [--hours 24] [--json]` | loop state and its own CPU use, tracked trees, exempt patterns, and a compliance summary: heavy CPU-minutes run through the queue versus outside it over the last `--hours`, per session and project |
+| `cloudwork watchdog start` / `stop` | start (or restart on a version change) / stop the loop |
+| `cloudwork watchdog exempt PATTERN` / `unexempt PATTERN` | add / remove an exemption; matching tracked trees become exempt |
+| `cloudwork watchdog release PID` | lift a cap, or mark a flagged tree released (no longer counted in the load) |
+
+`cloudwork machines` shows each machine's watchdog line and flagged trees.
+Cost: about 0.07 CPU-seconds per pass for ~700 processes on this PC, about
+0.25% of one core at the 30-second interval.
 
 ## Dispatcher
 

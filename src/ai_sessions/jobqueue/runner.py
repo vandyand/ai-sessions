@@ -32,6 +32,8 @@ UNIT_PREFIX = "aisq-"
 FINAL = frozenset({"done", "failed", "stopped", "cancelled", "lost"})
 JOB_ID = re.compile(r"^[a-z0-9][a-z0-9\-]{0,40}$")
 MARK = "AISQ-JSON:"
+OUT = "AISQ-OUT:"  # a base64 chunk of job output, streamed by the follow operation
+WATCHDOG_DIR = ".watchdog"
 MEMORY_HEADROOM = 1.5  # the OS limit is this many times the job's estimate
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
 
@@ -182,6 +184,39 @@ def _windows_probe() -> dict:
     }
 
 
+def watchdog_summary(payload: dict) -> dict:
+    """The watchdog's view of this machine: whether its loop reported recently and the
+    heavy trees it is tracking outside the queue (they count in the machine's load)."""
+    state = _read_json(_base(payload) / WATCHDOG_DIR / "state.json")
+    if not state:
+        return {}
+    loop = state.get("loop", {})
+    fresh = time.time() - float(loop.get("at") or 0) < 3 * float(loop.get("interval") or 30)
+    trees = [
+        {
+            k: record.get(k)
+            for k in (
+                "key",
+                "pid",
+                "display",
+                "handle",
+                "address",
+                "state",
+                "capped",
+                "cap_cpu",
+                "avg_cpu",
+                "cpu_now",
+                "rss_mb",
+                "reason",
+                "notified",
+            )
+        }
+        for record in state.get("trees", {}).values()
+        if not record.get("ended") and record.get("state") in ("flagged", "released")
+    ]
+    return {"running": fresh, "cap": bool(loop.get("cap")), "trees": trees}
+
+
 def probe(payload: dict) -> dict:
     out = _windows_probe() if IS_WINDOWS else _linux_probe()
     out.update(
@@ -191,6 +226,10 @@ def probe(payload: dict) -> dict:
         claude=bool(shutil.which("claude")),
         at=time.time(),
     )
+    try:
+        out["watchdog"] = watchdog_summary(payload)
+    except Exception:  # the watchdog's state must never break a probe
+        out["watchdog"] = {}
     return out
 
 
@@ -580,11 +619,47 @@ def run_job(folder: Path) -> int:
     return code
 
 
+def resolve_argv(argv: list[str], cwd: str, path: str | None) -> list[str]:
+    """argv with its program found the way a shell in ``cwd`` would find it: a path with a
+    folder in it is relative to ``cwd``; a bare name is looked up on PATH (with PATHEXT on
+    Windows). CreateProcess would otherwise resolve relative paths against our own folder."""
+    program = argv[0]
+    if os.path.isabs(program):
+        return list(argv)
+    if "/" in program or "\\" in program:
+        candidate = os.path.join(cwd, program)
+        if IS_WINDOWS and not os.path.splitext(candidate)[1]:
+            for ext in os.environ.get("PATHEXT", ".EXE").split(";"):
+                if ext and os.path.exists(candidate + ext.lower()):
+                    candidate += ext.lower()
+                    break
+        return [candidate, *argv[1:]]
+    found = shutil.which(program, path=path)
+    return [found or program, *argv[1:]]
+
+
 def _run_command(spec: dict, work: Path) -> int:
     command = spec["command"]
     # Hand our own (log file) handles down explicitly: on Windows a child given no
     # handles would write to its own hidden console instead of the log.
     streams = dict(stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr, cwd=str(work))
+    if spec.get("argv"):  # cloudwork run: exactly as given, no shell, in the caller's environment
+        argv = resolve_argv(spec["argv"], str(work), os.environ.get("PATH"))
+        try:
+            if IS_WINDOWS:
+                return subprocess.run(argv, creationflags=NO_WINDOW, **streams).returncode
+            return subprocess.run(argv, **streams).returncode
+        except FileNotFoundError:
+            if not IS_WINDOWS:
+                print(f"cloudwork run: command not found: {argv[0]}", file=sys.stderr, flush=True)
+                return 127
+            # A cmd.exe built-in (dir, echo, ...): run it the way a terminal would.
+            return subprocess.run(
+                subprocess.list2cmdline(spec["argv"]),
+                shell=True,
+                creationflags=NO_WINDOW,
+                **streams,
+            ).returncode
     if IS_WINDOWS:
         return subprocess.run(command, shell=True, creationflags=NO_WINDOW, **streams).returncode
     return subprocess.run(["/bin/bash", "-lc", command], **streams).returncode
@@ -826,8 +901,50 @@ def log(payload: dict) -> dict:
     return {"id": payload["id"], "log": text, "folder": str(folder)}
 
 
+def follow(payload: dict) -> dict:
+    """Stream a job's output log until the job ends, then return its final status.
+
+    Prints OUT lines (base64 chunks) as the log grows: one file read every half
+    second, one status check every two seconds.
+    """
+    import base64
+
+    job_id = _check_id(payload["id"])
+    folder = _base(payload) / job_id
+    path = folder / "output.log"
+    offset = int(payload.get("offset") or 0)
+    checked = 0.0
+    status: dict = {}
+
+    def drain() -> None:
+        nonlocal offset
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(offset)
+                while True:
+                    chunk = handle.read(48 * 1024)
+                    if not chunk:
+                        break
+                    offset += len(chunk)
+                    sys.stdout.write(OUT + base64.b64encode(chunk).decode("ascii") + "\n")
+            sys.stdout.flush()
+        except FileNotFoundError:
+            pass
+
+    while True:
+        drain()
+        if time.monotonic() - checked >= 2:
+            checked = time.monotonic()
+            status = status_of(payload, job_id)
+            if status.get("state") in FINAL:
+                drain()
+                return dict(status, offset=offset)
+        time.sleep(0.5)
+
+
 OPS = {
     "probe": probe,
+    "follow": follow,
     "launch": launch,
     "status": statuses,
     "cancel": cancel,

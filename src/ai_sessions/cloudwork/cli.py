@@ -331,10 +331,13 @@ Two ways to hand off work:
                   inside a CPU/memory budget per machine (start --where ...).
 
 Commands by use:
+  run              run a command through the queue as if run directly (waits, streams,
+                   exits with its code): the way to run heavy work on these machines
   start            start a cloud worker, or queue a job with --where
   queue            the job queue: who, where, state, time used vs estimate, ETA
   machines         queue machines: capacity, budget, queue use, measured load
   cancel           cancel a queued or running job
+  watchdog         heavy work outside the queue: status, compliance, exemptions
   status/log/pull  state, output and branch of a cloud worker or a queue job
   list             cloud workers from the local store
   steer            follow-up message to a cloud worker
@@ -342,6 +345,7 @@ Commands by use:
   envs/env-create  Codex cloud environments
 
 Examples:
+  cloudwork run --cpu 8 --mem 16G --minutes 90 -- python research.py --full
   cloudwork start --harness codex --env ENV_ID --name fix-login --task-file brief.md
   cloudwork start --where auto --cpu 2 --mem 4G --minutes 30 --command "python train.py"
   cloudwork queue
@@ -398,6 +402,84 @@ Examples:
   # Agent task on a Linux machine, in a fresh clone of this repo
   cloudwork start --where auto --os linux --cpu 2 --mem 4G --minutes 45 \\
       --task "Fix the flaky test in tests/test_sync.py and run the suite"
+"""
+
+
+RUN_DESCRIPTION = """\
+Run a command through the job queue as if you ran it directly: it waits for room if
+needed (one line says why and the ETA), then runs with your output streamed live
+and exits with the command's exit code. Ctrl+C cancels it cleanly: only the job's
+own processes are ended.
+
+This is the way to run anything heavy (more than a couple of CPUs or several GB, or
+long) on these machines. Work started outside the queue is noticed by the watchdog
+and reported to the session that started it.
+
+ON THIS PC (--where local, the default) the command runs exactly as given, with no
+shell in between, in your current folder and with your exact environment: PATH,
+VIRTUAL_ENV, CONDA_*, PYTHONPATH and every other variable. So `cloudwork run --
+.venv\\Scripts\\python x.py`, or `python x.py` in an activated venv, behaves the same as
+running it directly. Your environment is passed to the job process and is never
+written to disk. A single quoted argument with spaces is run as a shell command line
+(cmd.exe on Windows, bash on Linux), for pipes and redirection.
+
+ON ANOTHER MACHINE (--where NAME or auto) it runs in that machine's own environment
+(its PATH and Python, not yours), in the job's folder there or --remote-cwd, through
+its shell. The output streams back over one SSH connection.
+
+Limits: the command is capped at --cpu cores and stopped above 1.5x --mem ("stopped:
+exceeded memory"). --minutes is an estimate for scheduling, never a time limit.
+stdout and stderr arrive merged, on stdout. Exit codes: the command's own; 130 after
+Ctrl+C; 1 when it was stopped or could not start."""
+
+RUN_EPILOG = """\
+Examples:
+  # A research run on this PC, 8 cores and 16G, in the active venv
+  cloudwork run --cpu 8 --mem 16G --minutes 120 -- python liq100_resume.py --all
+
+  # A venv's Python by path, from the repo folder
+  cloudwork run -- .venv\\Scripts\\python -m pytest -x
+
+  # Wherever it can start soonest, in that machine's environment
+  cloudwork run --where auto --cpu 4 --mem 8G -- python3 sweep.py
+
+  # A shell command line with a pipe: one quoted argument
+  cloudwork run --cpu 1 --mem 1G -- "python report.py | findstr ERROR"
+"""
+
+WATCHDOG_DESCRIPTION = """\
+The watchdog notices heavy work that bypasses the job queue. Every ~30 seconds it
+takes one pass over the process table and finds process trees not started by the
+queue that average more than 4 CPUs over 5 minutes or hold more than 8G of memory.
+For each, it finds the agent session that started it, sends that session one message
+asking it to use `cloudwork run`, records it, and counts it in the machine's load so
+the scheduler sees it. By default it only reports: it never stops, pauses or slows
+anything.
+
+Exempt: work the user started outside any agent session, queue jobs, ai-sessions'
+own background loops, the agent harnesses, other users' and system processes, and
+patterns added with `exempt`.
+
+status shows the tracked trees and a compliance summary: CPU-minutes over the last
+--hours (24) run through the queue versus outside it, per session and project.
+
+Settings live in each machine's machines.json entry as "watchdog": true/false or an
+object: enabled, cpu (4), minutes (5), mem ("8G"), mem_minutes (1), exempt (a list of
+patterns), exempt_user (true), notify (true). Unset means on for this PC only.
+EXPERIMENTAL: "cap": true also caps each tree at cap_cpu (2) CPUs without killing it
+(Windows Job Object; Linux systemd scope or renice); `release PID` lifts a cap.
+
+The loop starts by itself with `cloudwork start` and `cloudwork run`, runs hidden,
+one per machine; its files are in .watchdog in the machine's job folder."""
+
+WATCHDOG_EPILOG = """\
+Examples:
+  cloudwork watchdog status
+  cloudwork watchdog status --hours 72 --json
+  cloudwork watchdog exempt "render_video.py"
+  cloudwork watchdog unexempt "render_video.py"
+  cloudwork watchdog start --machine pro
+  cloudwork watchdog release 38572
 """
 
 
@@ -567,6 +649,112 @@ def build_parser() -> argparse.ArgumentParser:
         help="branch, tag or commit the clone checks out (default: the origin's default branch)",
     )
     p.set_defaults(func=cmd_start)
+
+    p = command(
+        "run",
+        "run a command through the queue as if you ran it directly",
+        RUN_DESCRIPTION,
+        RUN_EPILOG,
+    )
+    p.add_argument(
+        "--cpu",
+        type=float,
+        default=2.0,
+        help="CPU cores the command needs, fractions allowed (default 2). It is capped at "
+        "this many cores",
+    )
+    p.add_argument(
+        "--mem",
+        default="4G",
+        metavar="SIZE",
+        help="memory it needs, like 512M or 16G (default 4G); it is stopped above 1.5x this",
+    )
+    p.add_argument(
+        "--minutes",
+        type=float,
+        default=30.0,
+        help="run-time estimate in minutes (default 30); for scheduling only, never a limit",
+    )
+    p.add_argument(
+        "--gpu", type=int, default=0, help="GPUs needed, 0 or 1 (default 0); only local has one"
+    )
+    p.add_argument(
+        "--vram",
+        default="0",
+        metavar="SIZE",
+        help="GPU memory needed, like 6G (default 0); only with --gpu 1",
+    )
+    p.add_argument(
+        "--priority",
+        type=int,
+        default=DEFAULT_PRIORITY,
+        metavar="1-10",
+        help="10 is highest (default 5). Sessions may use 1-7; 8-10 are for the user and "
+        "supervisor, manager or desk sessions",
+    )
+    p.add_argument(
+        "--where",
+        default="local",
+        metavar="WHERE",
+        help="local = this PC (default), auto = wherever it can start soonest, or a machine "
+        "name from `cloudwork machines`. Elsewhere than local it runs in that machine's own "
+        "environment, in its job folder",
+    )
+    p.add_argument(
+        "--remote-cwd",
+        metavar="PATH",
+        help="folder on a remote machine to run in (default: the job's own folder there); on "
+        "local the command always runs in your current folder",
+    )
+    p.add_argument(
+        "--name",
+        help="job id: lowercase letters, digits and dashes, max 41 (default r-XXXXXX)",
+    )
+    p.add_argument(
+        "argv",
+        nargs=argparse.REMAINDER,
+        metavar="-- COMMAND [ARGS...]",
+        help="the command and its arguments after --, exactly as you would type them",
+    )
+    p.set_defaults(func=cmd_run)
+
+    p = command(
+        "watchdog",
+        "heavy work outside the queue: status, 24 h compliance, exemptions",
+        WATCHDOG_DESCRIPTION,
+        WATCHDOG_EPILOG,
+    )
+    p.add_argument(
+        "action",
+        choices=("status", "start", "stop", "exempt", "unexempt", "release"),
+        help="status (default view: tracked trees and the queue-vs-outside summary), start, "
+        "stop, exempt PID_OR_PATTERN, unexempt PID_OR_PATTERN, or release PID",
+    )
+    p.add_argument(
+        "target",
+        nargs="?",
+        metavar="PID_OR_PATTERN",
+        help="for exempt/unexempt: a PID or a command-line pattern (substring, or a glob with "
+        "* and ?); for release: the PID of a capped process",
+    )
+    p.add_argument(
+        "--machine",
+        metavar="NAME",
+        help="the machine to act on (default: local, this PC)",
+    )
+    p.add_argument(
+        "--all",
+        action="store_true",
+        help="act on every machine whose machines.json entry enables the watchdog",
+    )
+    p.add_argument(
+        "--hours",
+        type=float,
+        default=24.0,
+        help="status: the compliance summary's time window in hours (default 24)",
+    )
+    p.add_argument("--json", action="store_true", help="print the full result as JSON")
+    p.set_defaults(func=lambda args: _watchcmd().cmd_watchdog(args))
 
     p = command(
         "queue",
@@ -739,6 +927,18 @@ def _queue():
     from ..jobqueue import commands
 
     return commands
+
+
+def _watchcmd():
+    from ..jobqueue import watchcmd
+
+    return watchcmd
+
+
+def cmd_run(args) -> int:
+    if args.name and not NAME.match(args.name):
+        raise SystemExit("name must be lowercase letters, digits and dashes (max 41)")
+    return _queue().cmd_run(args)
 
 
 def main(argv: list[str] | None = None) -> int:

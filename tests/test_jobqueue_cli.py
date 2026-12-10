@@ -340,6 +340,98 @@ class MachinesFileTests(unittest.TestCase):
         self.assertIn("BatchMode=yes", argv)
 
 
+class RunTests(QueueTestCase):
+    """cloudwork run: queue, wait, launch it ourselves, stream, exit with the code."""
+
+    def run_job(self, *argv, end=None, interrupt=False, where="local"):
+        machines_ = FakeMachines(IDLE)
+        end = end or {"state": "failed", "exit_code": 3, "reason": "exit code 3"}
+        launched = []
+
+        def call(host, op, payload, timeout=120):
+            if op == "launch":
+                launched.append((host.name, payload))
+            return machines_(host, op, payload, timeout)
+
+        def sleep(seconds):  # the dispatcher's turn: give the job its machine
+            with store.transaction() as jobs:
+                for job in jobs.values():
+                    if job.state == "queued":
+                        if not job.waiting:  # first poll: still waiting
+                            job.waiting = "machine busy"
+                        elif not interrupt:
+                            job.state, job.machine, job.started = "starting", where, time.time()
+            if interrupt:
+                raise KeyboardInterrupt
+
+        def stream(host, op, payload):
+            self.assertEqual(op, "follow")
+            yield "out", b"hello\n"
+            yield "end", end
+
+        out = io.BytesIO()
+        args = cli.build_parser().parse_args(["run", "--where", where, *argv])
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            code = commands.cmd_run(args, call=call, stream=stream, sleep=sleep, out=out)
+        return code, out.getvalue(), err.getvalue(), launched, machines_
+
+    def test_runs_in_callers_folder_streams_and_returns_the_exit_code(self):
+        code, out, err, launched, _ = self.run_job("--", "python", "train.py", "--epochs", "2")
+        self.assertEqual(code, 3)
+        self.assertEqual(out, b"hello\n")
+        self.assertIn("waits in the queue: machine busy", err)
+        ((host, payload),) = launched
+        self.assertEqual(host, "local")
+        self.assertEqual(payload["argv"], ["python", "train.py", "--epochs", "2"])
+        self.assertEqual(payload["cwd"], os.getcwd())
+        (job,) = store.load().values()
+        self.assertEqual(
+            (job.state, job.exit_code, job.cpu, job.mem_mb), ("failed", 3, 2.0, 4096.0)
+        )
+        self.assertTrue(job.client_launch)
+        self.assertEqual(job.notified_state, "failed")
+
+    def test_success_and_remote_uses_the_remote_shell(self):
+        done = {"state": "done", "exit_code": 0}
+        code, _, _, launched, _ = self.run_job("--", "python", "a b.py", end=done, where="elite")
+        self.assertEqual(code, 0)
+        payload = launched[0][1]
+        self.assertEqual(payload["argv"], [])
+        self.assertEqual(payload["command"], "python 'a b.py'")
+        self.assertEqual(payload["cwd"], "")
+
+    def test_ctrl_c_before_start_cancels_only_the_queue_entry(self):
+        code, _, err, launched, machines_ = self.run_job("--", "python", "x.py", interrupt=True)
+        self.assertEqual(code, 130)
+        self.assertEqual(launched, [])
+        self.assertFalse([c for c in machines_.calls if c[1] == "cancel"])
+        (job,) = store.load().values()
+        self.assertEqual(job.state, "cancelled")
+
+    def test_one_quoted_argument_is_a_shell_command(self):
+        self.assertEqual(
+            commands.run_spec(["--", "python a.py | tee o"]), ([], "python a.py | tee o")
+        )
+        argv, display = commands.run_spec(["python", "-c", "print(1)"])
+        self.assertEqual(argv, ["python", "-c", "print(1)"])
+        with self.assertRaises(SystemExit):
+            commands.run_spec(["--"])
+
+    def test_dispatcher_leaves_client_jobs_to_their_caller_and_times_them_out(self):
+        store.add(store.Job(id="r-1", kind="command", created=time.time(), command="x",
+                            argv=["x"], cpu=1, mem_mb=256, minutes=1, where="local",
+                            client_launch=True))  # fmt: skip
+        fake = FakeMachines(IDLE)
+        dispatcher.tick(call=fake, hosts=hosts(), log=lambda m: None)
+        self.assertEqual(store.load()["r-1"].state, "starting")
+        self.assertFalse([c for c in fake.calls if c[1] == "launch"])
+        with store.transaction() as jobs:
+            jobs["r-1"].started = time.time() - dispatcher.CLIENT_LAUNCH_TIMEOUT - 5
+        dispatcher.tick(call=fake, hosts=hosts(), log=lambda m: None)
+        self.assertEqual(store.load()["r-1"].state, "lost")
+
+
 class HelpTests(unittest.TestCase):
     """Every command explains itself: description, examples, and help on every argument."""
 
@@ -368,7 +460,17 @@ class HelpTests(unittest.TestCase):
 
     def test_help_renders(self):
         parser = cli.build_parser()
-        for name in ("start", "queue", "cancel", "machines", "status", "log", "pull"):
+        for name in (
+            "start",
+            "run",
+            "queue",
+            "cancel",
+            "machines",
+            "status",
+            "log",
+            "pull",
+            "watchdog",
+        ):
             out = io.StringIO()
             with redirect_stdout(out), self.assertRaises(SystemExit):
                 parser.parse_args([name, "--help"])
