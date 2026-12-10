@@ -2318,7 +2318,11 @@ def trust_folders(paths: list[str]) -> None:
     from ..folder_trust import append_toml_tables
 
     append_toml_tables(
-        CODEX_HOME / "config.toml", "projects", paths, 'trust_level = "trusted"', fold=True
+        REGISTRY.get("codex").home / "config.toml",
+        "projects",
+        paths,
+        'trust_level = "trusted"',
+        fold=True,
     )
 
 

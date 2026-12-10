@@ -1,5 +1,6 @@
 import json
 import tomllib
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from ai_sessions import folder_trust
@@ -30,7 +31,8 @@ def test_each_harness_records_trust_once(tmp_path, monkeypatch):
 
     codex_config = tmp_path / "config.toml"
     codex_config.write_text('model = "x"\n')
-    with patch.object(codex, "CODEX_HOME", tmp_path):
+    fake = SimpleNamespace(get=lambda name: SimpleNamespace(home=tmp_path))
+    with patch.object(codex, "REGISTRY", fake):
         codex.trust_folders([path])
         codex.trust_folders([path.upper()])
     data = tomllib.loads(codex_config.read_text())

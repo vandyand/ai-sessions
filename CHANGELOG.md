@@ -2,6 +2,7 @@
 
 ## 3.36.0 — 2026-12-10
 
+- **`ses layout` opens a window two-thirds of the screen wide and full height**, not maximized, and keeps four equal columns: with fewer than four projects, a spare shell fills the unused width. Worker panes no longer depend on Windows Terminal's pane numbers, which put a second worker in the middle row.
 - **Folder trust prompts are answered automatically.** Before launching Claude, Codex or Grok, sessions records "trusted" for the launch folder and any `--add-dir` folder in that harness's own trust file, only where no answer is recorded yet. Set `AI_SESSIONS_AUTO_TRUST=0` to turn it off.
 
 ## 3.35.0 — 2026-12-10
