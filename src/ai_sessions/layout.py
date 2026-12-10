@@ -24,6 +24,8 @@ import textwrap
 import time
 from dataclasses import dataclass, field
 
+from .config import DEFAULT_NEW_LAYOUT_HARNESS
+
 ACTIVE_DAYS = 7
 
 BUILTIN_PROFILES = {
@@ -31,7 +33,7 @@ BUILTIN_PROFILES = {
     "solo": "ses",
     "pair": "sup / wrk",
     "shell": "sh",
-    "new": "claude",
+    "new": DEFAULT_NEW_LAYOUT_HARNESS,
 }
 TOKEN_HELP = {
     "sup": "the project's supervisor",
@@ -43,8 +45,21 @@ TOKEN_HELP = {
     "ses": "the project's most recent session",
     "sh": "a plain shell in the project folder",
 }
-HARNESSES = ("claude", "codex", "grok")
-TOKENS = ("sup", "wrk", "view", "desk", *HARNESSES, "ses", "sh")
+
+
+def harnesses() -> tuple[str, ...]:
+    """Harnesses ses new can start, such as the ones TOKEN_HELP names."""
+    from .registry import REGISTRY
+
+    return tuple(
+        adapter.name for adapter in REGISTRY.adapters() if callable(adapter.current_session)
+    )
+
+
+def tokens() -> tuple[str, ...]:
+    return ("sup", "wrk", "view", "desk", *harnesses(), "ses", "sh")
+
+
 SPARE_PROMPT = "Add column (PROJECT[:PROFILE], blank = shell): "
 SPARE_HINT = "Spare space. Type a project, such as mine or mine:solo, to add its column here."
 
@@ -101,13 +116,14 @@ def db_has_project(path, project) -> bool:
 def parse_profile(spec: str) -> list[list[str]]:
     """Rows top to bottom (split on /), cells left to right (split on spaces or +)."""
     rows = []
+    valid = tokens()
     for text in spec.replace('"', "").replace("'", "").split("/"):
         cells = [cell for cell in re.split(r"[\s+]+", text.strip().lower()) if cell]
         for cell in cells:
-            if cell not in TOKENS and not re.fullmatch(r"w[1-9][0-9]?", cell):
+            if cell not in valid and not re.fullmatch(r"w[1-9][0-9]?", cell):
                 raise ValueError(
                     f"unknown cell {cell!r} in profile {spec!r}; valid cells: "
-                    + ", ".join([*TOKENS[:2], "w1, w2...", *TOKENS[2:]])
+                    + ", ".join([*valid[:2], "w1, w2...", *valid[2:]])
                 )
         if cells:
             rows.append(cells)
@@ -144,7 +160,7 @@ def set_profile(name: str, spec: str) -> None:
         raise ValueError("a profile name is 1-24 letters, digits, - or _, starting with a letter")
     if name in BUILTIN_PROFILES:
         raise ValueError(f"{name} is a built-in profile and can't be changed")
-    if name in TOKENS or re.fullmatch(r"w[0-9]+", name):
+    if name in tokens() or re.fullmatch(r"w[0-9]+", name):
         raise ValueError(f"{name} is a cell name; choose another profile name")
     parse_profile(spec)
     profiles = saved_profiles()
@@ -333,7 +349,7 @@ def _cells(token, label, handle, home, folder, members) -> list[Cell]:
     if token == "ses":
         newest = members["newest"]
         return [Cell(newest or f"{label} session", newest and ["ses", "open", newest])]
-    if token in HARNESSES:
+    if token in harnesses():
         if folder:
             # A folder column starts in that folder; ses new files it under its project.
             return [Cell(f"{label} new {token}", ["ses", "new", token], cwd=folder)]

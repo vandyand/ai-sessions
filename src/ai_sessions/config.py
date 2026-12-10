@@ -21,6 +21,8 @@ from .paths import CONFIG_FILE
 from .registry import REGISTRY
 
 LAUNCH_MODES = ("safe", "dangerous", "custom")
+# The harness behind ses layout's built-in "new" profile.
+DEFAULT_NEW_LAYOUT_HARNESS = "claude"
 # Shared rules are opt-in: nothing is injected until rule files are listed in the config.
 DEFAULT_RULE_PATHS: tuple[str, ...] = ()
 

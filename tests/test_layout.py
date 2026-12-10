@@ -105,7 +105,8 @@ def test_parse_profile_errors(spec):
     with pytest.raises(ValueError) as error:
         layout.parse_profile(spec)
     if "boss" in spec:
-        assert "valid cells: sup, wrk, w1, w2..., view, desk, claude" in str(error.value)
+        assert "valid cells: sup, wrk, w1, w2..., view, desk," in str(error.value)
+        assert "claude" in str(error.value) and "sh" in str(error.value)
 
 
 @pytest.mark.parametrize(
