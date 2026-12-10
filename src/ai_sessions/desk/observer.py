@@ -550,10 +550,36 @@ def _with_copies(agents):
     return pairs[:8]
 
 
+# Resolving a session searches every project folder of its harness (thousands
+# for Claude), and the desk resolves each watched session on every pass. A
+# found transcript stays put until it is compressed or deleted, so the answer
+# is reused while its file still exists.
+_RESOLVED: dict = {}
+
+
+def _resolve_cached(tool: str, session_id: str):
+    from ..registry import REGISTRY
+
+    adapter = REGISTRY.get(tool)
+    key = (tool, session_id, str(getattr(adapter, "home", "")))
+    ref = _RESOLVED.get(key)
+    if ref is not None:
+        try:
+            if Path(ref.storage).exists():
+                return ref
+        except (OSError, TypeError, ValueError):
+            pass
+    ref = adapter.resolve(session_id)
+    if ref is None:
+        _RESOLVED.pop(key, None)
+    else:
+        _RESOLVED[key] = ref
+    return ref
+
+
 def _desk_sources(snapshot):
     """Resolve only exact bound native sessions in the configured harness home."""
     from ..references import native_key
-    from ..registry import REGISTRY
 
     sources = []
     for tool, binding in _with_copies(snapshot.get("agents", {})):
@@ -562,7 +588,7 @@ def _desk_sources(snapshot):
                 tool, binding["session_id"]
             ):
                 continue
-            ref = REGISTRY.get(tool).resolve(binding["session_id"])
+            ref = _resolve_cached(tool, binding["session_id"])
             if ref is None or ref.session_id != binding["session_id"]:
                 continue
             sources.append(

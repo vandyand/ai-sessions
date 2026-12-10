@@ -721,3 +721,27 @@ def test_repeated_bad_citation_stays_bounded_and_preserves_briefing(tmp_path, mo
     )
     assert result["error"] and len(calls) == 2
     assert not result["observation"].get("synthesized_at")
+
+
+def test_desk_source_resolution_is_reused_while_the_file_exists(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from ai_sessions.desk import observer
+
+    transcript = tmp_path / "s.jsonl"
+    transcript.write_text("{}\n")
+    calls = []
+
+    def resolve(session_id):
+        calls.append(session_id)
+        return SimpleNamespace(session_id=session_id, storage=str(transcript))
+
+    adapter = SimpleNamespace(home=tmp_path, resolve=resolve)
+    with patch("ai_sessions.registry.REGISTRY.get", return_value=adapter):
+        assert observer._resolve_cached("claude", "s").storage == str(transcript)
+        observer._resolve_cached("claude", "s")
+        assert calls == ["s"]
+        transcript.unlink()
+        observer._resolve_cached("claude", "s")
+        assert calls == ["s", "s"]
