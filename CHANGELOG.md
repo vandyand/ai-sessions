@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.38.2 — 2026-12-10
+
+- **Desk background processes no longer search every Claude project folder on each pass.** A watched session's transcript location is reused while the file exists.
+
 ## 3.38.1 — 2026-12-10
 
 - **Desk background processes stop burning CPU while idle.** Each re-read `stop.json` ten times a second from every waiting thread and checked for discussions every second, which cost up to most of a core per desk. The stop file is now re-read only when it changes, waits check it about once a second, and discussions are checked every 5 seconds.
