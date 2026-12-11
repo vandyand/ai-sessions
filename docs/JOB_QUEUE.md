@@ -454,6 +454,7 @@ ends. If this PC is off when a job ends, the app keeps running until its own tim
 | `cloudwork log ID` | the job's output log (last 200 KB) and its folder |
 | `cloudwork pull ID` | fetches `job/ID` for an agent task |
 | `cloudwork cancel ID` | drops a queued job, or stops a running one with everything it started |
+| `cloudwork hold PREFIX` | keeps queued jobs whose id starts with PREFIX (including ones submitted later) from starting; running jobs finish normally. `--release PREFIX` ends the hold; `cloudwork hold` lists holds |
 
 States: `queued`, `starting`, `running`, `done` (exit 0), `failed` (non-zero
 exit or launch error), `stopped` (exceeded memory), `cancelled`, `lost` (the

@@ -1016,6 +1016,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=lambda args: _queue().cmd_cancel(args))
 
     p = command(
+        "hold",
+        "keep queued jobs with an id prefix from starting; running jobs continue",
+        "Hold every queued job whose id starts with PREFIX, including jobs submitted later. "
+        "Jobs already running are not touched and finish normally. Held jobs stay queued "
+        "until you release the hold or cancel them. With no PREFIX, list the holds.",
+        "Examples:\n  cloudwork hold sc2-cg-\n  cloudwork hold --release sc2-cg-\n  cloudwork hold",
+    )
+    p.add_argument("prefix", nargs="?", default="", help="job id prefix, e.g. sc2-cg-")
+    p.add_argument("--release", action="store_true", help="remove the hold")
+    p.set_defaults(func=lambda args: _queue().cmd_hold(args))
+
+    p = command(
         "machines",
         "queue machines: capacity and load; --check capabilities; setup harnesses",
         MACHINES_DESCRIPTION,

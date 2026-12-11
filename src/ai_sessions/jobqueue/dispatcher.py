@@ -645,11 +645,23 @@ def tick(
     leaks += sweep_paid(hosts, jobs, now, log)
     raise_paid_alerts(leaks, jobs, now, alert, log)
     # 2. Schedule.
-    waiting = [
-        j
-        for j in jobs.values()
-        if j.state == "queued" and not j.cancel_requested and j.retry_after <= now
-    ]
+    held = store.holds()
+    held_notes: dict[str, str] = {}
+    waiting = []
+    for j in jobs.values():
+        if j.state != "queued" or j.cancel_requested or j.retry_after > now:
+            continue
+        prefix = store.held_by(j.id, held) if held else ""
+        if prefix:
+            held_notes[j.id] = f"held (cloudwork hold --release {prefix})"
+            continue
+        waiting.append(j)
+    if any(jobs[i].waiting != note for i, note in held_notes.items()):
+        with store.transaction() as current:
+            for job_id, note in held_notes.items():
+                if job_id in current and current[job_id].state == "queued":
+                    current[job_id].waiting = note
+                    current[job_id].eta, current[job_id].eta_machine = 0.0, ""
     running = [j for j in jobs.values() if j.state in ("starting", "running")]
     result = {
         "started": [],

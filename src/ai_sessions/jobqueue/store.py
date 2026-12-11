@@ -229,3 +229,36 @@ def record_history(job: Job) -> None:
         _cue.job_result(job, line["at"])
     except Exception:
         pass
+
+
+# Holds: id prefixes whose queued jobs must not start (`cloudwork hold`). Running jobs are
+# untouched, and a job submitted later with a held prefix also waits.
+def _holds_file() -> Path:
+    return _dir() / "holds.json"
+
+
+def holds() -> dict[str, float]:
+    try:
+        data = json.loads(_holds_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): float(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def set_hold(prefix: str, on: bool) -> dict[str, float]:
+    with _locked():
+        current = holds()
+        if on:
+            current.setdefault(prefix, time.time())
+        else:
+            current.pop(prefix, None)
+        path = _holds_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(current, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+        return current
+
+
+def held_by(job_id: str, current: dict[str, float]) -> str:
+    return next((p for p in current if job_id.startswith(p)), "")
