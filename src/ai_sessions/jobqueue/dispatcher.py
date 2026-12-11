@@ -152,6 +152,14 @@ def cuebook_token(record: store.Job) -> str:
 
 def apply_status(job: store.Job, status: dict, now: float | None = None) -> None:
     now = time.time() if now is None else now
+    if (
+        job.state == "starting"
+        and status.get("state") == "lost"
+        and status.get("reason") == "no job folder on this machine"
+    ):
+        # Read while the dispatcher is still starting it: its folder may not exist yet.
+        # The start itself reports a failure; this read is no evidence of one.
+        return
     for key in (
         "reason",
         "exit_code",
