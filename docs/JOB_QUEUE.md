@@ -199,6 +199,13 @@ pinned jobs wait, the dispatcher measures the other machines at most every 5
 minutes for this. With `--where auto`, machines skipped for a missing need are
 listed: "(skipped: pro lacks uv)".
 
+**Controllers (3.58.0+).** A job with `--cpu 0.5` or less and no GPU, such as a
+controller that mostly waits on Colab or Modal, may start on a free machine even
+when its measured CPU load is over the ceiling or another job holds a
+reservation. Each machine takes up to 4 such jobs at once. They still need
+budget and measured free memory. Give a controller `--cpu 0.5` (or less) so it is
+not stuck behind heavy work; don't use it for jobs that really compute.
+
 ## Paid GPUs: Colab
 
 Colab is a machine of `"kind": "colab"` in `machines.json`, run through the `colab`

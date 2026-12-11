@@ -166,7 +166,7 @@ class PlacementTests(unittest.TestCase):
 class LoadGateTests(unittest.TestCase):
     def test_measured_load_blocks_start_and_reserves_now(self):
         m = box(cpus=2, mem=3800, budget=0.75)
-        result = plan([job("x", cpu=0.5)], [], [m], {"box": Res(0.26, 1000)}, NOW)
+        result = plan([job("x", cpu=1)], [], [m], {"box": Res(0.26, 1000)}, NOW)
         self.assertEqual(result.starts, [])
         self.assertEqual(result.reservations["x"], ("box", NOW))
         self.assertIn("measured load", result.waiting["x"])
