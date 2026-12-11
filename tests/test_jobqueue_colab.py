@@ -817,3 +817,11 @@ class RealColabEnvTests(unittest.TestCase):
                     print(f"\n[{profile}] exit {result.returncode}: {result.stdout.strip()}")
                     self.assertEqual(result.returncode, 0, result.stderr[-500:])
                     self.assertIn("Current balance", result.stdout)
+
+
+class ConnectionLostTests(unittest.TestCase):
+    def test_connection_lost_before_start_is_retryable(self):
+        text = "[colab] Connected\nRuntimeError: Connection was lost.\n"
+        self.assertIn("connection dropped", colab_provider.allocation_failure(text))
+        started = "[aisq] command started\nRuntimeError: Connection was lost.\n"
+        self.assertEqual(colab_provider.allocation_failure(started), "")

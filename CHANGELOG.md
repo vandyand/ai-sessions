@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.52.1 — 2026-12-11
+
+- Queue: when the Colab client loses its connection before the job's command starts, the queue now retries the job on the other Colab pool, as it already does for no-capacity errors. Nothing ran, so the retry is safe.
+
 ## 3.52.0 — 2026-12-11
 
 - Decision inbox: each open request has an Ask button. Questions go to a read-only assistant: Codex with `gpt-6.1-terra` (`AI_SESSIONS_ASK_MODEL`), one ephemeral run per question from the project folder, in a read-only sandbox, with web search. It reads the project's files, the desk's session transcripts, the desk summary, the Cuebook plan, the shared docs and the web. It cannot write files or message sessions. Answers take about 20 to 60 seconds and show in the card with links to their sources. The conversation is saved with the request.
