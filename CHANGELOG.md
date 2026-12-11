@@ -3,6 +3,7 @@
 ## 3.59.0 — 2026-12-11
 
 - Colab spend: a job that ran while another job ran on the same pool no longer counts the account's whole balance drop as its own cost; it counts its run time at the pool's hourly rate. Ended jobs with no measured cost count that estimate, not their full expected cost. Concurrent batches had been overcounted many times over (one SC2 batch showed 2.88 units for a real 0.18).
+- Queue: a controller (`--cpu 0.5` or less) reserving 1G or less is checked against memory actually free under the ceiling, not against other jobs' reservations, so it is not held by big jobs that reserve more than they use. A controller waiting on load now names memory instead of CPU.
 
 ## 3.58.0 — 2026-12-11
 
