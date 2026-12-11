@@ -32,6 +32,8 @@ evidence. A recommendation that starts with an option label lets him accept it i
 one click. "Use your best judgment" answers any kind of request: decide and go
 ahead. A free-text reply to a choice or approval arrives as a clarification;
 answer it with reply, or revise or close the request.
+Before deciding, Andrew can ask a read-only assistant about the request in the inbox.
+That conversation comes with his answer: read it, it shows what he weighed.
 
   ses desk request open DESK REQUEST_ID --file request.json
   ses desk request list DESK

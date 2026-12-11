@@ -304,6 +304,10 @@ class RequestStore:
                 else:
                     raise ValueError("unknown request action")
                 current["turn"] += 1
+            if action in {"clarify", "answer"} and args.get("conversation"):
+                current.setdefault("conversations", []).append(
+                    {"revision": current["revision"], "text": args["conversation"]}
+                )
             current["updated_at"] = time.time()
             encoded = _json(current)
             db.execute(
@@ -326,6 +330,7 @@ class RequestStore:
                     "turn": current["turn"],
                     "kind": action,
                     "text": args["text"],
+                    **({"conversation": args["conversation"]} if args.get("conversation") else {}),
                     "actor": current["actor"],
                     "state": "queued",
                     "operation_id": operation_id,
@@ -405,14 +410,15 @@ class RequestStore:
             },
         )
 
-    def clarify(self, name, request_id, revision, text, operation_id, *, expected_turn):
-        return self._mutate(
-            name,
-            request_id,
-            operation_id,
-            "clarify",
-            {"revision": revision, "text": text, "expected_turn": expected_turn},
-        )
+    def clarify(
+        self, name, request_id, revision, text, operation_id, *, expected_turn, conversation=None
+    ):
+        args = {"revision": revision, "text": text, "expected_turn": expected_turn}
+        if conversation:
+            if len(conversation) > 8000:
+                conversation = "(earlier turns cut)\n" + conversation[-7900:]
+            args["conversation"] = _text(conversation, "conversation")
+        return self._mutate(name, request_id, operation_id, "clarify", args)
 
     def respond(self, name, request_id, revision, actor, text, operation_id, *, expected_turn):
         return self._mutate(
@@ -423,14 +429,15 @@ class RequestStore:
             {"revision": revision, "actor": actor, "text": text, "expected_turn": expected_turn},
         )
 
-    def answer(self, name, request_id, revision, text, operation_id, *, expected_turn):
-        return self._mutate(
-            name,
-            request_id,
-            operation_id,
-            "answer",
-            {"revision": revision, "text": text, "expected_turn": expected_turn},
-        )
+    def answer(
+        self, name, request_id, revision, text, operation_id, *, expected_turn, conversation=None
+    ):
+        args = {"revision": revision, "text": text, "expected_turn": expected_turn}
+        if conversation:
+            if len(conversation) > 8000:
+                conversation = "(earlier turns cut)\n" + conversation[-7900:]
+            args["conversation"] = _text(conversation, "conversation")
+        return self._mutate(name, request_id, operation_id, "answer", args)
 
     def close(self, name, request_id, revision, actor, state, operation_id, *, expected_turn):
         return self._mutate(

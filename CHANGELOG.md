@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.52.0 — 2026-12-11
+
+- Decision inbox: each open request has an Ask button. Questions go to a read-only assistant: Codex with `gpt-6.1-terra` (`AI_SESSIONS_ASK_MODEL`), one ephemeral run per question from the project folder, in a read-only sandbox, with web search. It reads the project's files, the desk's session transcripts, the desk summary, the Cuebook plan, the shared docs and the web. It cannot write files or message sessions. Answers take about 20 to 60 seconds and show in the card with links to their sources. The conversation is saved with the request.
+- Every way of answering a request sends that conversation, along with any unsent text in the box, to the coordinator with the answer. That covers "Go with your recommendation", "Use your best judgment", the option buttons and "Send as my answer". The request record keeps a copy, and answered cards show the conversation behind a fold.
+
 ## 3.51.0 — 2026-12-11
 
 - Decision inbox: `ses inbox` opens one web page, at http://127.0.0.1:8765/, with every desk's open questions. Each card stands alone: the question, context, options and their consequences, the recommendation and why, the deadline, what happens if it waits, and links to evidence. Its buttons are "Go with your recommendation", "Use your best judgment" and one per option, plus a free-text box that works with dictation. An answer goes through the same path as `ses desk request answer`, so the requesting coordinator gets it over sessions messaging. The page also lists requests still with the desks and those answered or replaced. It links to the project's open Cuebook plan steps and shows the open count in the tab title. It works on a phone-sized screen and serves only this PC (localhost, with a per-process form token).
