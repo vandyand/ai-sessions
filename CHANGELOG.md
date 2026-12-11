@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.56.0 — 2026-12-11
+
+- `ses layout SPEC` now fills the newest spare pane with room, instead of opening a new tab. Use `--new-tab` to force a tab. Spare panes opened before this version don't take requests.
+- Layout `wN` cells for workers the project doesn't have yet start that worker (`PROJECT-wrk-N`) instead of showing "(none in this project)". `--harness` picks the harness; the default is the project's newest session's.
+- `ses new` takes `--number N` to claim a specific handle number, such as 5 for lego-wrk-5.
+
 ## 3.55.1 — 2026-12-11
 
 - `ses layout -h` explains columns, rows and cells, with a picture of one column of four rows by two cells. Examples use example project handles (lego, sc2) instead of the made-up names `exp` and `lab`.

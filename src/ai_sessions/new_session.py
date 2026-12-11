@@ -93,6 +93,8 @@ def _started(pid):
 
 # Set by `sessions new --project`: (project handle, role, session IDs already assigned).
 _assignment: tuple[str, str | None, set[str]] | None = None
+# Set by `sessions new --number`: the handle number to claim (lego-wrk-5).
+_number: int | None = None
 
 
 # Sessions started with their handle as the native name: session ID -> handle.
@@ -121,7 +123,7 @@ def _assign(item, *, publish=True):
     from .handles import HandleStore
 
     try:
-        HandleStore().assign(item, project, role=role)
+        HandleStore().assign(item, project, role=role, number=_number)
     except (OSError, ValueError) as error:
         print(f"sessions: could not file the session under {project}: {error}", file=sys.stderr)
         return
@@ -665,11 +667,20 @@ def main(argv=None):
         choices=("sup", "mgr", "wrk", "ses"),
         help="team role for the session's handle, such as wrk for lego-wrk-2 (default: ses)",
     )
+    parser.add_argument(
+        "--number",
+        type=int,
+        metavar="N",
+        help="handle number to claim, such as 5 for lego-wrk-5 (default: the next free one)",
+    )
     args = parser.parse_args(raw)
-    global _assignment
+    global _assignment, _number
     try:
         if args.role and not args.project:
             raise ValueError("--role needs --project.")
+        if args.number is not None and (not args.project or args.number < 1):
+            raise ValueError("--number needs --project and a number of 1 or more.")
+        _number = args.number
         if args.project:
             from .handles import HandleStore
             from .handles_cli import find_project, project_folder_for

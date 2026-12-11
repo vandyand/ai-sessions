@@ -76,7 +76,7 @@ def team(project: str, *, workers: int = 3, now: float | None = None) -> dict:
     path = _registry()
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
         rows = db.execute(
-            "SELECT l.handle, l.role, MAX(COALESCE(a.updated, 0)) "
+            "SELECT l.handle, l.role, MAX(COALESCE(a.updated, 0)), MIN(m.tool) "
             "FROM handle_logicals l JOIN handle_projects p ON p.id = l.project_id "
             "LEFT JOIN handle_members m ON m.logical_id = l.id "
             "LEFT JOIN handle_activity a ON a.tool = m.tool AND a.session_id = m.session_id "
@@ -87,10 +87,12 @@ def team(project: str, *, workers: int = 3, now: float | None = None) -> dict:
         ).fetchall()
     if not rows and not db_has_project(path, project):
         raise ValueError(f"no project named {project}")
-    pick = {"desk": None, "sup": None, "wrk": [], "all_wrk": [], "newest": None}
-    for handle, role, updated in rows:
+    pick = {"desk": None, "sup": None, "wrk": [], "all_wrk": [], "newest": None, "harness": None}
+    for handle, role, updated, tool in rows:
         if pick["newest"] is None and role != "desk":
             pick["newest"] = handle
+        if pick["harness"] is None and role != "desk" and tool:
+            pick["harness"] = tool
         if role == "wrk":
             pick["all_wrk"].append(handle)
             if len(pick["wrk"]) < workers and now - (updated or 0) <= ACTIVE_DAYS * 86400:
@@ -285,7 +287,7 @@ def project_for_folder(folder: str) -> str:
     return ""
 
 
-def column(text: str, *, workers: int = 3) -> Column:
+def column(text: str, *, workers: int = 3, harness: str | None = None) -> Column:
     """Resolve one PROJECT[:PROFILE] column spec into rows of cells."""
     project, profile_text = split_spec(text)
     if not project:
@@ -316,8 +318,9 @@ def column(text: str, *, workers: int = 3) -> Column:
         members=members,
     )
     home = folder or (project_folder(handle) if handle else "")
-    empty = {"desk": None, "sup": None, "wrk": [], "all_wrk": [], "newest": None}
-    members = members or empty
+    empty = {"desk": None, "sup": None, "wrk": [], "all_wrk": [], "newest": None, "harness": None}
+    members = dict(members or empty)
+    members["harness"] = harness or members.get("harness") or DEFAULT_NEW_LAYOUT_HARNESS
     for tokens in parse_profile(spec):
         row: list[Cell] = []
         for token in tokens:
@@ -345,7 +348,13 @@ def _cells(token, label, handle, home, folder, members) -> list[Cell]:
     if re.fullmatch(r"w[0-9]+", token):
         suffix = f"-wrk-{token[1:]}"
         found = next((h for h in members["all_wrk"] if h.lower().endswith(suffix)), None)
-        return [Cell(found or f"{label}{suffix}", found and ["ses", "open", found])]
+        if found:
+            return [Cell(found, ["ses", "open", found])]
+        if not handle:
+            return [Cell(f"{label}{suffix}", None)]
+        # A worker the project does not have yet: start it under that exact handle.
+        new = ["ses", "new", members["harness"], "-p", handle, "--role", "wrk"]
+        return [Cell(f"{label}{suffix} (new)", [*new, "--number", token[1:]])]
     if token == "ses":
         newest = members["newest"]
         return [Cell(newest or f"{label} session", newest and ["ses", "open", newest])]
@@ -389,6 +398,30 @@ def spare_command(*, workers: int = 3, preview: bool = False) -> str:
     """What the spare pane runs: a prompt that turns it into a column."""
     flags = (f" --workers {workers}" if workers != 3 else "") + (" --preview" if preview else "")
     return f"ses layout spare{flags}"
+
+
+def _creates_pane(step: list[str]) -> bool:
+    return bool(step) and step[0] in ("new-tab", "split-pane")
+
+
+def number_spare(steps: list[list[str]], base: int, then: list[str] = ()) -> list[list[str]]:
+    """Tell the spare pane its Windows Terminal pane id (panes are numbered per tab in
+    the order they are created) and the tab's next id, so `ses layout` from another
+    pane can hand it a column; ``then`` are column specs it adds as soon as it starts."""
+    total = base + sum(1 for step in steps if _creates_pane(step))
+    pane = base
+    out = []
+    for step in steps:
+        step = list(step)
+        if _creates_pane(step) and "--title" in step and step[step.index("--title") + 1] == "spare":
+            index = step.index("-Command") + 1
+            extra = f" --pane {pane} --next {total}"
+            extra += "".join(f" --then '{_quote(spec)}'" for spec in then)
+            step[index] = step[index] + extra
+        if _creates_pane(step):
+            pane += 1
+        out.append(step)
+    return out
 
 
 def _spare_pane(*, workers: int = 3, preview: bool = False) -> list[str]:
@@ -589,10 +622,20 @@ def _in_terminal(prog: str) -> bool:
 
 
 def add_column(
-    spec: str, *, workers: int, preview: bool, columns: int | None, dry_run: bool, prog: str
+    spec: str,
+    *,
+    workers: int,
+    preview: bool,
+    columns: int | None,
+    dry_run: bool,
+    prog: str,
+    next_pane: int | None = None,
+    then: list[str] = (),
 ) -> int:
     spare = columns or _spare_columns()
     steps, here, col = add_steps(spec, workers=workers, preview=preview, spare=spare)
+    if next_pane is not None:
+        steps = number_spare(steps, next_pane, then)
     if dry_run:
         print_plan([col], steps, spare=spare - 1, here=here)
         return 0
@@ -720,28 +763,215 @@ def spare_main(argv, *, read=input) -> int:
     parser.add_argument(
         "--dry-run", action="store_true", help="print the plan for the spec typed, then stop"
     )
+    parser.add_argument("--pane", type=int, help=argparse.SUPPRESS)  # this pane's WT id
+    parser.add_argument("--next", type=int, help=argparse.SUPPRESS)  # the tab's next pane id
+    parser.add_argument("--then", action="append", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    print(SPARE_HINT)
-    while True:
+    queued = list(args.then)
+    spare = SpareSlot(args.pane, args.next, args.columns or _spare_columns(), args.workers)
+    if queued:
+        spare.focus()
+    else:
+        spare.register()
+        print(SPARE_HINT)
+    try:
+        while True:
+            if queued:
+                text = queued.pop(0)
+            else:
+                try:
+                    if read is input and spare.live():
+                        text, request = _read_or_request(SPARE_PROMPT, spare)
+                        if request:
+                            spare.focus()
+                            text, queued = request[0], list(request[1:])
+                    else:
+                        text = read(SPARE_PROMPT)
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    return 0
+            spec = " ".join(text.replace('"', "").split())
+            if not spec:
+                return 0
+            spare.unregister()
+            try:
+                return add_column(
+                    spec,
+                    workers=args.workers,
+                    preview=args.preview,
+                    columns=args.columns,
+                    dry_run=args.dry_run,
+                    prog="ses layout spare",
+                    next_pane=args.next,
+                    then=queued,
+                )
+            except ValueError as error:
+                print(f"ses layout: {error}", file=sys.stderr)
+                queued = []
+                spare.register()
+    finally:
+        spare.unregister()
+
+
+def _spares_dir():
+    from .paths import APP_CONFIG_DIR, env_path
+
+    return env_path("AI_SESSIONS_LAYOUT_SPARES", APP_CONFIG_DIR / "layout-spares")
+
+
+SPARE_FRESH_SECONDS = 10.0  # a spare that has not checked in for this long is gone
+SPARE_ANSWER_SECONDS = 5.0  # how long `ses layout` waits for a spare to take a column
+
+
+@dataclass
+class SpareSlot:
+    """A spare pane's registration: `ses layout` in another pane of the window can hand
+    it column specs instead of opening a new tab."""
+
+    pane: int | None
+    next: int | None
+    columns: int
+    workers: int
+
+    def live(self) -> bool:
+        return self.pane is not None and self.next is not None and os.name == "nt"
+
+    @property
+    def path(self):
+        return _spares_dir() / f"{os.getpid()}.json"
+
+    @property
+    def request_path(self):
+        return _spares_dir() / f"{os.getpid()}.request"
+
+    def register(self) -> None:
+        if not self.live():
+            return
         try:
-            text = read(SPARE_PROMPT)
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return 0
-        spec = " ".join(text.replace('"', "").split())
-        if not spec:
-            return 0
-        try:
-            return add_column(
-                spec,
-                workers=args.workers,
-                preview=args.preview,
-                columns=args.columns,
-                dry_run=args.dry_run,
-                prog="ses layout spare",
+            _spares_dir().mkdir(parents=True, exist_ok=True)
+            data = dict(
+                pid=os.getpid(),
+                pane=self.pane,
+                columns=self.columns,
+                session=os.environ.get("WT_SESSION", ""),
+                at=time.time(),
             )
-        except ValueError as error:
-            print(f"ses layout: {error}", file=sys.stderr)
+            self.path.write_text(json.dumps(data), encoding="utf-8")
+        except OSError:
+            pass
+
+    def beat(self) -> None:
+        try:
+            os.utime(self.path)
+        except OSError:
+            self.register()
+
+    def take_request(self) -> list[str] | None:
+        try:
+            specs = json.loads(self.request_path.read_text(encoding="utf-8"))["specs"]
+            self.request_path.unlink()
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return [str(spec) for spec in specs] or None
+
+    def focus(self) -> None:
+        """Move Windows Terminal's focus to this pane, so the splits happen here."""
+        if self.pane is None or os.name != "nt":
+            return
+        subprocess.run([shutil.which("wt") or "wt", "-w", "0", "focus-pane", "-t", str(self.pane)])
+        time.sleep(0.5)
+
+    def unregister(self) -> None:
+        for path in (self.path, self.request_path):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def _read_or_request(prompt: str, spare: SpareSlot, interval: float = 1.0):
+    """(typed line, None) or (None, column specs another pane sent), whichever comes
+    first. Reads keys one at a time so the request file can be checked in between."""
+    import msvcrt
+
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    typed: list[str] = []
+    while True:
+        spare.beat()
+        request = spare.take_request()
+        if request:
+            print()
+            return None, request
+        until = time.time() + interval
+        while time.time() < until:
+            if not msvcrt.kbhit():
+                time.sleep(0.03)
+                continue
+            key = msvcrt.getwch()
+            if key in ("\r", "\n"):
+                print()
+                return "".join(typed), None
+            if key == "\x03":
+                raise KeyboardInterrupt
+            if key == "\x1a":
+                raise EOFError
+            if key in ("\x00", "\xe0"):
+                msvcrt.getwch()  # arrow and function keys: ignored
+                continue
+            if key == "\x08":
+                if typed:
+                    typed.pop()
+                    sys.stdout.write("\b \b")
+                    sys.stdout.flush()
+                continue
+            typed.append(key)
+            sys.stdout.write(key)
+            sys.stdout.flush()
+
+
+def live_spares(now: float | None = None) -> list[dict]:
+    """Spare panes that checked in recently, newest first."""
+    now = time.time() if now is None else now
+    found = []
+    try:
+        paths = list(_spares_dir().glob("*.json"))
+    except OSError:
+        return []
+    for path in paths:
+        try:
+            if now - path.stat().st_mtime > SPARE_FRESH_SECONDS:
+                path.unlink()
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        data["path"] = path
+        found.append(data)
+    return sorted(found, key=lambda item: -float(item.get("at") or 0))
+
+
+def send_to_spare(specs: list[str], *, wait: float = SPARE_ANSWER_SECONDS) -> dict | None:
+    """Hand the column specs to the newest spare pane with room for them; the spare it
+    went to, or None (no spare, no room, or no answer) so the caller opens a tab."""
+    for spare in live_spares():
+        if int(spare.get("columns") or 1) < len(specs):
+            continue
+        request = spare["path"].with_suffix(".request")
+        try:
+            request.write_text(json.dumps({"specs": specs}), encoding="utf-8")
+        except OSError:
+            continue
+        until = time.time() + wait
+        while time.time() < until:
+            if not request.exists():
+                return spare
+            time.sleep(0.2)
+        try:
+            request.unlink()
+        except OSError:
+            pass
+    return None
 
 
 def profile_main(argv) -> int:
@@ -841,9 +1071,19 @@ def main(argv=None) -> int:
         "--preview", action="store_true", help="label the panes without opening any session"
     )
     parser.add_argument(
+        "--new-tab",
+        action="store_true",
+        help="open a new tab even when a spare pane has room for these columns",
+    )
+    parser.add_argument(
         "--new-window",
         action="store_true",
         help="open the layout in a new window instead of a new tab in this one",
+    )
+    parser.add_argument(
+        "--harness",
+        help="harness for workers the layout creates (w5 with no PROJECT-wrk-5); default: "
+        "the project's newest session's harness",
     )
     parser.add_argument(
         "--take-over",
@@ -857,13 +1097,22 @@ def main(argv=None) -> int:
     if args.workers < 1:
         parser.error("--workers must be at least 1")
     try:
-        columns = [column(spec, workers=args.workers) for spec in args.projects]
+        columns = [
+            column(spec, workers=args.workers, harness=args.harness) for spec in args.projects
+        ]
     except ValueError as error:
         print(f"ses layout: {error}", file=sys.stderr)
         return 2
-    steps = plan_columns(columns, workers=args.workers, preview=args.preview)
+    steps = number_spare(plan_columns(columns, workers=args.workers, preview=args.preview), 0)
     if args.take_over:
         steps = take_over(steps)
+    if not (args.dry_run or args.new_tab or args.new_window or args.take_over or args.preview):
+        if os.name == "nt" and not args.harness:
+            spare = send_to_spare(list(args.projects))
+            if spare:
+                names = ", ".join(col.name for col in columns)
+                print(f"ses layout: added {names} to the spare pane (use --new-tab for a tab)")
+                return 0
     if args.dry_run:
         print_plan(columns, steps, spare=max(0, FULL_WIDTH_COLUMNS - len(columns)))
         return 0
