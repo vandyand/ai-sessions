@@ -823,6 +823,8 @@ def allocation_failure(text: str) -> str:
         return ""
     found = ALLOC_FAILED.search(text)
     if not found:
+        if "Connection was lost" in text:
+            return "Colab: the connection dropped before the command started"
         return ""
     line = text[found.start() :].splitlines()[0]
     return "Colab: " + line[len("[colab] ") :].split(". ")[0].strip()
