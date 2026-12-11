@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.51.0 — 2026-12-11
+
+- Decision inbox: `ses inbox` opens one web page, at http://127.0.0.1:8765/, with every desk's open questions. Each card stands alone: the question, context, options and their consequences, the recommendation and why, the deadline, what happens if it waits, and links to evidence. Its buttons are "Go with your recommendation", "Use your best judgment" and one per option, plus a free-text box that works with dictation. An answer goes through the same path as `ses desk request answer`, so the requesting coordinator gets it over sessions messaging. The page also lists requests still with the desks and those answered or replaced. It links to the project's open Cuebook plan steps and shows the open count in the tab title. It works on a phone-sized screen and serves only this PC (localhost, with a per-process form token).
+- Desk requests accept "Use your best judgment" as an answer to any kind of request. `ses desk request guide` now tells coordinators to write requests that stand alone.
+
 ## 3.50.0 — 2026-12-11
 
 - Desk observer readings go into the project's Cuebook space under `ses/inferred/digest/<desk>/r<revision>`, marked `inferred`. A reading is the observer's interpretation, not a fact. A supervisor or Andrew promotes it by writing the real node and citing it.

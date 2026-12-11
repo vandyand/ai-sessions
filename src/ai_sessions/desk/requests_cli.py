@@ -25,6 +25,14 @@ with a label and consequence. Recommendation and recommendation_reason are optio
 include the reason when recommending an option. A deadline and deferral_consequence
 are optional when known.
 
+Andrew answers in the decision inbox (`ses inbox`), a web page that shows each
+request on its own card. Write every field so it stands alone: no "see above" or
+"the checklist above"; paste the checklist into context and put paths or URLs in
+evidence. A recommendation that starts with an option label lets him accept it in
+one click. "Use your best judgment" answers any kind of request: decide and go
+ahead. A free-text reply to a choice or approval arrives as a clarification;
+answer it with reply, or revise or close the request.
+
   ses desk request open DESK REQUEST_ID --file request.json
   ses desk request list DESK
   ses desk request reply DESK REQUEST_ID --revision REV --turn TURN --text ANSWER
