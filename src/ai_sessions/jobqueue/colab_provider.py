@@ -107,7 +107,8 @@ OUT_BEGIN, OUT_END = "[aisq-outputs-begin]", "[aisq-outputs-end]"
 # Colab could not give this attempt a runtime (HTTP 503, no capacity): nothing ran, so the
 # dispatcher may try the other pool or the next --gpu-type (dispatcher.retry_allocation).
 ALLOC_FAILED = re.compile(
-    r"^\[colab\][^\n]*(?:while allocating|no (?:available )?capacity|resources? "
+    r"^\[colab\][^\n]*(?:while allocating|allocation refused|no (?:available )?capacity|"
+    r"resources? "
     r"(?:exhausted|unavailable))",
     re.IGNORECASE | re.MULTILINE,
 )

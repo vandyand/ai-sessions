@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.61.0 — 2026-12-11
+
+- Colab: "Allocation refused (precondition failed)" counts as an allocation failure, so the job moves to the other pool instead of failing. When every pool refuses, the job waits (5 minutes, then 10, 15, ...) and tries them all again, up to 6 retries.
+
 ## 3.60.0 — 2026-12-11
 
 - `ses layout SPEC` typed in leftover space (a full-height pane narrower than the window, such as a shell beside other columns) builds the column in that pane, keeping extra width as a spare, instead of opening a new tab. Order: a spare pane with room, then this pane, then a new tab. Windows Terminal cannot list a tab's panes, so the pane's own width and height (against the window's) decide.

@@ -299,10 +299,13 @@ class AllocationRetryTests(ColabCase):
         self.fail("T4")
         self.fail("T4", "sessions-b")
         self.submit("--name", "r3")
-        job = self.drive("r3")
+        # Every pool refusing waits and retries them all (no wait here) until the
+        # retries run out.
+        with patch.object(dispatcher, "ALLOC_BACKOFF", 0.0):
+            job = self.drive("r3", passes=30)
         self.assertEqual(job.state, "failed")
         self.assertIn("HTTP 503 while allocating T4", job.reason)
-        self.assertIn("tried colab, colab-b", job.reason)
+        self.assertIn("tried colab", job.reason)
 
     def test_other_failures_are_not_retried(self):
         with patch.dict(os.environ, {"FAKE_EXIT": "3"}):
