@@ -117,8 +117,10 @@ def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tup
     allow = bool(getattr(args, "allow_paid", False))
     max_usd = float(getattr(args, "max_usd", None) or 0.0)
     inputs = [os.path.abspath(p) for p in getattr(args, "input", None) or []]
-    pool = [h for h in hosts.values() if h.paid and h.kind == where]  # --where colab: any pool
-    host = hosts.get(where) or (pool[0] if pool else None)
+    named = next((h for h in hosts.values() if h.spec.alias and h.spec.alias == where), None)
+    # --where colab: any pool; --where colab-a: the pool named colab alone
+    pool = [named] if named else [h for h in hosts.values() if h.paid and h.kind == where]
+    host = named or hosts.get(where) or (pool[0] if pool else None)
     if host is not None and host.paid and not pool:
         pool = [host]
     paid = [h for h in hosts.values() if h.paid]
@@ -192,7 +194,7 @@ def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tup
 def submit(args, task: str, github_remote, taken: set[str]) -> int:
     hosts = machine_config.load()
     where = args.where
-    if where != "auto" and where not in hosts and where not in paid_groups(hosts):
+    if where != "auto" and where not in hosts and where not in paid_groups(hosts) | aliases(hosts):
         raise SystemExit(
             f"unknown machine {where!r}; use auto, cloud or one of: {', '.join(hosts)} "
             "(cloudwork machines lists them)"
@@ -393,6 +395,11 @@ def cmd_queue(args) -> int:
 def paid_groups(hosts: dict) -> set[str]:
     """Paid provider kinds (colab, modal): --where KIND means any machine of that kind."""
     return {h.kind for h in hosts.values() if h.paid}
+
+
+def aliases(hosts: dict) -> set[str]:
+    """Other names that pin one machine, such as colab-a for the pool named colab."""
+    return {h.spec.alias for h in hosts.values() if h.spec.alias}
 
 
 def paid_names() -> set[str]:
@@ -913,7 +920,7 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
     argv, command = run_spec(list(args.argv))
     hosts = machine_config.load()
     where = args.where
-    if where != "auto" and where not in hosts and where not in paid_groups(hosts):
+    if where != "auto" and where not in hosts and where not in paid_groups(hosts) | aliases(hosts):
         raise SystemExit(f"unknown machine {where!r}; use auto or one of: {', '.join(hosts)}")
     detected, handle = _submitter(args.priority)
     try:

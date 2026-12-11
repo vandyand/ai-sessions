@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.57.0 — 2026-12-11
+
+- Queue: `--where colab-a` pins the default Colab pool (named `colab`). `--where colab` still means any Colab pool, because the kind and the pool share the name, so there was no way to pin that pool alone.
+
 ## 3.56.1 — 2026-12-11
 
 - `cloudwork machines setup` updates ai-sessions on Windows machines over SSH again: pip no longer checks PATH, which failed on links Windows does not trust over SSH (WinError 448).
