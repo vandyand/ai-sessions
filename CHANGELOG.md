@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.59.0 — 2026-12-11
+
+- Colab spend: a job that ran while another job ran on the same pool no longer counts the account's whole balance drop as its own cost; it counts its run time at the pool's hourly rate. Ended jobs with no measured cost count that estimate, not their full expected cost. Concurrent batches had been overcounted many times over (one SC2 batch showed 2.88 units for a real 0.18).
+
 ## 3.58.0 — 2026-12-11
 
 - Queue: controller slot. Jobs reserving `--cpu 0.5` or less and no GPU may start on a free machine past its measured CPU load and other jobs' reservations, up to 4 at once per machine. Budget and measured free memory still apply. For local jobs that mostly wait on Colab or Modal.

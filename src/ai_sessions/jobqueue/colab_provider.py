@@ -385,10 +385,31 @@ def ledger_update(job_id: str, **changes) -> dict:
 
 
 def cost_of(row: dict) -> float:
+    """Units a job used: the balance drop when it ran alone, else its run time at the
+    hourly rate (``estimate``), else (older rows) its expected cost once it ended."""
     actual = row.get("actual")
     if actual is not None:
         return float(actual)
-    return float(row.get("expected") or 0.0) if row.get("ended") else 0.0
+    if not row.get("ended"):
+        return 0.0
+    if row.get("estimate") is not None:
+        return float(row["estimate"])
+    return float(row.get("expected") or 0.0)
+
+
+def overlapped(book: dict, job_id: str, now: float) -> bool:
+    """Whether another job ran on the same pool while this one did: then the balance
+    drop over this job's run is shared and cannot be its own cost."""
+    row = book.get(job_id) or {}
+    start, pool = float(row.get("started") or 0), row.get("pool", "colab")
+    for other_id, other in book.items():
+        if other_id == job_id or other.get("pool", "colab") != pool:
+            continue
+        begun = float(other.get("started") or 0)
+        ended = float(other.get("ended") or now)
+        if begun < now and ended > start:
+            return True
+    return False
 
 
 def _in_pool(row: dict, pool: str | None) -> bool:
@@ -856,13 +877,17 @@ def _finish(
         after = usage(max_age=0, profile=profile).get("balance")
     except ColabError:
         after = None
-    row = ledger().get(status["id"], {})
+    book = ledger()
+    row = book.get(status["id"], {})
     before = row.get("balance_before")
     actual = None
-    if before is not None and after is not None:
+    shared = overlapped(book, status["id"], now)
+    if before is not None and after is not None and not shared:
         used = round(float(before) - float(after), 4)
         # The balance lags a few minutes: no drop yet means unknown, not free.
         actual = used if used > 0 else None
+    ran = max(0.0, now - float(row.get("started") or status.get("started") or now))
+    estimate = round(hourly(host.entry, row.get("gpu_type") or "") * ran / 3600, 4)
     status.update(
         state=state,
         reason=reason,
@@ -874,7 +899,15 @@ def _finish(
     if retry:
         status["retry"] = retry
     _write(work / "status.json", status)
-    ledger_update(status["id"], ended=now, state=state, balance_after=after, actual=actual)
+    ledger_update(
+        status["id"],
+        ended=now,
+        state=state,
+        balance_after=after,
+        actual=actual,
+        estimate=estimate,
+        shared=shared,
+    )
     if actual is not None:
         with open(_folder() / "history.jsonl", "a", encoding="utf-8") as handle:
             line = dict(
