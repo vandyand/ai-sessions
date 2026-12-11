@@ -325,7 +325,9 @@ def busy_reason(name: str, spec: scheduler.Machine, probe: dict, need, jobs=()) 
     cpu_room = info["ceiling_cpu"] - info["outside_cpu"] - reserved_cpu
     mem_room = info["ceiling_mem"] - info["outside_mem"] - reserved_mem
     queue = _queue_text(jobs)
-    if need.cpu > cpu_room + 1e-9 or need.mem <= mem_room + 1e-9:
+    # A controller (scheduler.LIGHT_CPU) is never held by CPU, so name its memory.
+    light = 0 < need.cpu <= scheduler.LIGHT_CPU + 1e-9 and not need.gpu
+    if (need.cpu > cpu_room + 1e-9 and not light) or need.mem <= mem_room + 1e-9:
         shown = info["outside_cpu"] + reserved_cpu
         top = top_text(probe)
         return (
@@ -682,6 +684,11 @@ def tick(
             )
         except Exception as exc:  # an unreadable cap holds nothing back; say so
             log(f"project caps unreadable: {exc}")
+    free_now = {}
+    for name, probe in probes.items():
+        if name in hosts and "error" not in probe:
+            info = load_of(hosts[name].spec, probe)
+            free_now[name] = max(0.0, info["ceiling_mem"] - info["mem_used"])
     plan = scheduler.plan(
         [_sched_job(j) for j in waiting],
         [_sched_job(j) for j in running],
@@ -695,6 +702,7 @@ def tick(
         costs,
         caps,
         paid_rates(hosts, waiting, running),
+        free_now=free_now,
     )
     pinned: list[tuple[store.Job, str]] = []
     with store.transaction() as current:

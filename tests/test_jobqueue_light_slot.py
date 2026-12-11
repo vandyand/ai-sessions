@@ -38,3 +38,23 @@ def test_one_cpu_jobs_still_wait_for_load():
     m = box()
     result = plan([job("one", 1)], [], [m], {"local": Res(0.0, 30000)}, NOW)
     assert result.starts == []
+
+
+def test_small_controller_uses_memory_actually_free():
+    m = box()
+    reserved_full = {"local": Res(0.0, 0.0)}  # reservations fill the memory room
+    result = plan(
+        [job("ctl", 0.5, mem=1024)], [], [m], reserved_full, NOW, free_now={"local": 3000}
+    )
+    assert result.starts == [("ctl", "local")]
+    # too little really free, or a bigger reservation: waits
+    result = plan([job("ctl", 0.5, mem=1024)], [], [m], reserved_full, NOW, free_now={"local": 500})
+    assert result.starts == []
+    result = plan(
+        [job("big", 0.5, mem=2048)], [], [m], reserved_full, NOW, free_now={"local": 9000}
+    )
+    assert result.starts == []
+    # each start takes from what is free
+    two = [job("a", 0.5, mem=1024), job("b", 0.5, mem=1024, submitted=NOW + 1)]
+    result = plan(two, [], [m], reserved_full, NOW, free_now={"local": 1500})
+    assert result.starts == [("a", "local")]
