@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.62.0 — 2026-12-11
+
+- Colab: a job pinned to one pool (`--where colab-a` or `--where colab-b`) stays on that pool when allocation fails: it tries its next `--gpu-type`, then waits and retries the same pool. Before, it widened to any Colab pool, which moved work onto an account its project meant to keep free. `--where colab` still means any pool.
+
 ## 3.61.1 — 2026-12-11
 
 - Colab: reading the balance retries twice (after 5 and 15 seconds) when the colab CLI fails, which it sometimes does with exit 1 and no output; the error now says "no output" instead of ending blank.

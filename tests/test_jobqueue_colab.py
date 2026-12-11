@@ -281,7 +281,7 @@ class AllocationRetryTests(ColabCase):
         self.assertIn("HTTP 503", log)  # both attempts' output kept
         self.assertIn("hello from fake colab", log)
 
-    def test_pinned_pool_widens_then_next_gpu_type(self):
+    def test_pinned_pool_stays_and_tries_next_gpu_type(self):
         self.fail("T4")
         self.fail("T4", "sessions-b")
         code, out = self.run_cli(
@@ -291,9 +291,9 @@ class AllocationRetryTests(ColabCase):
         self.assertEqual(code, 0, out)
         job = self.drive("r2")
         self.assertEqual((job.state, job.gpu_type), ("done", "L4"), job.reason)
-        self.assertEqual(job.where, "colab")
+        self.assertEqual((job.where, job.machine), ("colab-b", "colab-b"))
         gpus = [c[c.index("--gpu") + 1] for c in self.runs()]
-        self.assertEqual(gpus, ["T4", "T4", "L4"])
+        self.assertEqual(gpus, ["T4", "L4"])
 
     def test_out_of_options_fails_naming_the_pools(self):
         self.fail("T4")

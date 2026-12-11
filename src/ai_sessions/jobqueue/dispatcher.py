@@ -187,7 +187,8 @@ ALLOC_BACKOFF = 300.0  # seconds before retrying when every pool refused (x atte
 
 def retry_allocation(job: store.Job, hosts: dict, status: dict) -> bool:
     """Requeue a paid job its pool could not allocate (nothing ran): first on another pool
-    of the same provider, then with its next --gpu-type choice. False when it is out of
+    of the same provider (unless --where pinned it to this pool), then with its next
+    --gpu-type choice, then on the same pools after a wait. False when it is out of
     options; the job then fails with the reason, naming the pools it tried."""
     if status.get("retry") != "allocation" or job.state not in ("starting", "running"):
         return False
@@ -197,7 +198,13 @@ def retry_allocation(job: store.Job, hosts: dict, status: dict) -> bool:
     if not group or job.alloc_retries >= ALLOC_RETRIES:
         job.avoid = tried
         return False
-    others = [h.name for h in hosts.values() if h.spec.group == group and h.name not in tried]
+    # --where NAME (not the provider group, which is also a pool name) stays on that pool
+    pinned = job.where != group and job.where in (job.machine, host and host.spec.alias)
+    others = [
+        h.name
+        for h in hosts.values()
+        if h.spec.group == group and h.name not in tried and not pinned
+    ]
     note = f"{status.get('reason') or 'no runtime'} on {job.machine}; "
     if others:
         job.avoid = tried
@@ -212,12 +219,11 @@ def retry_allocation(job: store.Job, hosts: dict, status: dict) -> bool:
         wait = ALLOC_BACKOFF * (job.alloc_retries + 1)
         job.avoid = []
         job.retry_after = time.time() + wait
-        note += f"every pool refused; trying again in {wait / 60:g} minutes"
+        refused = job.machine if pinned else "every pool"
+        note += f"{refused} refused; trying again in {wait / 60:g} minutes"
     else:
         job.avoid = tried
         return False
-    if job.where in (job.machine, host and host.spec.alias):  # pinned pool: any pool will do
-        job.where = group
     job.state, job.machine, job.started, job.ended = "queued", "", 0.0, 0.0
     job.reason, job.exit_code, job.app_id = "", None, ""
     job.cost_estimate = job.cost_actual = None
