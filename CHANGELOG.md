@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.46.1 — 2026-12-10
+
+- **`cloudwork run` on a paid pool no longer fails with `KeyError: 'colab-b'`.** `cloudwork run` loaded machines.json once, when it queued the job, and launched with that map when the dispatcher gave it a machine. A job queued at 6:29 PM ET waited until 6:58 PM; pool `colab-b` was added at 6:44 PM and the dispatcher picked it, so the launch looked up a machine its old map did not have, raised, and left the job "starting" (holding its name) until it was cancelled by hand. `cloudwork run` now reloads machines.json when its turn comes and launches through the provider (`remote.call` answers Colab and Modal on this PC). Any error before or during the launch marks the job failed with the reason; it is never left "starting". If the output stream breaks after a successful launch, `cloudwork run` says so and exits 1, and the dispatcher keeps tracking the job.
+- **The Colab and Modal CLIs no longer inherit the caller's Python environment.** Their environment was a copy of the caller's, so a `cloudwork run` started from a project venv, `uv run` or conda passed `PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, `UV_*`, `CONDA_*` and so on to the colab tool's own Python 3.14, which then imported the project's compiled packages (`colab usage` failed with an `rpds` import error). These variables, and PATH entries inside that venv or conda prefix, are now removed (`providers.tool_env`).
+- **An unreadable Colab balance or Modal bill holds paid jobs with the CLI's error.** Any error, not only the CLI's, holds paid starts, and the waiting reason now ends with the end of the CLI's stderr (where a traceback's error line is) instead of its first 120 characters.
+
 ## 3.46.0 — 2026-12-10
 
 - **Two Colab pools.** Each `"kind": "colab"` entry in machines.json is now one pool, one Google account chosen by `"profile"` (`colab` = default, `colab-b` = profile b), with its own balance check, 50-unit floor, `max_concurrent`, ledger rows and sweep. Non-default profiles run the CLI through `jobqueue/colab_profile.py PROFILE` (vendored from `tools/colab-profile`) with the colab tool's own Python, so the queue does not depend on files outside ai-sessions. `--where colab` means any pool, and the scheduler picks the one with the most units above its floor; `--where colab-b` pins one. `cloudwork machines` shows each pool's balance and use.

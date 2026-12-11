@@ -222,9 +222,11 @@ def cli_argv() -> list[str]:
 
 def cli_env(entry: dict) -> dict:
     names = [str(n) for n in entry.get("secrets") or [] if SECRET_NAME.match(str(n))]
-    env = dict(os.environ, AISQ_MODAL_SECRETS=",".join(names), PYTHONIOENCODING="utf-8")
-    env["PYTHONUNBUFFERED"] = "1"
-    return env
+    from .providers import tool_env
+
+    return tool_env(
+        AISQ_MODAL_SECRETS=",".join(names), PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"
+    )
 
 
 def run_cli(entry: dict, args: list[str], timeout: float = 120) -> subprocess.CompletedProcess:
@@ -518,9 +520,11 @@ def gate(entry: dict, running_worst: float, now: float | None = None, log=print)
         billed = float(report.get("total") or 0.0)
         reconcile(report)
         own = ledger_total(_month(now))
-    except ModalError as exc:
-        log(f"modal billing unreadable: {exc}")
-        return Gate(0.0, f"Modal billing unreadable ({str(exc)[:120]}); holding paid jobs")
+    except Exception as exc:  # unreadable billing: hold, never spend blind
+        detail = str(exc) or type(exc).__name__
+        detail = detail if len(detail) <= 240 else "..." + detail[-240:]
+        log(f"modal billing unreadable: {detail}")
+        return Gate(0.0, f"Modal billing unreadable ({detail}); holding paid jobs")
     spent = max(billed, own)
     room = stop - spent - running_worst
     text = (
