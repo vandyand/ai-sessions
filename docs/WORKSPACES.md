@@ -50,6 +50,16 @@ Typing a spec splits that pane in place into the column, leaving a new spare
 pane with its own prompt to the right while more than one column of width is
 left. A blank line or Ctrl+C leaves a normal shell. `ses layout add SPEC` does
 the same from any pane; `--dry-run` on `add` and `spare` prints the plan.
+
+`ses layout SPEC...` run from any pane fills the newest spare pane that is
+wide enough for its columns, instead of opening a tab. It opens a new tab only
+when no spare has room, or with `--new-tab` (or `--new-window`, `--take-over`,
+`--preview`). Spare panes opened before 3.56.0 don't take requests; reopen the
+layout once.
+
+A `wN` cell for a worker the project doesn't have yet starts one under exactly
+that handle (`ses new HARNESS -p PROJECT --role wrk --number N`). The harness is
+the one used by the project's newest session, or `--harness`.
 Don't test layouts by opening panes in a window you are working in: use
 `--dry-run`, or `--new-window` and close only the window you opened.
 

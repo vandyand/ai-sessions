@@ -140,7 +140,7 @@ def test_builtin_profiles_resolve():
     assert layout.column("a:shell").rows[0][0].cwd == "C:\\p\\a"
     assert cells(layout.column("a:new")) == [["ses new claude -p a"]]
     assert cells(layout.column("a:w2 w9 w5")) == [
-        ["ses open a-wrk-2", "ses open a-wrk-9", "(a-wrk-5)"]
+        ["ses open a-wrk-2", "ses open a-wrk-9", "ses new claude -p a --role wrk --number 5"]
     ]
 
 
