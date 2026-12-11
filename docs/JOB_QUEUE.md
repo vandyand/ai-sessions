@@ -452,6 +452,7 @@ task: you are messaged when it ends, stalls, or at heartbeats.
 |---|---|---|
 | stall | the job's output log has had no new output for MIN minutes. One message; it re-arms when output resumes | `--stall-min MIN` (default 15; 0 = off) |
 | heartbeat | every MIN minutes of run time | `--heartbeat-min MIN` (default 0 = off) |
+| pinned | once, when a queued job pinned to one machine has waited 10 minutes while another free machine could start it now (`alerts.PINNED_WAIT_MIN`); resubmit with `--where auto` if it does not need that machine's files | always on |
 | overdue | once, when run time passes 1.5x `--minutes` (`scheduler.OVERDUE_ALERT`) | always on |
 
 A stall message gives the job id, machine, minutes silent, run time against

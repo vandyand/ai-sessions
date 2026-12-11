@@ -672,6 +672,7 @@ def tick(
         costs,
         caps,
     )
+    pinned: list[tuple[store.Job, str]] = []
     with store.transaction() as current:
         for job in waiting:
             record = current.get(job.id)
@@ -691,6 +692,9 @@ def tick(
                 )
             if plan.hints.get(job.id):
                 record.waiting += f"; {plan.hints[job.id]}"
+                text = alerts.pinned_wait(record, plan.hints[job.id], now, unit)
+                if text:
+                    pinned.append((record, text))
             if plan.skipped.get(job.id) and "fits no machine" not in record.waiting:
                 record.waiting += f" (skipped: {plan.skipped[job.id]})"
             record.effective_priority = plan.priority.get(job.id, job.priority)
@@ -705,6 +709,13 @@ def tick(
                 record.cost_estimate = costs[machine].get(job_id)
                 record.cost_unit = hosts[machine].spec.currency
             starting.append(record)
+    for record, text in pinned:
+        try:
+            store.record_alert(record, "pinned", text, now)
+            alert(record, text)
+            result["alerts"].append((record.id, "pinned"))
+        except Exception as exc:
+            log(f"{record.id}: pinned alert failed: {exc}")
     for record in starting:
         host = hosts[record.machine]
         if record.client_launch:

@@ -16,6 +16,7 @@ Jobs longer than ~10 minutes should print `PROGRESS 12/40 step name` (or `PROGRE
 
 - `--where auto` by default.
 - Stay local (the default with no --where) when the data, the GPU or a Windows-only program is on this PC.
+- A local job that waits 10 minutes while another machine is free gets you one message; resubmit it with `--where auto` if it does not need this PC.
 - Paid GPUs are opt-in: `--where colab`, `--where modal`, or `--allow-paid`. They have spend caps. Spending money still needs Andrew's yes.
 
 ## Machines

@@ -63,3 +63,14 @@ def test_queue_note_shows_progress_cpu_and_output_age():
 
 def test_start_prints_tip_for_long_command_jobs():
     assert commands.PROGRESS_TIP_MIN == 10 and "PROGRESS 3/40" in commands.PROGRESS_TIP
+
+
+def test_pinned_wait_alerts_once_after_ten_minutes():
+    from ai_sessions.jobqueue import alerts
+
+    job = _job(state="queued", where="local")
+    hint = "pinned to local; elite could start it now (resubmit with --where auto)"
+    assert alerts.pinned_wait(job, hint, 900 + 9 * 60, unit=60) == ""
+    text = alerts.pinned_wait(job, hint, 900 + 11 * 60, unit=60)
+    assert "elite could start it now" in text and "--where auto" in text
+    assert alerts.pinned_wait(job, hint, 900 + 30 * 60, unit=60) == ""

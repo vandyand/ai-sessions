@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0 — 2026-12-11
+
+- Queue: when a job pinned to one machine (usually `local`, the default) has waited 10 minutes while another machine could start it now, its session gets one message suggesting `--where auto` if the job does not need that machine's files. The default stays `local`: jobs elsewhere run in a fresh folder without this PC's files, so changing the default would break most local jobs.
+
 ## 3.53.0 — 2026-12-11
 
 - Queue: jobs can report progress by printing lines that start with `PROGRESS`, such as `PROGRESS 12/40 fitting fold 12`, `PROGRESS 35% downloading` or `PROGRESS loading data`. The runner returns the newest one from the last 64 KB of the log. `cloudwork queue` shows it with its age and an ETA from the count or percentage. Heartbeats and the Desk's team activity include it.
