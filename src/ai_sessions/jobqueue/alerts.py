@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 
-from . import scheduler
+from . import progress, scheduler
 
 MINUTE_ENV = "AI_SESSIONS_QUEUE_ALERT_MINUTE_SECONDS"
 BUSY_CPU = 0.1  # average CPUs over a silence above which a job counts as busy
@@ -128,8 +128,12 @@ def due(job, status: dict, now: float, unit: float | None = None) -> list[tuple[
             cpu = "CPU unknown" if rate is None else f"{rate:.1f} CPUs avg since the last beat"
             lines = status.get("log_tail") or []
             last_line = " ".join(lines[-1].split())[:300] if lines else "(the log is empty)"
+            moved = f"progress: {progress.note(job, now, span)}; " if job.progress else ""
             out.append(
-                ("heartbeat", f"{head} heartbeat: {_ran(job, now)}; {cpu}; last line: {last_line}")
+                (
+                    "heartbeat",
+                    f"{head} heartbeat: {_ran(job, now)}; {cpu}; {moved}last line: {last_line}",
+                )
             )
             job.heartbeat_at, job.heartbeat_cpu = now, job.cpu_seconds
     if not job.overdue_alerted and scheduler.overdue(

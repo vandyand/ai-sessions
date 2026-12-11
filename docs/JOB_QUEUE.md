@@ -463,6 +463,26 @@ use since the last beat and the last log line. **Print sanity numbers early**
 (loss for the first steps, rows read, the first score) so a heartbeat shows a
 bad run in minutes rather than after hours.
 
+### Progress lines (3.53.0+)
+
+Strongly recommended for any job longer than about 10 minutes: print a line
+that starts with `PROGRESS` at each step, and flush it.
+
+```
+PROGRESS 12/40 fitting fold 12      count: gives a fraction and an ETA
+PROGRESS 35% downloading bars       percentage: same
+PROGRESS loading data               text only: shows the step, no ETA
+```
+
+The runner returns the newest such line from the last 64 KB of the log with
+each status read. `cloudwork queue` shows it with its age, an ETA extrapolated
+from the fraction done, live CPU use and the time since the job last printed
+anything, for example
+`12/40 fitting fold 12 (40s ago, ~25m left) | 1.9 CPUs | output 5s ago`.
+Heartbeats and the Desk's team activity include it, and `cloudwork start`
+prints a reminder for command jobs estimated at 10 minutes or more. It is not
+enforced: what a step means depends on the job.
+
 ```
 cloudwork start --where local --cpu 4 --mem 8G --minutes 120 --heartbeat-min 20     --stall-min 10 --name ft-v3 --command "python finetune.py --log-every 50"
 cloudwork run --cpu 4 --mem 8G --minutes 45 --stall-min 5 --heartbeat-min 15 -- python gate.py

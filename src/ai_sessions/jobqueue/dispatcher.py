@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..cloudwork import store as cloud_store
-from . import alerts, providers, remote, scheduler, store
+from . import alerts, progress, providers, remote, scheduler, store
 from . import capabilities as capability_cache
 from . import machines as machine_config
 
@@ -174,6 +174,7 @@ def apply_status(job: store.Job, status: dict, now: float | None = None) -> None
     for key in ("cpu_seconds", "elapsed", "folder"):
         if status.get(key) is not None:
             setattr(job, key, status[key])
+    progress.update(job, status, now)
     state = status.get("state") or job.state
     if state in store.FINAL:
         job.ended = job.ended or time.time()

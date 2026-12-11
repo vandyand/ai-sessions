@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.53.0 — 2026-12-11
+
+- Queue: jobs can report progress by printing lines that start with `PROGRESS`, such as `PROGRESS 12/40 fitting fold 12`, `PROGRESS 35% downloading` or `PROGRESS loading data`. The runner returns the newest one from the last 64 KB of the log. `cloudwork queue` shows it with its age and an ETA from the count or percentage. Heartbeats and the Desk's team activity include it.
+- `cloudwork queue` now shows CPU use for every running job and how long ago it last printed anything, whether or not it reports progress.
+- `cloudwork start` prints a reminder about progress lines for command jobs estimated at 10 minutes or more. The cloudwork skill, `docs/JOB_QUEUE.md` and the onboarding notes strongly recommend progress lines for long jobs; they are not enforced.
+
 ## 3.52.2 — 2026-12-11
 
 - `ses new` now launches with the saved launch mode, like every other ses launch. Before, `ses new codex` ignored the saved Dangerous mode, so Codex started in its workspace-write sandbox. On Windows that sandbox's setup could run for half an hour granting folder permissions across the whole home folder, and the session sat on "Running hooks". Permission options typed after `ses new <harness>` still take precedence.

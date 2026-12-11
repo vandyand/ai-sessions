@@ -579,7 +579,7 @@ class AlertTests(QueueTestCase):
         job = store.load()["a"]
         self.assertFalse(job.stall_alerted)
         self.assertEqual([a["kind"] for a in job.alerts], ["stall", "resumed"])
-        self.assertEqual(commands.describe(job, 1000 + 22 * 60)["note"], "")
+        self.assertEqual(commands.describe(job, 1000 + 22 * 60)["note"], "output 60s ago")
         self.assertEqual(self.at(fake, 1000 + 37 * 60, 50, cpu=1920.0), [("a", "stall")])
         self.assertIn("silent and IDLE: 0.00 CPUs", self.sent[-1])
         history = [
