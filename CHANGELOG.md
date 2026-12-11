@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.55.1 — 2026-12-11
+
+- `ses layout -h` explains columns, rows and cells, with a picture of one column of four rows by two cells. Examples use example project handles (lego, sc2) instead of the made-up names `exp` and `lab`.
+
 ## 3.55.0 — 2026-12-11
 
 - Queue: paid pools take `max_units_hour`, a limit on the combined compute units per hour of their running jobs. Cheap CPU jobs can run many at once while GPU jobs stay few. The first job on an idle pool may exceed the limit, so a single A100 still runs; the balance floor still bounds it. Waiting jobs say when they are held by the limit.
