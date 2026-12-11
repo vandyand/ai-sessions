@@ -299,6 +299,12 @@ def main(argv=None):
         type=Path,
         help="the folder (default: the current folder); a WSL folder such as \\\\wsl.localhost\\Ubuntu\\home\\me\\repo works",
     )
+    add.add_argument(
+        "--no-cuebook",
+        action="store_true",
+        help="do not create the project's Cuebook space now (it is created when a session "
+        "first starts there)",
+    )
     folders = actions.add_parser("folders", help="Show a project's folders")
     folders.add_argument("handle")
     remove_folder = actions.add_parser(
@@ -459,6 +465,10 @@ def main(argv=None):
                 handle, folder = result["handle"], result["folder"]
                 if result["created"]:
                     print(f"Project {handle} created for {folder}")
+                    if not args.no_cuebook:
+                        from .cuebook.provision import provision_quietly
+
+                        print(provision_quietly(handle))
                 elif result["added"]:
                     print(
                         f"Added {folder} to {handle} "

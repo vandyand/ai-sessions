@@ -7102,10 +7102,11 @@ def build_parser() -> argparse.ArgumentParser:
               ses list lego                        a project's sessions and handles
               ses open lego-wrk-2                  resume one by handle
               ses recent NAME                      recently launched sessions
+              ses cuebook status                   each project's Cuebook (QBook) space
 
             Commands (each has --help): new, list, open, recent, project, handle,
             whoami (same as identify), detach, layout, send, reply, thread, messaging, desk,
-            workspace, delete, restart/reset, onboard. Separate tool: cloudwork --help.
+            workspace, delete, restart/reset, onboard, cuebook. Separate tool: cloudwork --help.
             """
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -7357,6 +7358,10 @@ def _main(argv: list[str] | None = None) -> int:
                     reconfigure(encoding="utf-8", errors="replace")
                 except (OSError, ValueError):
                     pass
+    if raw and raw[0] == "cuebook":
+        from .cuebook.cli import main as cuebook_main
+
+        return cuebook_main(raw[1:])
     if raw and raw[0] == "onboard":
         from .onboard import main as onboard_main
 

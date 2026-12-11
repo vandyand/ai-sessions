@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.48.0 — 2026-12-11
+
+- Cuebook (QBook) is each project's ledger. `ses project add` creates the project's Cuebook space, a worker key and a `ses/`-only key, all kept in the DevSecrets vault, and seeds `<project>/plan` (`--no-cuebook` skips this). Existing projects get a space the first time a session starts in them.
+- `ses cuebook mcp` is a stdio MCP server that Claude Code and Codex start in every session once `ses cuebook install` has registered it. It finds the project from the session's folder, reads the key from the vault itself so the agent never sees it, and forwards to the Cuebook MCP. Outside a project it serves no tools.
+- `ses cuebook status|provision|bind|unbind|install`. `bind PROJECT --space LEGO` adopts an existing space.
+- `ses onboard ledger` explains taking and finishing steps.
+
 ## 3.47.1 — 2026-12-10
 
 - Job queue: a Colab job that could not get a runtime (HTTP 503 or no capacity, before its command started) is queued again on the other Colab pool, then with the next type in `--gpu-type T4,L4`, instead of failing. Both `cloudwork start` and `cloudwork run` retry; a job out of options fails with the pools it tried. Requested by sc2-desk-1.
