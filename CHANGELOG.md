@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.61.1 — 2026-12-11
+
+- Colab: reading the balance retries twice (after 5 and 15 seconds) when the colab CLI fails, which it sometimes does with exit 1 and no output; the error now says "no output" instead of ending blank.
+
 ## 3.61.0 — 2026-12-11
 
 - Colab: "Allocation refused (precondition failed)" counts as an allocation failure, so the job moves to the other pool instead of failing. When every pool refuses, the job waits (5 minutes, then 10, 15, ...) and tries them all again, up to 6 retries.

@@ -303,14 +303,23 @@ def _usage_path(profile: str = "default") -> Path:
     return _folder() / f"colab_usage{_tag(profile)}.json"
 
 
-def usage(now: float | None = None, max_age: float = USAGE_MAX_AGE, profile="default") -> dict:
+USAGE_RETRY_WAITS = (5.0, 15.0)  # the CLI sometimes exits 1 with no output; try again
+
+
+def usage(
+    now: float | None = None, max_age: float = USAGE_MAX_AGE, profile="default", sleep=time.sleep
+) -> dict:
     """{"at", "balance", "rate", "assignments"} from `colab usage` on a profile, reused for
     max_age seconds. Raises ColabError when it cannot be read."""
     now = time.time() if now is None else now
     cached = _read(_usage_path(profile))
     if cached and now - float(cached.get("at") or 0) < max_age:
         return cached
-    result = run_cli(["usage"], timeout=60, profile=profile)
+    for wait in (*USAGE_RETRY_WAITS, None):
+        result = run_cli(["usage"], timeout=60, profile=profile)
+        if result.returncode == 0 or wait is None:
+            break
+        sleep(wait)
     text = (result.stdout or "") + "\n" + (result.stderr or "")
     found = {}
     for key, pattern in (
@@ -322,7 +331,8 @@ def usage(now: float | None = None, max_age: float = USAGE_MAX_AGE, profile="def
         if match:
             found[key] = float(match.group(1))
     if result.returncode != 0 or "balance" not in found:
-        raise ColabError(f"colab usage failed (exit {result.returncode}): {output_tail(result)}")
+        tail = output_tail(result) or "no output"
+        raise ColabError(f"colab usage failed (exit {result.returncode}): {tail}")
     report = dict(found, at=now)
     _write(_usage_path(profile), report)
     return report
