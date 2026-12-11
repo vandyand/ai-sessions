@@ -182,6 +182,7 @@ def apply_status(job: store.Job, status: dict, now: float | None = None) -> None
 
 
 ALLOC_RETRIES = 6  # allocation failures one job may retry elsewhere
+ALLOC_BACKOFF = 300.0  # seconds before retrying when every pool refused (x attempt number)
 
 
 def retry_allocation(job: store.Job, hosts: dict, status: dict) -> bool:
@@ -205,6 +206,13 @@ def retry_allocation(job: store.Job, hosts: dict, status: dict) -> bool:
         job.gpu_type, job.gpu_fallback = job.gpu_fallback[0], list(job.gpu_fallback[1:])
         job.avoid = []
         note += f"trying {job.gpu_type}"
+    elif job.alloc_retries < ALLOC_RETRIES:
+        # Every pool refused (a usage or capacity limit, often temporary): wait, then
+        # try them all again.
+        wait = ALLOC_BACKOFF * (job.alloc_retries + 1)
+        job.avoid = []
+        job.retry_after = time.time() + wait
+        note += f"every pool refused; trying again in {wait / 60:g} minutes"
     else:
         job.avoid = tried
         return False
@@ -623,7 +631,11 @@ def tick(
     leaks += sweep_paid(hosts, jobs, now, log)
     raise_paid_alerts(leaks, jobs, now, alert, log)
     # 2. Schedule.
-    waiting = [j for j in jobs.values() if j.state == "queued" and not j.cancel_requested]
+    waiting = [
+        j
+        for j in jobs.values()
+        if j.state == "queued" and not j.cancel_requested and j.retry_after <= now
+    ]
     running = [j for j in jobs.values() if j.state in ("starting", "running")]
     result = {
         "started": [],
