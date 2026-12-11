@@ -140,8 +140,10 @@ def machine(name: str, entry: dict) -> Machine:
     return Machine(
         name=name,
         os="linux",
-        cpus=float(entry.get("cpus", 8)),
-        mem=float(entry.get("mem_mb", 50 * 1024)),
+        # Each job gets its own VM (8 CPUs, ~51G on a high-memory runtime), so the pool's
+        # capacity grows with how many may run at once.
+        cpus=float(entry.get("cpus", 8)) * max(jobs, 1),
+        mem=float(entry.get("mem_mb", 50 * 1024)) * max(jobs, 1),
         gpus=jobs or 1,
         vram=float(vram),
         budget=1.0,
@@ -149,6 +151,7 @@ def machine(name: str, entry: dict) -> Machine:
         paid=True,
         gpu_types=types,
         max_jobs=jobs,
+        max_rate=float(entry.get("max_units_hour", 0) or 0),
         max_minutes=float(entry.get("max_minutes", 0) or 0),
         paid_rank=int(entry.get("rank", 0)),
         currency="units",

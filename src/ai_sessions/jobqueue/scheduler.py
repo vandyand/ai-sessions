@@ -83,6 +83,7 @@ class Machine:
     paid: bool = False  # a paid provider: opt-in only, behind a spend gate
     gpu_types: tuple = ()  # GPU types it offers (paid) or has; --gpu-type must be one
     max_jobs: int = 0  # most jobs running at once; 0 = no limit
+    max_rate: float = 0.0  # most spend per hour across its running jobs (paid); 0 = no limit
     max_minutes: float = 0.0  # longest --minutes it takes; 0 = no limit
     paid_rank: int = 0  # among paid machines, lower is preferred (prepaid Colab units first)
     currency: str = "usd"  # what its costs and gate are counted in: "usd" or "units"
@@ -268,6 +269,7 @@ def plan(
     gates: dict[str, Gate] | None = None,
     costs: dict[str, dict[str, float]] | None = None,
     caps: dict[str, Gate] | None = None,
+    rates: dict[str, dict[str, float]] | None = None,
 ) -> Plan:
     """Decide starts and reservations for one dispatcher pass.
 
@@ -283,6 +285,8 @@ def plan(
     USD) hold paid starts to the spend room; a paid machine without a gate starts nothing.
     ``caps`` (``cap_key(machine, project)`` -> Gate) holds a project's paid starts to its
     monthly cap on that provider; a project without one is not capped.
+    ``rates`` (paid machine -> job id -> spend per hour) holds a machine with ``max_rate``
+    to that much spend per hour across its running jobs.
     """
     result = Plan()
     by_name = {m.name: m for m in machines}
@@ -290,6 +294,17 @@ def plan(
     caps = dict(caps or {})
     costs = costs or {}
     count = {m.name: sum(1 for job in running if job.machine == m.name) for m in machines}
+    rates = rates or {}
+    burn = {
+        m.name: sum(
+            (rates.get(m.name) or {}).get(job.id, 0.0) for job in running if job.machine == m.name
+        )
+        for m in machines
+    }
+
+    def rate(job: Job, machine: Machine) -> float:
+        return (rates.get(machine.name) or {}).get(job.id, 0.0)
+
     free = {m.name: m.usable for m in machines}
     releases: dict[str, list[tuple[float, Res]]] = {m.name: [] for m in machines}
     for job in running:
@@ -312,6 +327,14 @@ def plan(
         if machine.paid:
             if machine.max_jobs and count[machine.name] >= machine.max_jobs:
                 return "concurrency"
+            # The first job on an idle machine may exceed max_rate (one A100); the spend gate
+            # still bounds it. Later jobs must fit under the per-hour limit.
+            if (
+                machine.max_rate
+                and count[machine.name]
+                and burn[machine.name] + rate(job, machine) > machine.max_rate + 1e-9
+            ):
+                return "rate"
             gate, usd = gates.get(machine.name), cost(job, machine)
             if gate is None or usd is None or usd > gate.room + 1e-9:
                 return "cost"
@@ -421,6 +444,7 @@ def plan(
                 reserved[name] = (at, spare - job.need)
             if machine.paid:
                 count[name] += 1
+                burn[name] += rate(job, machine)
                 gate = gates[name]
                 gates[name] = replace(gate, room=gate.room - (cost(job, machine) or 0.0))
                 key = cap_key(machine, job.project)
@@ -475,5 +499,9 @@ def plan(
             "load": "machine busy (measured load)",
             "reservation": "waiting behind another job's reservation",
             "concurrency": f"{name} runs its max_concurrent {machine.max_jobs} jobs already",
+            "rate": (
+                f"{name} is at its limit of {machine.max_rate:g} {machine.currency}/hour "
+                f"({burn[name]:.2f}/hour running)"
+            ),
         }.get(why, "waiting")
     return result
