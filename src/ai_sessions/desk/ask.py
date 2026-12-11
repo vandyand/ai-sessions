@@ -11,14 +11,9 @@ from __future__ import annotations
 import glob
 import json
 import os
-import shutil
-import subprocess
 import threading
 import time
-from pathlib import Path
 
-MODEL = os.environ.get("AI_SESSIONS_ASK_MODEL", "gpt-6.1-terra")
-TIMEOUT = int(os.environ.get("AI_SESSIONS_ASK_TIMEOUT", "600"))
 MAX_TURNS = 40
 _running: dict[tuple[str, str], float] = {}
 _lock = threading.Lock()
@@ -77,14 +72,13 @@ def busy(desk: str, request_id: str) -> float | None:
         return _running.get((desk.casefold(), request_id))
 
 
-def _transcript(tool: str, session_id: str) -> str | None:
-    if tool == "claude":
-        hits = glob.glob(str(Path.home() / ".claude" / "projects" / "*" / f"{session_id}.jsonl"))
-    else:
-        hits = glob.glob(
-            str(Path.home() / ".codex" / "sessions" / "**" / f"*{session_id}*.jsonl"),
-            recursive=True,
-        )
+def _transcript(home: str, session_id: str) -> str | None:
+    """The session's JSONL file under its harness home (searched by id)."""
+    if not home or not os.path.isdir(home):
+        return None
+    hits = glob.glob(
+        os.path.join(glob.escape(home), "**", f"*{glob.escape(session_id)}*.jsonl"), recursive=True
+    )
     return hits[0] if hits else None
 
 
@@ -116,7 +110,7 @@ def prompt(snapshot: dict, item: dict, turns: list[dict], question: str) -> str:
         sources.append(f"- {source.get('title') or source.get('role')}: {source.get('storage')}")
     for tool, agent in (snapshot.get("agents") or {}).items():
         if isinstance(agent, dict) and agent.get("session_id"):
-            path = _transcript(tool, agent["session_id"])
+            path = _transcript(agent.get("home") or "", agent["session_id"])
             if path:
                 sources.append(f"- desk conversation ({tool}): {path}")
     overview = json.dumps(snapshot.get("overview") or {}, ensure_ascii=False)[:6000]
@@ -146,76 +140,10 @@ def prompt(snapshot: dict, item: dict, turns: list[dict], question: str) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-def _codex() -> str:
-    return shutil.which("codex") or "codex"
-
-
-def run_codex(text: str, cwd: str) -> str:
-    command = [
-        _codex(),
-        "exec",
-        "--json",
-        "--ephemeral",
-        "--ignore-user-config",
-        "--skip-git-repo-check",
-        "-m",
-        MODEL,
-        "-s",
-        "read-only",
-        "-c",
-        'web_search="live"',
-        "-",
-    ]
-    options = {}
-    if os.name == "nt":
-        # The default Windows sandbox blocks even read-only shell commands; "elevated"
-        # allows reads and still refuses writes.
-        command[-1:-1] = ["-c", 'windows.sandbox="elevated"']
-        options["creationflags"] = subprocess.CREATE_NO_WINDOW
-    process = subprocess.Popen(
-        command,
-        cwd=cwd if cwd and os.path.isdir(cwd) else None,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **options,
-    )
-    try:
-        out, _ = process.communicate(text, timeout=TIMEOUT)
-    except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                capture_output=True,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-        else:
-            process.kill()
-        process.communicate()
-        raise RuntimeError(f"no answer within {TIMEOUT // 60} minutes") from None
-    messages, error = [], None
-    for line in out.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        item = event.get("item") or {}
-        if event.get("type") == "item.completed" and item.get("type") == "agent_message":
-            messages.append(item.get("text", ""))
-        elif event.get("type") in ("turn.failed", "error"):
-            error = (event.get("error") or {}).get("message") or event.get("message")
-    if messages:
-        return messages[-1].strip()
-    raise RuntimeError(
-        error or f"the assistant stopped without answering (exit {process.returncode})"
-    )
-
-
-def ask(store, desk: str, request_id: str, question: str, runner=run_codex) -> None:
+def ask(store, desk: str, request_id: str, question: str, runner=None) -> None:
     """Record the question and answer it on a background thread."""
+    if runner is None:
+        from ..harnesses.desk_ask import run_model as runner
     question = question.strip()
     if not question:
         raise ValueError("type or say a question first")
