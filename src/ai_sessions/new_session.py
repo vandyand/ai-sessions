@@ -452,12 +452,47 @@ def _interactive_executable(adapter):
     return executable
 
 
+# Native options that already choose permissions; when present, the configured launch
+# mode is not added on top of them.
+PERMISSION_OPTIONS = (
+    "--sandbox",
+    "-s",
+    "--ask-for-approval",
+    "-a",
+    "--permission-mode",
+    "--full-auto",
+    "--approve-for-me",
+    "--profile",
+)
+
+
+def with_launch_mode(adapter, arguments, config=None):
+    """The user's native arguments plus the configured launch mode's flags.
+
+    ``ses new`` launches with the same permissions as every other ses launch
+    (``LaunchConfig.mode_args``) unless the user chose permissions explicitly.
+    """
+    from .capabilities import launches_dangerous
+
+    if not isinstance(getattr(adapter, "dangerous_args", None), tuple):
+        return list(arguments)
+    before = arguments[: arguments.index("--")] if "--" in arguments else list(arguments)
+    prefixes = tuple(f"{option}=" for option in PERMISSION_OPTIONS)
+    if launches_dangerous(adapter, arguments) or any(
+        arg in PERMISSION_OPTIONS or arg.startswith(prefixes) for arg in before
+    ):
+        return list(arguments)
+    config = config or LaunchConfig.load()
+    return [*config.mode_args(adapter.name, adapter=adapter), *arguments]
+
+
 def run(tool, arguments):
     adapter = REGISTRY.get(tool)
     if isinstance(adapter.native_executable, Unsupported) or isinstance(
         adapter.current_session, Unsupported
     ):
         raise ValueError("This harness does not support managed new sessions yet.")
+    arguments = with_launch_mode(adapter, list(arguments))
     executable = _interactive_executable(adapter)
     resume = adapter.resume_args(
         session_id="identity",
