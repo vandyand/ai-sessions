@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.55.0 — 2026-12-11
+
+- Queue: paid pools take `max_units_hour`, a limit on the combined compute units per hour of their running jobs. Cheap CPU jobs can run many at once while GPU jobs stay few. The first job on an idle pool may exceed the limit, so a single A100 still runs; the balance floor still bounds it. Waiting jobs say when they are held by the limit.
+- Colab pools now count 8 CPUs and about 51 GB per job they may run at once, because each job gets its own VM. Before, a pool counted as one 8-CPU machine.
+
 ## 3.54.0 — 2026-12-11
 
 - Queue: when a job pinned to one machine (usually `local`, the default) has waited 10 minutes while another machine could start it now, its session gets one message suggesting `--where auto` if the job does not need that machine's files. The default stays `local`: jobs elsewhere run in a fresh folder without this PC's files, so changing the default would break most local jobs.

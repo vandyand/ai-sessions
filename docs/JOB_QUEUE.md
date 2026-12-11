@@ -210,11 +210,20 @@ Colab Pro, chosen by `"profile"` (3.46.0+). The entries on this PC:
 "colab": {
   "kind": "colab", "profile": "default",
   "gpu_types": {"T4": 1.8, "L4": 2.0, "A100": 15.0, "H100": 25.0},
-  "cpu_units_hour": 0.1, "floor_units": 50, "max_concurrent": 1, "max_minutes": 720,
-  "rank": 0, "rates_checked": "2026-12-10"
+  "cpu_units_hour": 0.25, "floor_units": 50, "max_concurrent": 12, "max_units_hour": 3,
+  "max_minutes": 720, "rank": 0, "rates_checked": "2026-12-11"
 },
 "colab-b": { "kind": "colab", "profile": "b", ...the same... }
 ```
+
+**Per-hour limit (3.55.0+).** `max_units_hour` caps the combined compute units per hour
+of a pool's running jobs, so cheap work runs wide and GPU work stays narrow: at 3 units
+an hour, a pool runs up to 12 CPU jobs (0.25 an hour each), or one T4 (1.8) with a few
+CPU jobs. The first job on an idle pool may exceed it, so one A100 (15 an hour) still
+runs; the balance floor bounds that. `max_concurrent` stays a hard count limit. A Colab
+CPU job gets its own VM: 2 CPUs on a standard runtime, 8 CPUs and about 51 GB on the
+high-memory runtime (jobs asking for more than 12G of memory), measured December 11,
+2026 at about 0.2 units an hour. So a pool's capacity is 8 CPUs times `max_concurrent`.
 
 **Pools (3.46.0+).** Profile `default` is the plain `colab` sign-in. Any other
 profile runs the CLI as `PYTHON .../jobqueue/colab_profile.py PROFILE ARGS`, where

@@ -424,6 +424,25 @@ def paid_gates(hosts, waiting, running, now: float, log=print) -> tuple[dict, di
     return gates, costs
 
 
+def paid_rates(hosts, waiting, running) -> dict[str, dict[str, float]]:
+    """Paid machine -> job id -> spend per hour there, for machines with a per-hour limit
+    (Colab ``max_units_hour``). A job the provider cannot price is left out."""
+    out: dict[str, dict[str, float]] = {}
+    for name, host in hosts.items():
+        if not host.paid or not getattr(host.spec, "max_rate", 0):
+            continue
+        provider = providers.module(host)
+        out[name] = {}
+        for job in [*waiting, *running]:
+            if job in running and job.machine != name:
+                continue
+            try:
+                out[name][job.id] = float(provider.job_estimate(host.entry, job)[1]["hourly"])
+            except (ValueError, KeyError, AttributeError):
+                continue
+    return out
+
+
 def sweep_paid(hosts, jobs: dict, now: float, log=print) -> list[dict]:
     """Each paid machine's teardown sweep; returns the alerts it raised ({"job", "text"}:
     a Colab session still listed after repeated stops, or unnamed server assignments)."""
@@ -671,6 +690,7 @@ def tick(
         gates,
         costs,
         caps,
+        paid_rates(hosts, waiting, running),
     )
     pinned: list[tuple[store.Job, str]] = []
     with store.transaction() as current:
