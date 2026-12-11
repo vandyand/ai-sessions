@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.58.0 — 2026-12-11
+
+- Queue: controller slot. Jobs reserving `--cpu 0.5` or less and no GPU may start on a free machine past its measured CPU load and other jobs' reservations, up to 4 at once per machine. Budget and measured free memory still apply. For local jobs that mostly wait on Colab or Modal.
+
 ## 3.57.0 — 2026-12-11
 
 - Queue: `--where colab-a` pins the default Colab pool (named `colab`). `--where colab` still means any Colab pool, because the kind and the pool share the name, so there was no way to pin that pool alone.

@@ -40,6 +40,11 @@ from dataclasses import dataclass, field, replace
 
 MIN_PRIORITY, MAX_PRIORITY, DEFAULT_PRIORITY = 1, 10, 5
 DEFAULT_AGING_MINUTES = 30.0
+# Controllers: jobs reserving this little CPU (they mostly wait on a remote machine) may
+# start past the measured CPU load and other jobs' reservations, up to LIGHT_SLOTS of them
+# per machine. Budget and memory still apply.
+LIGHT_CPU = 0.5
+LIGHT_SLOTS = 4
 OVERDUE_GRACE = 60.0  # seconds
 OVERDUE_STRETCH = 1.25
 OVERDUE_ALERT = 1.5  # the owner gets one message when a job runs this many times its estimate
@@ -241,6 +246,11 @@ def eligible(
     return ""
 
 
+def is_light(job: Job) -> bool:
+    """A controller: little CPU, no GPU (see LIGHT_CPU)."""
+    return 0 < job.need.cpu <= LIGHT_CPU + 1e-9 and not job.need.gpu
+
+
 def _free_by(releases: list[tuple[float, Res]], start: Res, when: float) -> Res:
     room = start
     for end, need in releases:
@@ -297,6 +307,10 @@ def plan(
     caps = dict(caps or {})
     costs = costs or {}
     count = {m.name: sum(1 for job in running if job.machine == m.name) for m in machines}
+    light = {
+        m.name: sum(1 for job in running if job.machine == m.name and is_light(job))
+        for m in machines
+    }
     rates = rates or {}
     burn = {
         m.name: sum(
@@ -349,9 +363,10 @@ def plan(
         real = actual.get(machine.name)
         if real is None:
             return "unreachable"
-        if job.need.cpu > real.cpu + 1e-9 or job.need.mem > real.mem + 1e-9:
+        slot = is_light(job) and not machine.paid and light[machine.name] < LIGHT_SLOTS
+        if job.need.mem > real.mem + 1e-9 or (job.need.cpu > real.cpu + 1e-9 and not slot):
             return "load"
-        if machine.name in reserved:
+        if machine.name in reserved and not slot:
             at, spare = reserved[machine.name]
             if now + job.minutes * 60 > at and not job.need.fits_in(spare):
                 return "reservation"
@@ -445,6 +460,8 @@ def plan(
             if name in reserved and end > reserved[name][0]:
                 at, spare = reserved[name]
                 reserved[name] = (at, spare - job.need)
+            if is_light(job):
+                light[name] += 1
             if machine.paid:
                 count[name] += 1
                 burn[name] += rate(job, machine)
