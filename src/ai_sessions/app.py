@@ -7376,6 +7376,10 @@ def _main(argv: list[str] | None = None) -> int:
         from .new_session import main as new_main
 
         return new_main(raw[1:])
+    if raw and raw[0] == "inbox":
+        from .desk.inbox import main as inbox_main
+
+        return inbox_main(raw[1:])
     if raw and raw[0] == "desk":
         from .desk.cli import main as desk_main
 

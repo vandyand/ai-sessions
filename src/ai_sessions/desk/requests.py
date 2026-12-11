@@ -8,6 +8,8 @@ import re
 import time
 
 ALERT_LEASE_SECONDS = 180
+# The inbox's "Use your best judgment" answer; valid for every request kind.
+DELEGATE = "Use your best judgment and go ahead; no more input needed from me."
 
 
 class RequestConflict(RuntimeError):
@@ -274,13 +276,15 @@ class RequestStore:
                     if current["state"] != "open":
                         raise RequestConflict("request is not awaiting a human response")
                     answer = _text(args["text"], "answer")
-                    if current["request"]["kind"] == "approval" and answer not in {
+                    if answer == DELEGATE:
+                        pass
+                    elif current["request"]["kind"] == "approval" and answer not in {
                         "approve",
                         "decline",
                         "defer",
                     }:
                         raise ValueError("approval answer must be approve, decline or defer")
-                    if current["request"]["kind"] == "choice" and answer not in {
+                    elif current["request"]["kind"] == "choice" and answer not in {
                         option["label"] for option in current["request"].get("options", [])
                     }:
                         raise ValueError("answer must match an offered option")
