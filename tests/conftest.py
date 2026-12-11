@@ -29,6 +29,9 @@ os.environ["AI_SESSIONS_HANDLE_TITLES"] = "0"
 os.environ["AI_SESSIONS_DESK_ANSWER_CHECK"] = "0"
 os.environ["AI_SESSIONS_DESK_ACTIVITY"] = "0"
 os.environ["AI_SESSIONS_AUTO_TRUST"] = "0"
+# Never create real Cuebook spaces or read the real vault from tests.
+os.environ["AI_SESSIONS_CUEBOOK"] = "0"
+os.environ.setdefault("AI_SESSIONS_CUEBOOK_DIR", str(_ISOLATED / "cuebook"))
 os.environ.setdefault("AI_SESSIONS_CLOUDWORK_DIR", tempfile.mkdtemp(prefix="ais-cloudwork-test-"))
 
 from ai_sessions import jsonl_tracking  # noqa: E402

@@ -34,6 +34,7 @@ SES_COMMANDS = (
     "delete",
     "restart",
     "onboard",
+    "cuebook",
 )
 
 # Arguments that reach each command's parser; most commands take --help.
