@@ -153,3 +153,98 @@ def test_server_checks_host_and_token(store):
         assert store.get("demo")["explicit_requests"][0]["state"] == "answered"
     finally:
         server.shutdown()
+
+
+def _wait_idle(ask_module, desk, request_id):
+    import time
+
+    for _ in range(200):
+        if not ask_module.busy(desk, request_id):
+            return
+        time.sleep(0.01)
+    raise AssertionError("ask never finished")
+
+
+def test_ask_records_conversation_and_answer_carries_it(store):
+    from ai_sessions.desk import ask
+
+    opened(store)
+    seen = {}
+
+    def fake(text, cwd):
+        seen["prompt"] = text
+        return "Replay costs **two hours**; see https://example.com/x."
+
+    ask.ask(store, "demo", "r1", "How long is the replay?", runner=fake)
+    _wait_idle(ask, "demo", "r1")
+    turns = ask.conversation(store, "demo", "r1")
+    assert [t["role"] for t in turns] == ["human", "assistant"]
+    assert "How long is the replay?" in seen["prompt"] and "read-only" in seen["prompt"]
+    html = inbox.thread(turns, None)
+    assert "<b>two hours</b>" in html and 'href="https://example.com/x"' in html
+    result = inbox.submit(
+        store,
+        {
+            "desk": "demo",
+            "id": "r1",
+            "revision": "1",
+            "turn": "0",
+            "mode": "option",
+            "value": "Replay",
+            "text": "Start after 6 PM",
+        },
+    )
+    assert "with your conversation" in result
+    handoff = RequestStore(store).handoffs("demo")[0]
+    assert handoff["text"] == "Replay"
+    assert "How long is the replay?" in handoff["conversation"]
+    assert "note sent with the answer): Start after 6 PM" in handoff["conversation"]
+    row = store.get("demo")["explicit_requests"][0]
+    assert row["conversations"][0]["text"] == handoff["conversation"]
+
+
+def test_ask_failure_is_shown_and_one_question_at_a_time(store):
+    import threading
+
+    from ai_sessions.desk import ask
+
+    opened(store)
+    gate = threading.Event()
+
+    def slow(text, cwd):
+        gate.wait(5)
+        raise RuntimeError("no answer within 10 minutes")
+
+    ask.ask(store, "demo", "r1", "first", runner=slow)
+    with pytest.raises(ValueError, match="still answering"):
+        ask.ask(store, "demo", "r1", "second", runner=slow)
+    gate.set()
+    _wait_idle(ask, "demo", "r1")
+    last = ask.conversation(store, "demo", "r1")[-1]
+    assert last["error"] and "10 minutes" in last["text"]
+    assert ask.transcript_text(ask.conversation(store, "demo", "r1")) == "Andrew: first"
+
+
+def test_server_ask_endpoint(store):
+    from ai_sessions.desk import ask
+
+    opened(store)
+    stop = threading.Event()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), None)
+    port = server.server_address[1]
+    server.RequestHandlerClass = inbox.make_handler(
+        store, "tok", port, stop, runner=lambda text, cwd: "Two hours."
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        form = {"desk": "demo", "id": "r1", "text": "How long?"}
+        with pytest.raises(HTTPError):
+            urlopen(base + "/ask", data=urlencode({**form, "token": "bad"}).encode())
+        urlopen(base + "/ask", data=urlencode({**form, "token": "tok"}).encode()).read()
+        _wait_idle(ask, "demo", "r1")
+        chat = json.loads(urlopen(base + "/chat?desk=demo&id=r1").read())
+        assert not chat["busy"] and "Two hours." in chat["html"]
+        assert "Two hours." in urlopen(base + "/").read().decode()
+    finally:
+        server.shutdown()

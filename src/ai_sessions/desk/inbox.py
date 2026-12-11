@@ -135,14 +135,31 @@ def submit(store: Store, form: dict) -> str:
     if item is None or item["revision"] != revision or item["turn"] != turn:
         raise RequestConflict("the desk changed this request; reload to see the new version")
     action, text = resolve(item, form.get("mode", ""), form.get("value", ""), form.get("text", ""))
+    from . import ask
+
+    conversation = ask.transcript_text(ask.conversation(store, desk, request_id))
+    note = form.get("text", "").strip()
+    if note and form.get("mode") != "text":
+        conversation = (conversation + "\n\n" if conversation else "") + (
+            f"Andrew (note sent with the answer): {note}"
+        )
     requests = RequestStore(store)
     method = requests.answer if action == "answer" else requests.clarify
-    method(desk, request_id, revision, text, str(uuid.uuid4()), expected_turn=turn)
+    method(
+        desk,
+        request_id,
+        revision,
+        text,
+        str(uuid.uuid4()),
+        expected_turn=turn,
+        conversation=conversation or None,
+    )
     try:
         store.export(desk)
     except OSError:
         pass
-    return f"Sent to {desk}: {text}"
+    extra = " with your conversation" if conversation else ""
+    return f"Sent to {desk}{extra}: {text}"
 
 
 def plan_steps(project: str) -> list[dict]:
@@ -178,13 +195,29 @@ details{margin-top:8px}summary{cursor:pointer;color:#2457c5}
 .flash{background:#e7f0ff;border-radius:8px;padding:10px 14px;margin:10px 0}
 .err{background:#fdecea}.empty{color:#5d6575;padding:12px 0}
 a{color:#2457c5}pre{white-space:pre-wrap;margin:0;font:inherit}
+.thread{margin-top:14px;border-top:1px solid #e3e6ec;padding-top:8px}
+.msg{padding:8px 12px;border-radius:8px;margin:8px 0}.msg.me{background:#eef2fb}
+.msg.bot{background:#f7f8fa;border:1px solid #e3e6ec}.msg.bad{background:#fdecea}
+.who{font-size:13px;color:#5d6575}.pending{color:#5d6575;font-style:italic}
+.hint{font-size:14px;color:#5d6575;margin-top:4px}
 .step{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid #eee}.st{color:#5d6575;min-width:70px}
 """
 
 SCRIPT = """
 let shown=%d;setInterval(async()=>{try{const r=await fetch('/count');const n=(await r.json()).open;
 document.title=(n?'('+n+') ':'')+'Decisions';const busy=document.activeElement&&
-document.activeElement.tagName==='TEXTAREA'&&document.activeElement.value;if(n!==shown&&!busy)location.reload()}catch(e){}},30000);
+document.activeElement.tagName==='TEXTAREA'&&document.activeElement.value;
+if(n!==shown&&!busy&&!document.querySelector('.pending'))location.reload()}catch(e){}},30000);
+async function poll(card){const f=card.querySelector('form');const q=new URLSearchParams({desk:f.desk.value,id:f.id.value});
+for(;;){await new Promise(r=>setTimeout(r,2000));try{const r=await fetch('/chat?'+q);const d=await r.json();
+card.querySelector('.thread').outerHTML=d.html;if(!d.busy)return}catch(e){}}}
+async function ask(btn){const card=btn.closest('.card');const f=card.querySelector('form');const t=f.text.value.trim();
+const status=card.querySelector('.hint');if(!t){status.textContent='Type or say a question first.';f.text.focus();return}
+btn.disabled=true;status.textContent='';try{const r=await fetch('/ask',{method:'POST',body:new URLSearchParams(
+{token:f.token.value,desk:f.desk.value,id:f.id.value,text:t})});const d=await r.json();
+if(!r.ok){status.textContent=d.error||'Could not ask.';return}f.text.value='';card.querySelector('.thread').outerHTML=d.html;
+await poll(card)}finally{btn.disabled=false}}
+document.querySelectorAll('.pending').forEach(p=>poll(p.closest('.card')));
 """
 
 
@@ -207,7 +240,44 @@ def _rich(value) -> str:
     return "".join(out)
 
 
-def _card(entry: dict, token: str, live: bool) -> str:
+MD_LINK = re.compile(r"\[([^\]\n]{1,200})\]\(<?([^)>\s]+)>?\)")
+BOLD = re.compile(r"\*\*([^*\n]{1,300})\*\*")
+
+
+def _path(target: str) -> str:
+    return target[1:] if re.match(r"/[A-Za-z]:", target) else target
+
+
+def _md(text: str) -> str:
+    """Assistant text: links clickable, **bold** kept, everything else escaped."""
+    out = _rich(MD_LINK.sub(lambda m: f"{m.group(1)} ({_path(m.group(2))})", text or ""))
+    return BOLD.sub(r"<b>\1</b>", out)
+
+
+def thread(turns: list[dict], busy_since: float | None) -> str:
+    parts = ['<div class="thread">']
+    for t in turns:
+        if t["role"] == "human":
+            parts.append(
+                f'<div class="msg me"><div class="who">You</div><pre>{_e(t["text"])}</pre></div>'
+            )
+        else:
+            cls = "msg bot bad" if t.get("error") else "msg bot"
+            parts.append(
+                f'<div class="{cls}"><div class="who">Assistant · {_when(t.get("at"))}</div>'
+                f"<pre>{_md(t['text'])}</pre></div>"
+            )
+    if busy_since:
+        seconds = int(time.time() - busy_since)
+        parts.append(
+            f'<div class="pending">Reading the project files, sessions and docs… {seconds} s. '
+            "Answers usually take 30 seconds to 2 minutes.</div>"
+        )
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def _card(entry: dict, token: str, live: bool, turns=(), busy_since=None) -> str:
     r = entry["request"]
     parts = ['<div class="card">']
     meta = [_e(entry["desk"])]
@@ -265,6 +335,7 @@ def _card(entry: dict, token: str, live: bool) -> str:
                 ("turn", entry["turn"]),
             )
         )
+        parts.append(thread(list(turns), busy_since))
         buttons = []
         if r.get("recommendation"):
             buttons.append(
@@ -276,7 +347,16 @@ def _card(entry: dict, token: str, live: bool) -> str:
             if r.get("kind") == "approval"
             else [o["label"] for o in r.get("options", [])]
         )
-        form = f'<form method="post" action="/answer">{hidden}<div class="row">{"".join(buttons)}</div>'
+        form = (
+            f'<form method="post" action="/answer">{hidden}'
+            '<textarea name="text" aria-label="Question or answer" '
+            'placeholder="Ask about this decision, or type your answer"></textarea>'
+            '<div class="row"><button type="button" onclick="ask(this)">Ask</button>'
+            '<button name="mode" value="text">Send as my answer</button></div>'
+            '<div class="hint" role="status"></div>'
+            '<div class="label">Decide</div>'
+            f'<div class="row">{"".join(buttons)}</div>'
+        )
         if labels:
             opts = "".join(
                 f'<button name="value" value="{_e(label)}" formaction="/answer?mode=option">'
@@ -284,10 +364,7 @@ def _card(entry: dict, token: str, live: bool) -> str:
                 for label in labels
             )
             form += f'<div class="row">{opts}</div>'
-        form += (
-            '<textarea name="text" placeholder="Or type or dictate your answer"></textarea>'
-            '<div class="row"><button name="mode" value="text">Send answer</button></div></form>'
-        )
+        form += "</form>"
         parts.append(form)
     else:
         state = {
@@ -297,6 +374,11 @@ def _card(entry: dict, token: str, live: bool) -> str:
             "superseded": "Replaced by a newer request",
             "expired": "Expired",
         }.get(entry.get("state"), "Being revised by the desk")
+        if turns:
+            parts.append(
+                f"<details><summary>Your conversation ({len(turns)} messages)</summary>"
+                f"{thread(list(turns), busy_since)}</details>"
+            )
         answer = f": {_e(entry['answer'])}" if entry.get("answer") else ""
         parts.append(
             f'<div class="meta"><b>{state}{answer}</b> · {_when(entry.get("updated_at"))}</div>'
@@ -305,23 +387,29 @@ def _card(entry: dict, token: str, live: bool) -> str:
     return "".join(parts)
 
 
-def page(data: dict, token: str, flash: str = "", error: bool = False) -> str:
+def page(data: dict, token: str, flash: str = "", error: bool = False, chats=None) -> str:
+    chats = chats or (lambda entry: ((), None))
+
+    def card(entry, live):
+        turns, since = chats(entry)
+        return _card(entry, token, live, turns, since)
+
     count = len(data["open"])
     body = [f"<h1>Decisions waiting on you: {count}</h1>"]
     if flash:
         body.append(f'<div class="flash{" err" if error else ""}">{_e(flash)}</div>')
     if data["open"]:
-        body.extend(_card(e, token, True) for e in data["open"])
+        body.extend(card(e, True) for e in data["open"])
     else:
         body.append(
             '<div class="empty">Nothing waiting. New questions from any desk appear here.</div>'
         )
     if data["waiting"]:
         body.append(f"<h2>With the desks ({len(data['waiting'])})</h2>")
-        body.extend(_card(e, token, False) for e in data["waiting"])
+        body.extend(card(e, False) for e in data["waiting"])
     if data["closed"]:
         body.append(f"<details><summary>Answered and replaced ({len(data['closed'])})</summary>")
-        body.extend(_card(e, token, False) for e in data["closed"])
+        body.extend(card(e, False) for e in data["closed"])
         body.append("</details>")
     title = f"({count}) Decisions" if count else "Decisions"
     return _doc(title, "".join(body), SCRIPT % count)
@@ -361,7 +449,10 @@ def _doc(title: str, body: str, script: str) -> str:
 # ---------------------------------------------------------------- server
 
 
-def make_handler(store: Store, token: str, port: int, stop: threading.Event):
+def make_handler(store: Store, token: str, port: int, stop: threading.Event, runner=None):
+    from . import ask
+
+    runner = runner or ask.run_codex
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -397,6 +488,14 @@ def make_handler(store: Store, token: str, port: int, stop: threading.Event):
                     json.dumps({"version": __version__, "pid": os.getpid()}),
                     "application/json",
                 )
+            elif url.path == "/chat":
+                desk, request_id = query.get("desk", ""), query.get("id", "")
+                since = ask.busy(desk, request_id)
+                body = {
+                    "html": thread(ask.conversation(store, desk, request_id), since),
+                    "busy": bool(since),
+                }
+                self._send(200, json.dumps(body), "application/json")
             elif url.path == "/count":
                 self._send(
                     200, json.dumps({"open": len(collect(store)["open"])}), "application/json"
@@ -410,7 +509,16 @@ def make_handler(store: Store, token: str, port: int, stop: threading.Event):
             elif url.path == "/":
                 self._send(
                     200,
-                    page(collect(store), token, query.get("flash", ""), query.get("error") == "1"),
+                    page(
+                        collect(store),
+                        token,
+                        query.get("flash", ""),
+                        query.get("error") == "1",
+                        chats=lambda e: (
+                            ask.conversation(store, e["desk"], e["id"]),
+                            ask.busy(e["desk"], e["id"]),
+                        ),
+                    ),
                 )
             else:
                 self._send(404, "Not found", "text/plain")
@@ -425,6 +533,33 @@ def make_handler(store: Store, token: str, port: int, stop: threading.Event):
                     return
                 self._send(200, "bye", "text/plain")
                 stop.set()
+                return
+            if url.path == "/ask":
+                length = min(int(self.headers.get("Content-Length") or 0), 64_000)
+                form = {
+                    k: v[-1] for k, v in parse_qs(self.rfile.read(length).decode("utf-8")).items()
+                }
+                if not secrets.compare_digest(form.get("token", ""), token):
+                    self._send(
+                        403,
+                        json.dumps({"error": "Reload the page and try again."}),
+                        "application/json",
+                    )
+                    return
+                desk, request_id = form.get("desk", ""), form.get("id", "")
+                try:
+                    ask.ask(store, desk, request_id, form.get("text", ""), runner=runner)
+                except (ValueError, KeyError) as error:
+                    self._send(
+                        400, json.dumps({"error": str(error).strip("'")}), "application/json"
+                    )
+                    return
+                body = {
+                    "html": thread(
+                        ask.conversation(store, desk, request_id), ask.busy(desk, request_id)
+                    ),
+                }
+                self._send(200, json.dumps(body), "application/json")
                 return
             if url.path != "/answer":
                 self._send(404, "Not found", "text/plain")
