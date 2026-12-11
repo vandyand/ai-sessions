@@ -208,7 +208,7 @@ def retry_allocation(job: store.Job, hosts: dict, status: dict) -> bool:
     else:
         job.avoid = tried
         return False
-    if job.where == job.machine:  # pinned to a pool: any pool of its provider will do
+    if job.where in (job.machine, host and host.spec.alias):  # pinned pool: any pool will do
         job.where = group
     job.state, job.machine, job.started, job.ended = "queued", "", 0.0, 0.0
     job.reason, job.exit_code, job.app_id = "", None, ""
@@ -399,7 +399,8 @@ def paid_gates(hosts, waiting, running, now: float, log=print) -> tuple[dict, di
         maybe = [
             j
             for j in waiting
-            if j.where in (name, host.kind) or (j.where in ("", "auto") and (j.allow_paid or j.gpu))
+            if j.where in (name, host.kind, host.spec.alias or name)
+            or (j.where in ("", "auto") and (j.allow_paid or j.gpu))
         ]
         if not maybe:
             continue
@@ -634,7 +635,10 @@ def tick(
     wanted = {
         name
         for name in hosts
-        if any(job.where in ("", "auto", name, hosts[name].kind) for job in waiting)
+        if any(
+            job.where in ("", "auto", name, hosts[name].kind, hosts[name].spec.alias or name)
+            for job in waiting
+        )
     }
     loads = read_loads()
     if any(job.where not in ("", "auto") for job in waiting):

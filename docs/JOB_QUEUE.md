@@ -236,7 +236,8 @@ has its own balance (`colab_usage.json` for default, `colab_usage_PROFILE.json`
 otherwise), floor, `max_concurrent` and sweep; the ledger and the session registry
 are shared and each row names its pool and profile. `--where colab` (the kind) means
 any pool, and the scheduler picks the eligible pool with the most units above its
-floor (balance - floor - running jobs' worst case); `--where colab-b` pins one.
+floor (balance - floor - running jobs' worst case); `--where colab-b` pins one,
+and `--where colab-a` (3.57.0+) pins the pool named `colab`, whose name is also the kind.
 
 Compute units per hour. Colab does not publish them; these are the higher of the
 figures measured by others as of December 10, 2026

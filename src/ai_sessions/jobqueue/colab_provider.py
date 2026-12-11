@@ -156,6 +156,8 @@ def machine(name: str, entry: dict) -> Machine:
         paid_rank=int(entry.get("rank", 0)),
         currency="units",
         group="colab",
+        # --where colab means any Colab pool, so the pool named colab needs its own name.
+        alias=f"{name}-a" if name == "colab" else "",
     )
 
 

@@ -27,7 +27,8 @@ Modal's dollars, by ``paid_rank``; among pools of one rank, the one with the mos
 spend room), hold at most ``max_jobs`` at once, and start a job only while its
 worst-case cost fits the spend room the dispatcher passes in (``Gate``) and, when
 its project has a monthly cap for that provider, the project's room (``caps``).
-``--where colab`` names a provider (``Machine.group``): any of its pools.
+``--where colab`` names a provider (``Machine.group``): any of its pools. A pool named
+like its provider is pinned alone by its ``alias`` (``--where colab-a``).
 
 Nothing here does I/O: the dispatcher passes in the machines, the jobs and the
 measured load, and applies the plan.
@@ -88,6 +89,7 @@ class Machine:
     paid_rank: int = 0  # among paid machines, lower is preferred (prepaid Colab units first)
     currency: str = "usd"  # what its costs and gate are counted in: "usd" or "units"
     group: str = ""  # paid provider kind ("colab", "modal"): --where GROUP means any pool
+    alias: str = ""  # another name that pins this machine alone (colab-a: the pool named colab)
 
     @property
     def usable(self) -> Res:
@@ -129,6 +131,7 @@ def where_matches(where: str, machine: Machine) -> bool:
     return (
         where in ("", "auto")
         or where == machine.name
+        or bool(machine.alias and where == machine.alias)
         or bool(machine.group and where == machine.group)
     )
 
