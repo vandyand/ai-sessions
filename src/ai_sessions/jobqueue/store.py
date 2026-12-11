@@ -84,6 +84,9 @@ class Job:
     needs: list = field(default_factory=list)
     # Paid providers (jobqueue/modal_provider.py).
     gpu_type: str = ""  # --gpu-type, e.g. T4 or A100-40GB
+    gpu_fallback: list = field(default_factory=list)  # later --gpu-type choices, in order
+    avoid: list = field(default_factory=list)  # paid pools that could not allocate gpu_type
+    alloc_retries: int = 0  # allocation failures retried elsewhere
     allow_paid: bool = False  # --allow-paid: auto may use a paid provider
     max_usd: float = 0.0  # --max-usd: the most one job may cost (worst case); 0 = no cap
     inputs: list = field(default_factory=list)  # --input files/folders for the job's Volume

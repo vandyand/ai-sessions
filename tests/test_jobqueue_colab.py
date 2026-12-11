@@ -69,6 +69,12 @@ elif args[0] == "stop":
         save("sessions.json", [n for n in load("sessions.json", []) if n != name])
 elif args[0] == "run":
     name = args[args.index("-s") + 1]
+    gpu = args[args.index("--gpu") + 1] if "--gpu" in args else "cpu"
+    if (state / f"alloc_fails_{gpu}").exists():
+        print(f"[colab] Creating session '{name}'...", flush=True)
+        print(f"[colab] Backend returned HTTP 503 while allocating {gpu}. If this is a "
+              "first-time Colab account, open it once.", flush=True)
+        sys.exit(1)
     save("sessions.json", load("sessions.json", []) + [name])
     print(f"[colab] Session READY ({name}). Executing script...", file=sys.stderr, flush=True)
     print("[aisq] command started", flush=True)
@@ -240,6 +246,76 @@ class ColabCase(unittest.TestCase):
         while time.time() < deadline and _pid_alive(status["pid"]):
             time.sleep(0.1)
         self.assertFalse(_pid_alive(status["pid"]))
+
+
+class AllocationRetryTests(ColabCase):
+    def fail(self, gpu, pool_dir=""):
+        folder = self.fake_dir / pool_dir if pool_dir else self.fake_dir
+        folder.mkdir(exist_ok=True)
+        (folder / f"alloc_fails_{gpu}").write_text("", encoding="utf-8")
+
+    def drive(self, job_id, passes=8):
+        for _ in range(passes):
+            self.tick()
+            job = store.load()[job_id]
+            if job.state in store.FINAL:
+                return job
+            if job.state == "running":
+                self.wait_exit(job_id)
+        return store.load()[job_id]
+
+    def runs(self):
+        return [c for c in self.calls() if "run" in c[:3]]
+
+    def test_503_moves_the_job_to_the_other_pool(self):
+        self.fail("T4")  # the default pool has no T4
+        self.run_cli(
+            "start", "--where", "colab", "--gpu-type", "T4", "--minutes", "2", "--mem", "1G",
+            "--command", "nvidia-smi", "--name", "r1",
+        )  # fmt: skip
+        job = self.drive("r1")
+        self.assertEqual((job.state, job.machine), ("done", "colab-b"), job.reason)
+        self.assertEqual(job.avoid, ["colab"])
+        self.assertEqual(job.alloc_retries, 1)
+        log = (self.work("r1") / "output.log").read_text(encoding="utf-8")
+        self.assertIn("HTTP 503", log)  # both attempts' output kept
+        self.assertIn("hello from fake colab", log)
+
+    def test_pinned_pool_widens_then_next_gpu_type(self):
+        self.fail("T4")
+        self.fail("T4", "sessions-b")
+        code, out = self.run_cli(
+            "start", "--where", "colab-b", "--gpu-type", "T4,L4", "--minutes", "2",
+            "--mem", "1G", "--command", "nvidia-smi", "--name", "r2",
+        )  # fmt: skip
+        self.assertEqual(code, 0, out)
+        job = self.drive("r2")
+        self.assertEqual((job.state, job.gpu_type), ("done", "L4"), job.reason)
+        self.assertEqual(job.where, "colab")
+        gpus = [c[c.index("--gpu") + 1] for c in self.runs()]
+        self.assertEqual(gpus, ["T4", "T4", "L4"])
+
+    def test_out_of_options_fails_naming_the_pools(self):
+        self.fail("T4")
+        self.fail("T4", "sessions-b")
+        self.submit("--name", "r3")
+        job = self.drive("r3")
+        self.assertEqual(job.state, "failed")
+        self.assertIn("HTTP 503 while allocating T4", job.reason)
+        self.assertIn("tried colab, colab-b", job.reason)
+
+    def test_other_failures_are_not_retried(self):
+        with patch.dict(os.environ, {"FAKE_EXIT": "3"}):
+            self.submit("--name", "r4")
+            job = self.drive("r4")
+        self.assertEqual((job.state, job.alloc_retries), ("failed", 0))
+
+    def test_unknown_type_in_the_list_is_refused(self):
+        code, out = self.run_cli(
+            "start", "--where", "colab", "--gpu-type", "T4,Z9", "--command", "x",
+        )  # fmt: skip
+        self.assertNotEqual(code, 0)
+        self.assertIn("--gpu-type Z9", out)
 
 
 class LifecycleTests(ColabCase):
@@ -605,6 +681,31 @@ class PaidRunTests(ColabCase):
                 args, call=call or remote.call, stream=remote.stream, sleep=sleep, out=out
             )
         return code, out.getvalue().decode("utf-8", "replace"), err.getvalue()
+
+    def test_run_retries_an_allocation_failure_on_the_other_pool(self):
+        from ai_sessions.jobqueue import commands, remote
+
+        (self.fake_dir / "alloc_fails_T4").write_text("", encoding="utf-8")
+
+        def sleep(seconds):  # the dispatcher's turn: the first pool not yet tried
+            with store.transaction() as jobs:
+                for job in jobs.values():
+                    if job.state == "queued":
+                        pick = "colab-b" if "colab" in job.avoid else "colab"
+                        job.state, job.machine, job.started = "starting", pick, time.time()
+
+        args = cli.build_parser().parse_args(
+            ["run", "--where", "colab", "--gpu-type", "T4", "--minutes", "2", "--mem", "1G",
+             "--name", "pr9", "--", "python", "-c", "print(1)"]
+        )  # fmt: skip
+        out, err = io.BytesIO(), io.StringIO()
+        with redirect_stderr(err):
+            code = commands.cmd_run(
+                args, call=remote.call, stream=remote.stream, sleep=sleep, out=out
+            )
+        job = store.load()["pr9"]
+        self.assertEqual((code, job.state, job.machine), (0, "done", "colab-b"), err.getvalue())
+        self.assertIn("trying colab-b", err.getvalue())
 
     def test_run_on_a_pool_added_while_queued_reaches_done(self):
         def before_pool_b():

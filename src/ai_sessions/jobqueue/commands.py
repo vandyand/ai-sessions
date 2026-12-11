@@ -111,7 +111,8 @@ def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tup
     checking them, and a note for the queued line. A job pinned to a paid machine is
     priced now and refused when its worst case passes --max-usd or the machine's
     stop_at_usd."""
-    gpu_type = getattr(args, "gpu_type", None) or ""
+    choices = [t.strip() for t in (getattr(args, "gpu_type", None) or "").split(",") if t.strip()]
+    gpu_type, fallback = (choices[0], choices[1:]) if choices else ("", [])
     gpu = 1 if gpu_type else int(getattr(args, "gpu", 0) or 0)
     allow = bool(getattr(args, "allow_paid", False))
     max_usd = float(getattr(args, "max_usd", None) or 0.0)
@@ -123,11 +124,11 @@ def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tup
     paid = [h for h in hosts.values() if h.paid]
     if max_usd < 0:
         raise SystemExit("--max-usd must be positive (US dollars)")
-    if gpu_type:
-        offered = sorted({t for h in hosts.values() for t in h.spec.gpu_types})
-        if gpu_type not in offered:
+    offered = sorted({t for h in hosts.values() for t in h.spec.gpu_types})
+    for each in choices:
+        if each not in offered:
             raise SystemExit(
-                f"--gpu-type {gpu_type}: no machine offers it; choose one of "
+                f"--gpu-type {each}: no machine offers it; choose one of "
                 f"{', '.join(offered) or '(none: add a paid provider to machines.json)'}"
             )
     if gpu and where not in ("auto", "local") and not (host and host.paid):
@@ -150,6 +151,7 @@ def paid_fields(args, kind: str, where: str, hosts: dict, cpu, mem, vram) -> tup
     fields = dict(
         gpu=gpu,
         gpu_type=gpu_type,
+        gpu_fallback=fallback,
         allow_paid=allow,
         max_usd=max_usd,
         inputs=inputs,
@@ -813,9 +815,20 @@ def _eta_text(job: store.Job) -> str:
     return ""
 
 
+def _say_retry(job: store.Job) -> None:
+    print(f"cloudwork run: {job.id}: {job.waiting}", file=sys.stderr, flush=True)
+    dispatcher.wake()
+
+
 def _finish_run(job_id: str, status: dict) -> store.Job:
+    """Record the end of a `cloudwork run` job; a Colab allocation failure instead puts it
+    back in the queue (state "queued") when another pool or GPU type is left to try."""
     with store.transaction() as jobs:
         job = jobs[job_id]
+        if status.get("retry") and job.state == "queued":
+            return job  # the dispatcher saw the failure first and requeued it
+        if dispatcher.retry_allocation(job, machine_config.load(), status):
+            return job
         dispatcher.apply_status(job, status)
         job.notified_state = job.state  # the caller saw the end; no message needed
     if job.state in store.FINAL:
@@ -920,70 +933,79 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
     _start_dispatcher()
     launched_on = None
     try:
-        said = ""
-        while True:
-            job = store.load()[job_id]
-            if job.state in store.FINAL:
+        while True:  # an allocation failure on Colab puts the job back in the queue
+            said = ""
+            while True:
+                job = store.load()[job_id]
+                if job.state in store.FINAL:
+                    print(f"cloudwork run: {job_id} {job.state}: {job.reason}", file=sys.stderr)
+                    return exit_code(job)
+                if job.state == "queued":
+                    if job.waiting and not said:
+                        said = job.waiting
+                        print(
+                            f"cloudwork run: {job_id} waits in the queue: {job.waiting}"
+                            f"{_eta_text(job)}. Ctrl+C cancels.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                    sleep(POLL)
+                    continue
+                break  # starting: our turn
+            try:
+                # Reload: machines.json may have gained a machine (a new Colab pool) while we
+                # waited, and the dispatcher may have picked it. Paid machines are answered
+                # through their provider by remote.call / remote.stream.
+                host = machine_config.load().get(job.machine) or hosts.get(job.machine)
+                if host is None:
+                    raise RuntimeError(f"machine {job.machine!r} is not in machines.json")
+                status = call(host, "launch", _run_payload(job, host), timeout=180)
+            except KeyboardInterrupt:
+                raise
+            except Exception as exc:
+                job = _fail_run(job_id, f"launch on {job.machine} failed: {exc}")
                 print(f"cloudwork run: {job_id} {job.state}: {job.reason}", file=sys.stderr)
                 return exit_code(job)
+            launched_on = host
+            with store.transaction() as jobs:
+                dispatcher.apply_status(jobs[job_id], status)
+                jobs[job_id].started = time.time()
+            if status.get("state") in store.FINAL:
+                job = _finish_run(job_id, status)
+                if job.state == "queued":
+                    launched_on = None
+                    _say_retry(job)
+                    continue
+                print(f"cloudwork run: {job_id} {job.state}: {job.reason}", file=sys.stderr)
+                return exit_code(job)
+            final = {}
+            try:
+                for kind, data in stream(host, "follow", {"id": job_id}):
+                    if kind == "out":
+                        out.write(data)
+                        out.flush()
+                    else:
+                        final = data
+            except KeyboardInterrupt:
+                raise
+            except Exception as exc:
+                # The job was launched and the dispatcher keeps tracking it; say how to follow.
+                print(
+                    f"cloudwork run: lost the output stream of {job_id} on {host.name} ({exc}); "
+                    f"it keeps running: cloudwork log {job_id}, cloudwork cancel {job_id}",
+                    file=sys.stderr,
+                )
+                dispatcher.wake()
+                return 1
+            job = _finish_run(job_id, final)
             if job.state == "queued":
-                if job.waiting and not said:
-                    said = job.waiting
-                    print(
-                        f"cloudwork run: {job_id} waits in the queue: {job.waiting}"
-                        f"{_eta_text(job)}. Ctrl+C cancels.",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                sleep(POLL)
+                launched_on = None
+                _say_retry(job)
                 continue
-            break  # starting: our turn
-        try:
-            # Reload: machines.json may have gained a machine (a new Colab pool) while we
-            # waited, and the dispatcher may have picked it. Paid machines are answered
-            # through their provider by remote.call / remote.stream.
-            host = machine_config.load().get(job.machine) or hosts.get(job.machine)
-            if host is None:
-                raise RuntimeError(f"machine {job.machine!r} is not in machines.json")
-            status = call(host, "launch", _run_payload(job, host), timeout=180)
-        except KeyboardInterrupt:
-            raise
-        except Exception as exc:
-            job = _fail_run(job_id, f"launch on {job.machine} failed: {exc}")
-            print(f"cloudwork run: {job_id} {job.state}: {job.reason}", file=sys.stderr)
+            if job.state != "done":
+                detail = f" ({job.reason})" if job.reason else ""
+                print(f"cloudwork run: {job_id} {job.state}{detail}", file=sys.stderr)
             return exit_code(job)
-        launched_on = host
-        with store.transaction() as jobs:
-            dispatcher.apply_status(jobs[job_id], status)
-            jobs[job_id].started = time.time()
-        if status.get("state") in store.FINAL:
-            job = _finish_run(job_id, status)
-            print(f"cloudwork run: {job_id} {job.state}: {job.reason}", file=sys.stderr)
-            return exit_code(job)
-        final = {}
-        try:
-            for kind, data in stream(host, "follow", {"id": job_id}):
-                if kind == "out":
-                    out.write(data)
-                    out.flush()
-                else:
-                    final = data
-        except KeyboardInterrupt:
-            raise
-        except Exception as exc:
-            # The job was launched and the dispatcher keeps tracking it; say how to follow.
-            print(
-                f"cloudwork run: lost the output stream of {job_id} on {host.name} ({exc}); "
-                f"it keeps running: cloudwork log {job_id}, cloudwork cancel {job_id}",
-                file=sys.stderr,
-            )
-            dispatcher.wake()
-            return 1
-        job = _finish_run(job_id, final)
-        if job.state != "done":
-            detail = f" ({job.reason})" if job.reason else ""
-            print(f"cloudwork run: {job_id} {job.state}{detail}", file=sys.stderr)
-        return exit_code(job)
     except KeyboardInterrupt:
         _cancel_run(job_id, launched_on, call)
         print(f"\ncloudwork run: cancelled {job_id}", file=sys.stderr)

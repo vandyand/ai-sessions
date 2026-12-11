@@ -104,6 +104,14 @@ FINAL = common.FINAL
 NO_WINDOW = common.NO_WINDOW
 END_MARK = "[aisq] command exited "
 OUT_BEGIN, OUT_END = "[aisq-outputs-begin]", "[aisq-outputs-end]"
+# Colab could not give this attempt a runtime (HTTP 503, no capacity): nothing ran, so the
+# dispatcher may try the other pool or the next --gpu-type (dispatcher.retry_allocation).
+ALLOC_FAILED = re.compile(
+    r"^\[colab\][^\n]*(?:while allocating|no (?:available )?capacity|resources? "
+    r"(?:exhausted|unavailable))",
+    re.IGNORECASE | re.MULTILINE,
+)
+START_MARK = "[aisq] command started"
 SESSION_LINE = re.compile(r"^\[([^\]]+)\]\s+(\S+)")
 STOP_BACKOFF = (3.0, 10.0, 30.0)  # waits between stop attempts while a session is still listed
 SWEEP_ALERT_TRIES = 3  # sweeps that found a stopped session still listed before an alert
@@ -692,6 +700,10 @@ def launch(host, payload: dict, popen=subprocess.Popen) -> dict:
         argv.append("--high-mem")
     argv += ["-s", name, "--timeout", str(limit), str(script)]
     started = time.time()
+    try:  # a retried job appends to the same log; judge each attempt by its own part
+        log_start = (work / "output.log").stat().st_size
+    except OSError:
+        log_start = 0
     deadline = started + limit + STARTUP_SECONDS
     known = _read(_sessions_path())
     known[name] = {
@@ -741,6 +753,7 @@ def launch(host, payload: dict, popen=subprocess.Popen) -> dict:
         app_id=name,
         pool=host.name,
         profile=profile,
+        log_start=log_start,
     )
     _write(work / "status.json", status)
     ledger_update(
@@ -803,8 +816,27 @@ def unpack_outputs(work: Path) -> int:
     return count
 
 
+def allocation_failure(text: str) -> str:
+    """The Colab client's line when it could not allocate a runtime before the job's script
+    started, else ''."""
+    if START_MARK in text:
+        return ""
+    found = ALLOC_FAILED.search(text)
+    if not found:
+        return ""
+    line = text[found.start() :].splitlines()[0]
+    return "Colab: " + line[len("[colab] ") :].split(". ")[0].strip()
+
+
 def _finish(
-    host, work: Path, status: dict, state: str, reason: str, exit_code=None, sleep=None
+    host,
+    work: Path,
+    status: dict,
+    state: str,
+    reason: str,
+    exit_code=None,
+    sleep=None,
+    retry: str = "",
 ) -> dict:
     now = time.time()
     name = status.get("session") or session_name(status["id"])
@@ -832,6 +864,8 @@ def _finish(
         elapsed=round(now - float(status.get("started") or now), 1),
         cost_actual=actual,
     )
+    if retry:
+        status["retry"] = retry
     _write(work / "status.json", status)
     ledger_update(status["id"], ended=now, state=state, balance_after=after, actual=actual)
     if actual is not None:
@@ -869,11 +903,15 @@ def status_of(host, job_id: str, now: float | None = None) -> dict:
         text = (work / "output.log").read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
+    text = text[int(status.get("log_start") or 0) :]
     code = exit_code_in(text)
     if code == 0:
         return _finish(host, work, status, "done", "", 0)
     if code is not None:
         return _finish(host, work, status, "failed", f"exit code {code}", code)
+    failed = allocation_failure(text)
+    if failed:
+        return _finish(host, work, status, "failed", failed, retry="allocation")
     return _finish(host, work, status, "failed", "the colab client exited without a result")
 
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.47.1 — 2026-12-10
+
+- Job queue: a Colab job that could not get a runtime (HTTP 503 or no capacity, before its command started) is queued again on the other Colab pool, then with the next type in `--gpu-type T4,L4`, instead of failing. Both `cloudwork start` and `cloudwork run` retry; a job out of options fails with the pools it tried. Requested by sc2-desk-1.
+
 ## 3.47.0 — 2026-12-10
 
 - **`ses onboard`: a starter deck for new sessions.** One command replaces "read agent-docs and every `-h`". With no topic it prints a two-screen primer: the machines (read from the job queue's machines.json), the hard rules in brief with pointers to `~/AGENTS.md` and the agent-docs files, the sessions framework (handles, roles, messaging, the Desk and standing approval), the job queue rule, task tracking (Cuebook is being rolled out; until then the project's own tracker), and the next 3 commands. Topics: `env`, `rules`, `sessions`, `roles`, `messaging`, `desk`, `queue`, `ledger`, `types`, `commands`. `--role` adds that role's loop, `--type build|research|explore` adds that workflow and its skills, and `--project` (default: the project owning the current folder) adds the team's handles, its desk and the finish-line doc it finds. `--json` gives the text plus every referenced doc and skill with whether it exists. The text lives in markdown files in `src/ai_sessions/onboard/`; referenced agent-docs and skills are checked at run time and shown as "(missing)" or "(not installed)" instead of failing.
