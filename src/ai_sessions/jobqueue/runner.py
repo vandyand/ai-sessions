@@ -38,6 +38,10 @@ MEMORY_HEADROOM = 1.5  # the OS limit is this many times the job's estimate
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
 CPU_REPORT_SECONDS = 5  # how often a Windows supervisor records live CPU seconds
 TAIL_LINES, TAIL_BYTES, TAIL_WIDTH = 5, 4096, 240  # log tail returned with a running status
+# A job reports progress by printing lines such as "PROGRESS 40/120 fitting models";
+# the newest one within the last PROGRESS_BYTES of the log is returned with the status.
+PROGRESS_BYTES = 65536
+PROGRESS_LINE = re.compile(r"^\s*PROGRESS\b[:\s]*(.*)$")
 
 
 def default_base() -> Path:
@@ -1030,19 +1034,25 @@ def _pid_alive(pid) -> bool:
 
 
 def log_activity(folder: Path) -> dict:
-    """The output log's size and last few lines (one small read), for stall detection."""
+    """The output log's size, last few lines and newest PROGRESS line (one small read)."""
     try:
         with open(folder / "output.log", "rb") as handle:
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
-            handle.seek(max(0, size - TAIL_BYTES))
+            handle.seek(max(0, size - PROGRESS_BYTES))
             chunk = handle.read().decode("utf-8", "replace")
     except OSError:
         return {"log_size": 0, "log_tail": []}
     lines = [line.rstrip() for line in chunk.replace("\r", "\n").splitlines() if line.strip()]
-    if size > TAIL_BYTES and lines:
+    if size > PROGRESS_BYTES and lines:
         lines = lines[1:]  # the first line is probably cut
-    return {"log_size": size, "log_tail": [line[:TAIL_WIDTH] for line in lines[-TAIL_LINES:]]}
+    result = {"log_size": size, "log_tail": [line[:TAIL_WIDTH] for line in lines[-TAIL_LINES:]]}
+    for line in reversed(lines):
+        match = PROGRESS_LINE.match(line)
+        if match:
+            result["progress"] = " ".join(match.group(1).split())[:TAIL_WIDTH]
+            break
+    return result
 
 
 def status_of(payload: dict, job_id: str) -> dict:

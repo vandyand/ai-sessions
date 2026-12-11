@@ -11,7 +11,7 @@ import time
 import uuid
 from dataclasses import asdict
 
-from . import alerts, dispatcher, identity, modal_provider, providers, remote, store
+from . import alerts, dispatcher, identity, modal_provider, progress, providers, remote, store
 from . import capabilities as caps
 from . import machines as machine_config
 from .machines import format_mb, parse_size
@@ -263,7 +263,16 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
             + (f"; {cost_note}" if cost_note else "")
             + ". `cloudwork queue` shows it."
         )
+        if job.kind == "command" and job.minutes >= PROGRESS_TIP_MIN:
+            print(PROGRESS_TIP, file=sys.stderr)
     return 0
+
+
+PROGRESS_TIP_MIN = 10
+PROGRESS_TIP = (
+    "tip: have the job print lines like `PROGRESS 3/40 fitting models` (or `PROGRESS 35% ...`) "
+    "as it goes; `cloudwork queue` then shows its step, ETA and whether it is moving."
+)
 
 
 # ---------------------------------------------------------------- display
@@ -278,6 +287,20 @@ def _minutes(seconds: float) -> str:
     if seconds < 90:
         return f"{seconds:.0f}s"
     return f"{seconds / 60:.0f}m" if seconds < 5400 else f"{seconds / 3600:.1f}h"
+
+
+def running_note(job: store.Job, now: float) -> str:
+    """Progress, CPU use and output age for a running job, e.g.
+    "12/40 fitting (3m ago, ~20m left) | 1.9 CPUs | output 10s ago"."""
+    parts = [progress.note(job, now, _minutes)]
+    if job.cpu_rate is not None:
+        parts.append(f"{job.cpu_rate:.1f} CPUs")
+    silent = alerts.silent_note(job, now)
+    if silent:
+        parts.append(silent)
+    elif job.log_changed:
+        parts.append(f"output {_minutes(now - job.log_changed)} ago")
+    return " | ".join(part for part in parts if part)
 
 
 def describe(job: store.Job, now: float) -> dict:
@@ -295,7 +318,7 @@ def describe(job: store.Job, now: float) -> dict:
     elif job.state in store.FINAL:
         eta = job.reason or ("" if job.state == "done" else job.state)
     elif job.state == "running":
-        eta = alerts.silent_note(job, now)
+        eta = running_note(job, now)
     over = job.state == "running" and elapsed > job.minutes * 60
     return dict(
         id=job.id,
@@ -754,6 +777,8 @@ def desk_rows(owners: set[str], now: float, days: float) -> list[dict]:
         state = job.state + (f" ({job.reason})" if job.reason and job.state != "done" else "")
         if job.state == "queued" and job.waiting:
             state += f" ({job.waiting})"
+        if job.state == "running" and job.progress:
+            state += f" ({progress.note(job, now, _minutes)})"
         rows.append(
             dict(
                 name=job.id,

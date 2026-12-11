@@ -8,6 +8,10 @@ Rule: anything heavy (long tests, training, sweeps, research runs, builds over a
     cloudwork machines                                               capacity, load, free CPU
     cloudwork log ID / cloudwork cancel ID
 
+## Progress
+
+Jobs longer than ~10 minutes should print `PROGRESS 12/40 step name` (or `PROGRESS 35% ...`) lines as they go, flushed. `cloudwork queue` shows the newest one with an ETA, CPU use and output age, so anyone can see whether the job is moving, hung or hogging CPU.
+
 ## Where
 
 - `--where auto` by default.

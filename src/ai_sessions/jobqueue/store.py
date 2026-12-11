@@ -72,6 +72,9 @@ class Job:
     # Progress alerts (jobqueue/alerts.py): thresholds in minutes, 0 = off.
     stall_min: float = 15.0
     heartbeat_min: float = 0.0
+    progress: str = ""  # newest "PROGRESS ..." line the job printed, without the word
+    progress_at: float = 0.0  # when that line first appeared
+    progress_done: float | None = None  # fraction done from "3/10" or "30%", if given
     log_size: int = -1  # output log size at the last status read; -1 = not read yet
     log_changed: float = 0.0  # when the dispatcher last saw the log grow
     cpu_at_change: float | None = None  # cpu_seconds then, for CPU use over a silence
