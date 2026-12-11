@@ -280,7 +280,7 @@ def main(argv=None):
     )
     opening.add_argument("session")
     opening.add_argument("--dry-run", action="store_true")
-    projects = commands.add_parser("project")
+    projects = commands.add_parser("project", help="List, add, move and rename projects")
     actions = projects.add_subparsers(dest="operation", required=True)
     project_listing = actions.add_parser(
         "list", help="Show project handles, their folders and session counts"
@@ -332,9 +332,9 @@ def main(argv=None):
     )
     rename.add_argument("old", help="current project handle, such as vand")
     rename.add_argument("new", help="new project handle, such as sc2")
-    handles = commands.add_parser("handle")
+    handles = commands.add_parser("handle", help="Set, assign and title session handles")
     edits = handles.add_subparsers(dest="operation", required=True)
-    edit = edits.add_parser("set")
+    edit = edits.add_parser("set", help="Give one session a handle of your choice")
     edit.add_argument("session")
     edit.add_argument("handle")
     titles = edits.add_parser(
@@ -342,7 +342,9 @@ def main(argv=None):
         help="Title every human-facing session with its handle; earlier titles are kept as descriptions",
     )
     titles.add_argument("--dry-run", action="store_true", help="show what would change")
-    assign = edits.add_parser("assign")
+    assign = edits.add_parser(
+        "assign", help="Give a session the next handle for a project and role"
+    )
     assign.add_argument("session")
     assign.add_argument("--project", required=True)
     assign.add_argument("--role", choices=("sup", "mgr", "wrk", "ses", "session", "desk"))

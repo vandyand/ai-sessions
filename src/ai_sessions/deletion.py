@@ -527,7 +527,10 @@ def local_cleanup(items, state):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="sessions delete")
+    parser = argparse.ArgumentParser(
+        prog="sessions delete",
+        description="Permanently delete a session after a typed confirmation.",
+    )
     parser.add_argument("session", help="Session handle, native ID, or slug")
     parser.add_argument(
         "--all-copies",

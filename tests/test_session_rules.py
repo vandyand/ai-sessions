@@ -13,6 +13,7 @@ from ai_sessions.config import LaunchConfig, RuleFile
 from ai_sessions.harnesses.rule_arguments import grok_arguments
 from ai_sessions.model import NativeRef, Session
 from ai_sessions.new_session import run
+from ai_sessions.onboard import HINT
 from ai_sessions.session_rules import apply_rules, redacted_command
 
 
@@ -168,7 +169,13 @@ class SessionRulesTests(unittest.TestCase):
         self.assertIn("Second line.", commands[0][2])
         self.assertEqual(
             commands[1],
-            ["grok", "--rules", "Changed since the previous launch.", "--resume", "saved"],
+            [
+                "grok",
+                "--rules",
+                "Changed since the previous launch.\n\n" + HINT,
+                "--resume",
+                "saved",
+            ],
         )
 
     def test_codex_cold_daemon_attach_sends_rules_for_exact_resume_only(self):

@@ -40,5 +40,8 @@ def test_apply_rules_adds_built_in_text(tmp_path):
     )
     assert "--append-system-prompt-file" in command
     rule_file = command[command.index("--append-system-prompt-file") + 1]
-    assert open(rule_file, encoding="utf-8").read().endswith(team_policy.NO_DIALOG)
+    from ai_sessions.onboard import HINT
+
+    text = open(rule_file, encoding="utf-8").read()
+    assert text.endswith(team_policy.NO_DIALOG + "\n\n" + HINT)
     assert rule_file.endswith("session-rules-team.md")

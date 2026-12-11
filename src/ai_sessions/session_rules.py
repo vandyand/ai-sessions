@@ -54,6 +54,9 @@ def apply_rules(
         parts.append(extra)
     if not parts:
         return command
+    from .onboard import HINT
+
+    parts.append(HINT)
 
     args = list(command)
     prepare(args, "\n\n".join(parts), prefix_length, config.path.resolve().parent, cwd)

@@ -7094,6 +7094,7 @@ def build_parser() -> argparse.ArgumentParser:
             """            Search, browse, and resume local Claude Code, Codex, OpenCode, and Grok sessions.
 
             Start here:
+              ses onboard                          new to this PC? the two-screen primer
               ses                                  browse sessions and resume one
               ses project list                     project handles and their folders
               ses new claude --project lego        new session in a project (lego-ses-N)
@@ -7104,7 +7105,7 @@ def build_parser() -> argparse.ArgumentParser:
 
             Commands (each has --help): new, list, open, recent, project, handle,
             whoami (same as identify), detach, layout, send, reply, thread, messaging, desk,
-            workspace, delete, restart/reset. Separate tool: cloudwork --help.
+            workspace, delete, restart/reset, onboard. Separate tool: cloudwork --help.
             """
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -7356,6 +7357,10 @@ def _main(argv: list[str] | None = None) -> int:
                     reconfigure(encoding="utf-8", errors="replace")
                 except (OSError, ValueError):
                     pass
+    if raw and raw[0] == "onboard":
+        from .onboard import main as onboard_main
+
+        return onboard_main(raw[1:])
     if raw and raw[0] == "new":
         from .new_session import main as new_main
 

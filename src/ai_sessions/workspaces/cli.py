@@ -16,9 +16,12 @@ from .store import WorkspaceStore
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="sessions workspace")
+    parser = argparse.ArgumentParser(
+        prog="sessions workspace",
+        description="Save, restore and clone Windows Terminal pane layouts with their sessions.",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
-    save = commands.add_parser("save")
+    save = commands.add_parser("save", help="Save the current Terminal tab layout")
     save.add_argument("name")
     save.add_argument("--window-index", type=int)
     save.add_argument("--tab-index", type=int)
@@ -37,20 +40,20 @@ def _parser():
     save.add_argument(
         "--check", action="store_true", help="check the current capture without saving or prompting"
     )
-    listing = commands.add_parser("list")
+    listing = commands.add_parser("list", help="List saved workspaces")
     listing.add_argument("--json", action="store_true")
-    show = commands.add_parser("show")
+    show = commands.add_parser("show", help="Show a workspace's panes and sessions")
     show.add_argument("name")
     show.add_argument("--json", action="store_true")
-    bind = commands.add_parser("bind")
+    bind = commands.add_parser("bind", help="Bind a pane to a session")
     bind.add_argument("name")
     bind.add_argument("slot")
     bind.add_argument("reference")
     bind.add_argument("--move", action="store_true")
-    clone = commands.add_parser("clone")
+    clone = commands.add_parser("clone", help="Copy a workspace under a new name")
     clone.add_argument("source")
     clone.add_argument("destination")
-    restore = commands.add_parser("restore")
+    restore = commands.add_parser("restore", help="Reopen a saved workspace's panes")
     restore.add_argument("name")
     restore.add_argument("--window", default="0")
     restore.add_argument("--allow-unbound", action="store_true")
@@ -67,7 +70,7 @@ def _parser():
     preferred = commands.add_parser("terminal", help="choose Terminal 1.26+ for native workspaces")
     preferred.add_argument("executable", type=Path)
     preferred.add_argument("--state-file", type=Path)
-    run = commands.add_parser("run")
+    run = commands.add_parser("run", help="Run one pane slot of a workspace")
     run.add_argument("name")
     run.add_argument("slot")
     run.add_argument("--dry-run", action="store_true")
