@@ -4,7 +4,7 @@ Each column follows a profile: rows top to bottom, cells left to right. The
 default ``team`` profile puts the project's Desk conversation on top, the
 supervisor and the Desk view in the middle, and up to three workers at the
 bottom. Other profiles show one session, a new session, a shell, or any mix
-(``ses layout tran exp:solo lab:"sup / wrk"``). Every pane opens its session
+(``ses layout lego:solo sc2:"sup / wrk"``). Every pane opens its session
 by handle, so after a reboot one command brings back both the shape and the
 running sessions. Splits rely on Windows Terminal focusing the pane it creates
 and on direction moves, never on pane numbers.
@@ -608,18 +608,40 @@ def add_column(
 SPEC_HELP = (
     textwrap.dedent(
         """
-    Column specs: PROJECT[:PROFILE]
-      PROJECT   a project handle (ses project list) or a folder path for an
-                ad-hoc experiment, such as C:\\Users\\me\\workpad\\exp1
-      PROFILE   a profile name (ses layout profile list) or an inline profile
-                in quotes, such as lab:"sup / wrk"
-      Default: team for projects with a desk or supervisor, solo for other
-      projects, shell for folders that are not a project.
+    How it fits together
+      Each argument is one COLUMN, left to right. A column belongs to one
+      project and is written PROJECT or PROJECT:PROFILE.
+      PROJECT   a project handle from `ses project list` (lego and sc2 in the
+                examples here stand for yours), or a folder path such as
+                C:\\Users\\me\\workpad\\test1
+      PROFILE   which panes the column has: a profile name (built in below,
+                or saved with `ses layout profile set`), or a spec in quotes.
+                Left out: team for projects with a desk or supervisor, solo
+                for other projects, shell for folders that are not a project.
 
-    Profiles: rows top to bottom separated by /, cells left to right separated
-    by spaces or +. Rows split the column evenly and cells split a row evenly;
-    resize by hand with Shift+Alt+arrows. Rows left empty (wrk with no active
-    workers) are dropped. Cells:
+    Writing a profile spec
+      / starts a new ROW (top to bottom). Within a row, spaces (or +) separate
+      CELLS (left to right). Rows split the column evenly and cells split
+      their row evenly; resize by hand with Shift+Alt+arrows. A row left
+      empty (wrk with no active workers) is dropped.
+
+      One column, four rows of two cells each:
+        ses layout lego:"sup view / w1 w2 / w3 w4 / claude sh"
+
+        +--------+--------+
+        |  sup   |  view  |    row 1
+        +--------+--------+
+        |   w1   |   w2   |    row 2
+        +--------+--------+
+        |   w3   |   w4   |    row 3
+        +--------+--------+
+        | claude |   sh   |    row 4
+        +--------+--------+
+
+      Two such columns side by side take two arguments, one per project:
+        ses layout lego:"sup / w1 w2" sc2:"sup / w1 w2"
+
+    Cells:
     """
     )
     + "".join(f"  {name:<20} {text}\n" for name, text in TOKEN_HELP.items())
@@ -642,15 +664,15 @@ def add_main(argv) -> int:
         + textwrap.dedent(
             """
             Examples:
-              ses layout add mine                    team column (or solo with no team)
-              ses layout add exp:solo                the project's most recent session
-              ses layout add lab:"sup / wrk"         supervisor over its workers
-              ses layout add C:\\Users\\me\\workpad\\exp1:new   new Claude session there
-              ses layout add mine --dry-run          print the splits instead
+              ses layout add lego                    team column (or solo with no team)
+              ses layout add lego:solo               the project's most recent session
+              ses layout add lego:"sup / wrk"        supervisor over its workers
+              ses layout add C:\\Users\\me\\workpad\\test1:new   new Claude session there
+              ses layout add lego --dry-run          print the splits instead
             """
         ),
     )
-    parser.add_argument("project", help="PROJECT[:PROFILE], such as mine or exp:solo")
+    parser.add_argument("project", help="PROJECT[:PROFILE], such as lego or lego:solo")
     parser.add_argument("--workers", type=int, default=3, help="workers (default 3)")
     parser.add_argument(
         "--preview", action="store_true", help="label the panes without opening any session"
@@ -734,7 +756,7 @@ def profile_main(argv) -> int:
               ses layout profile list
               ses layout profile set review "sup view / wrk"
               ses layout profile set duo "claude codex"
-              ses layout lab:review mine:duo
+              ses layout lego:review sc2:duo     use them like built-in profiles
               ses layout profile rm review
 
             Saved profiles live in layout-profiles.json in the ai-sessions config folder.
@@ -792,15 +814,19 @@ def main(argv=None) -> int:
         + textwrap.dedent(
             """
             Examples:
-              ses layout mine lego                    two team columns
-              ses layout tran exp:solo lab:"sup / wrk"
-              ses layout C:\\Users\\me\\workpad\\exp1:new   new Claude session in a folder
-              ses layout mine "exp:claude codex"      two new sessions side by side
-              ses layout mine --dry-run               print who goes where and the splits
-              ses layout mine --new-window --take-over
+              ses layout lego sc2                     two team columns
+              ses layout lego:solo sc2:pair           lego's latest session; sc2's
+                                                      supervisor over its workers
+              ses layout lego:"sup view / w1 w2 / w3 w4 / claude sh"
+                                                      one column, 4 rows of 2 (above)
+              ses layout lego:"claude codex"          new Claude and Codex side by side
+              ses layout C:\\Users\\me\\workpad\\test1:new  new Claude session in a folder
+              ses layout lego sc2 --dry-run           print who goes where, change nothing
+              ses layout lego --new-window --take-over
 
-            In the spare pane, type a spec such as exp:solo at its prompt, or run
-            ses layout add exp:solo, to turn it into that column.
+            With fewer than four columns, the leftover width is a spare pane. Type a
+            column spec such as sc2:pair at its prompt (or run ses layout add sc2:pair
+            in it) to turn it into another column.
             """
         ),
     )
