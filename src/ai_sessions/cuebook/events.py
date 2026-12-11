@@ -153,3 +153,44 @@ def launch(session, tool: str, cwd: str, at: float):
     ref = (getattr(session, "project_handle", ""), cwd)
     source = f"{tool}/{session.session_id or 'new'}/{int(at * 1000)}"
     return ledger.emit(ref, "launch", source, ext, at, sentence)
+
+
+@_guard
+def observer_digest(snapshot: dict):
+    """One Desk observer reading, under ses/inferred/digest/<desk>/r<revision>. It is the
+    observer's interpretation; a supervisor or Andrew promotes a proposal by writing the
+    real node and citing this one."""
+    desk = snapshot.get("name", "")
+    revision = snapshot.get("revision")
+    overview = snapshot.get("overview") or {}
+    headline = next(
+        (str(v) for v in overview.values() if isinstance(v, str) and v.strip()), ""
+    ) or _short(snapshot.get("review"), 200)
+    decisions = [
+        dict(
+            key=d.get("key"),
+            status=d.get("status"),
+            question=_short(d.get("question"), 500),
+            recommendation=_short(d.get("recommendation"), 500),
+        )
+        for d in (snapshot.get("decisions") or [])[:50]
+        if isinstance(d, dict)
+    ]
+    ext = dict(
+        desk=desk,
+        revision=revision,
+        overview={k: _short(v, 2000) for k, v in overview.items() if isinstance(v, str)},
+        review=_short(snapshot.get("review"), 8000),
+        decisions=decisions,
+        sources=(snapshot.get("observation") or {}).get("sources"),
+    )
+    sentence = f"Desk {desk} observer (inferred): {_short(headline, 300)}"
+    return ledger.emit(
+        (snapshot.get("cwd", ""), desk),
+        "digest",
+        f"{desk}/r{revision}",
+        ext,
+        snapshot.get("observed_at"),
+        sentence,
+        prefix="inferred",
+    )

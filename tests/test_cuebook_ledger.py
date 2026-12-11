@@ -211,6 +211,25 @@ class EventTests(LedgerCase):
         launch = [n for n in self.store.values() if n["data"]["ext"]["kind"] == "launch"][0]
         self.assertNotIn("argv", launch["data"]["ext"])
 
+    def test_observer_digest_is_marked_inferred(self):
+        snapshot = {
+            "name": "proj",
+            "cwd": str(self.work),
+            "revision": 4,
+            "observed_at": 9.0,
+            "overview": {"now": "Release 2 is blocked on review."},
+            "review": "long review",
+            "decisions": [{"key": "k1", "status": "pending", "question": "Merge?"}],
+        }
+        nid = events.observer_digest(snapshot)
+        self.assertEqual(nid, "ses/inferred/digest/proj/r4")
+        ledger.drain()
+        node = self.store[nid]
+        self.assertTrue(node["data"]["ext"]["inferred"])
+        self.assertIn("(inferred)", node["data"]["note"])
+        with self.assertRaises(ValueError):
+            ledger.node_id("x", "y", "plan")
+
 
 if __name__ == "__main__":
     unittest.main()
