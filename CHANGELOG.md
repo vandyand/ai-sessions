@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.52.2 — 2026-12-11
+
+- `ses new` now launches with the saved launch mode, like every other ses launch. Before, `ses new codex` ignored the saved Dangerous mode, so Codex started in its workspace-write sandbox. On Windows that sandbox's setup could run for half an hour granting folder permissions across the whole home folder, and the session sat on "Running hooks". Permission options typed after `ses new <harness>` still take precedence.
+
 ## 3.52.1 — 2026-12-11
 
 - Queue: when the Colab client loses its connection before the job's command starts, the queue now retries the job on the other Colab pool, as it already does for no-capacity errors. Nothing ran, so the retry is safe.
