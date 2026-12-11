@@ -96,6 +96,28 @@ def _remember(job, kind: str, text: str, now: float) -> None:
     job.alerts = [*(job.alerts or []), {"at": now, "kind": kind, "text": text}][-KEEP:]
 
 
+PINNED_WAIT_MIN = 10.0  # minutes a pinned job waits before its owner hears others are free
+
+
+def pinned_wait(job, hint: str, now: float, unit: float | None = None) -> str:
+    """One message, once, when a job pinned to a busy machine has waited PINNED_WAIT_MIN
+    minutes while other machines could start it now; marks it sent."""
+    unit = minute() if unit is None else unit
+    if any(a.get("kind") == "pinned" for a in job.alerts or []):
+        return ""
+    waited = now - job.created
+    if waited < PINNED_WAIT_MIN * unit:
+        return ""
+    text = (
+        f"cloudwork: queue job {job.id} has waited {span(waited)} for {job.where}: {hint}. "
+        "If it does not need this machine's files, cancel it and resubmit with --where auto "
+        "(send small files with --input FILE, or run from a repo the machine can clone); "
+        f"otherwise ignore this. next: cloudwork cancel {job.id}"
+    )
+    _remember(job, "pinned", text, now)
+    return text
+
+
 def due(job, status: dict, now: float, unit: float | None = None) -> list[tuple[str, str]]:
     """The (kind, message) alerts to send now for one running job; marks them sent."""
     if job.state != "running" or not job.started:
