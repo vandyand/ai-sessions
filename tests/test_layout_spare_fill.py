@@ -47,3 +47,9 @@ def test_stale_spares_are_dropped(tmp_path, monkeypatch):
     os.utime(reg, (old, old))
     assert layout.live_spares() == []
     assert not reg.exists()
+
+
+def test_pane_room_reads_width_in_columns_and_full_height():
+    assert layout.pane_room((120, 50), (240, 52)) == (2, True)
+    assert layout.pane_room((240, 52), (240, 52)) == (4, True)
+    assert layout.pane_room((60, 12), (240, 52)) == (1, False)  # a small cell

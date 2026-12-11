@@ -551,18 +551,49 @@ def command(steps: list[list[str]], *, window: str = "new") -> list[str]:
     return argv
 
 
-def _spare_columns() -> int:
-    """How many layout columns wide this pane is, judged from a four-column window."""
+def _window_cells() -> tuple[int, int] | None:
+    """(columns, rows) of text the Windows Terminal window this runs in holds: its
+    client area (it is the foreground window while you type) in character cells, or
+    the size a new layout window gets."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            rect = wintypes.RECT()
+            if hwnd and user32.GetClientRect(hwnd, ctypes.byref(rect)):
+                cols = int(rect.right / CELL[0])
+                rows = int((rect.bottom - CHROME) / CELL[1])
+                if cols >= 40 and rows >= 10:
+                    return cols, rows
+        except (AttributeError, OSError):
+            pass
     size = _window_size()
     if "--size" not in size:
-        return 1
-    window_cols = int(size[size.index("--size") + 1].split(",")[0])
-    pane_cols = shutil.get_terminal_size((window_cols // FULL_WIDTH_COLUMNS, 40)).columns
-    return max(1, round(pane_cols / (window_cols / FULL_WIDTH_COLUMNS)))
+        return None
+    cols, rows = size[size.index("--size") + 1].split(",")
+    return int(cols), int(rows)
+
+
+def pane_room(pane: tuple[int, int] | None = None, window=None) -> tuple[int, bool]:
+    """(layout columns this pane is wide, whether it is the window's full height)."""
+    window = window or _window_cells()
+    if not window:
+        return 1, False
+    pane = pane or tuple(shutil.get_terminal_size((window[0] // FULL_WIDTH_COLUMNS, 40)))
+    width = window[0] / FULL_WIDTH_COLUMNS
+    return max(1, round(pane[0] / width)), pane[1] >= 0.8 * window[1]
+
+
+def _spare_columns() -> int:
+    """How many layout columns wide this pane is, judged from a four-column window."""
+    return pane_room()[0]
 
 
 def add_steps(
-    project: str, *, workers: int, preview: bool, spare: int
+    project: str, *, workers: int, preview: bool, spare: int, harness: str | None = None
 ) -> tuple[list, Cell, Column]:
     """Splits that build one column inside the current pane.
 
@@ -570,7 +601,7 @@ def add_steps(
     direction. Returns the splits, the top-left cell this pane then becomes
     itself, and the resolved column.
     """
-    col = column(project, workers=workers)
+    col = column(project, workers=workers, harness=harness)
     steps: list[list[str]] = []
     if spare > 1:
         steps.append(
@@ -631,9 +662,12 @@ def add_column(
     prog: str,
     next_pane: int | None = None,
     then: list[str] = (),
+    harness: str | None = None,
 ) -> int:
     spare = columns or _spare_columns()
-    steps, here, col = add_steps(spec, workers=workers, preview=preview, spare=spare)
+    steps, here, col = add_steps(
+        spec, workers=workers, preview=preview, spare=spare, harness=harness
+    )
     if next_pane is not None:
         steps = number_spare(steps, next_pane, then)
     if dry_run:
@@ -1113,6 +1147,20 @@ def main(argv=None) -> int:
                 names = ", ".join(col.name for col in columns)
                 print(f"ses layout: added {names} to the spare pane (use --new-tab for a tab)")
                 return 0
+        if os.name == "nt" and os.environ.get("WT_SESSION") and len(args.projects) == 1:
+            # Typed in leftover space (a full-height pane narrower than the window, such
+            # as a shell beside other columns): build the column here.
+            wide, tall = pane_room()
+            if tall and wide < FULL_WIDTH_COLUMNS:
+                return add_column(
+                    args.projects[0],
+                    workers=args.workers,
+                    preview=False,
+                    columns=wide,
+                    dry_run=False,
+                    prog="ses layout",
+                    harness=args.harness,
+                )
     if args.dry_run:
         print_plan(columns, steps, spare=max(0, FULL_WIDTH_COLUMNS - len(columns)))
         return 0
