@@ -281,12 +281,16 @@ def launch(payload: dict) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     source = payload.get("runner_source") or Path(__file__).read_text(encoding="utf-8")
     (folder / "runner.py").write_text(source, encoding="utf-8")
-    spec = {k: v for k, v in payload.items() if k != "runner_source"}
+    secret = payload.get("cuebook_token") or ""
+    spec = {k: v for k, v in payload.items() if k not in ("runner_source", "cuebook_token")}
     spec["folder"] = str(folder)
     _write_json(folder / "spec.json", spec)
     _write_json(folder / "status.json", {"id": job_id, "state": "starting", "at": time.time()})
     try:
-        return _launch_windows(folder, spec) if IS_WINDOWS else _launch_linux(folder, spec)
+        if IS_WINDOWS:
+            return _launch_windows(folder, spec, secret)
+        _hand_over_token(job_id, secret)
+        return _launch_linux(folder, spec)
     except Exception as exc:
         return _update_status(folder, state="failed", reason=f"launch failed: {exc}")
 
@@ -349,8 +353,65 @@ def _launch_linux(folder: Path, spec: dict) -> dict:
     )
 
 
-def _launch_windows(folder: Path, spec: dict) -> dict:
+CUEBOOK_ENV = "AISQ_CUEBOOK_TOKEN"
+
+
+def _token_file(job_id: str) -> Path | None:
+    """Linux: a RAM-backed handover file the job reads and deletes at start."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(runtime) / f"aisq-cuebook-{job_id}" if os.path.isdir(runtime) else None
+
+
+def _hand_over_token(job_id: str, secret: str) -> None:
+    path = _token_file(job_id) if secret else None
+    if path is None:
+        return  # no RAM-backed folder: the job runs without Cuebook rather than write a key to disk
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(secret)
+
+
+def _take_token(job_id: str) -> None:
+    """Move the handed-over token into this process's environment and delete the file."""
+    if IS_WINDOWS or os.environ.get(CUEBOOK_ENV):
+        return
+    path = _token_file(job_id)
+    if path is None or not path.exists():
+        return
+    try:
+        os.environ[CUEBOOK_ENV] = path.read_text(encoding="utf-8").strip()
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def cuebook_mcp_args() -> list[str]:
+    """Claude's --mcp-config for the project's ledger, when this job has a token and
+    ai-sessions is installed here. The token itself is in the environment, not argv."""
+    token = os.environ.get(CUEBOOK_ENV)
+    ses = shutil.which("ses") or shutil.which("sessions")
+    if not token or not ses:
+        return []
+    server = {"type": "stdio", "command": ses, "args": ["cuebook", "mcp"]}
+    return ["--mcp-config", json.dumps({"mcpServers": {"cuebook": server}})]
+
+
+def _task_env() -> dict:
+    env = dict(os.environ)
+    token = env.pop(CUEBOOK_ENV, "")
+    if token:
+        env["CUEBOOK_TOKEN"] = token
+    return env
+
+
+def _command_env() -> dict:
+    env = dict(os.environ)
+    env.pop(CUEBOOK_ENV, None)
+    return env
+
+
+def _launch_windows(folder: Path, spec: dict, secret: str = "") -> dict:
     argv = [sys.executable, "-u", str(folder / "runner.py"), "supervise", str(folder)]
+    env = dict(os.environ, **({CUEBOOK_ENV: secret} if secret else {}))
     base_flags = NO_WINDOW | 0x00000200  # CREATE_NEW_PROCESS_GROUP
     breakaway = 0x01000000  # CREATE_BREAKAWAY_FROM_JOB: survive the SSH session's job
     log = open(folder / "supervisor.log", "ab")
@@ -365,6 +426,7 @@ def _launch_windows(folder: Path, spec: dict) -> dict:
                     cwd=str(folder),
                     creationflags=flags,
                     close_fds=True,
+                    env=env,
                 )
                 _update_status(folder, breakaway=bool(flags & breakaway))
                 break
@@ -668,6 +730,7 @@ def run_job(folder: Path) -> int:
     for stream in (sys.stdout, sys.stderr):  # the log is UTF-8 whatever the locale says
         stream.reconfigure(encoding="utf-8", errors="replace")
     spec = _read_json(folder / "spec.json")
+    _take_token(spec["id"])
     work = Path(spec.get("cwd") or folder)
     if spec.get("kind") == "task":
         failure = preflight_read(spec, folder)
@@ -714,7 +777,13 @@ def _run_command(spec: dict, work: Path) -> int:
     command = spec["command"]
     # Hand our own (log file) handles down explicitly: on Windows a child given no
     # handles would write to its own hidden console instead of the log.
-    streams = dict(stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr, cwd=str(work))
+    streams = dict(
+        stdin=subprocess.DEVNULL,
+        stdout=sys.stdout,
+        stderr=sys.stderr,
+        cwd=str(work),
+        env=_command_env(),
+    )
     if spec.get("argv"):  # cloudwork run: exactly as given, no shell, in the caller's environment
         argv = resolve_argv(spec["argv"], str(work), os.environ.get("PATH"))
         try:
@@ -814,8 +883,9 @@ def _run_task(spec: dict, folder: Path, work: Path) -> int:
         return failure
     prompt = TASK_BRIEF.format(id=spec["id"], task=spec["task"].strip(), branch=branch)
     run = subprocess.run(
-        [claude, "-p", "--dangerously-skip-permissions", prompt],
+        [claude, "-p", "--dangerously-skip-permissions", *cuebook_mcp_args(), prompt],
         cwd=str(work),
+        env=_task_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
