@@ -10,6 +10,23 @@ described below.
 
 It runs as `sessions` on Linux and native Windows PowerShell.
 
+## New here: `ses onboard`
+
+```powershell
+ses onboard                              # the two-screen primer: machines, rules, sessions, queue, tasks
+ses onboard --role wrk --type build      # add a role's loop and a project type's workflow
+ses onboard --project lego               # the team's handles, its desk and finish-line doc
+ses onboard rules                        # one topic: env, rules, sessions, roles, messaging,
+                                         #   desk, queue, ledger, types, commands
+ses onboard commands                     # every ses and cloudwork command, one line each
+```
+
+The primer points to `~/AGENTS.md` and the agent-docs files rather than copying them;
+a referenced file or skill that is not there is shown as "(missing)" or "(not installed)".
+`commands` is generated from the installed parsers, so it never goes stale. The text is in
+`src/ai_sessions/onboard/*.md`. Sessions that ses launches with rules get one line
+pointing here.
+
 ## Start a session in a project
 
 A project has a short handle such as `lego` and one or more folders (normally Git

@@ -154,7 +154,7 @@ def main(argv: list[str]) -> int:
     read.add_argument("thread")
     read.add_argument("--after", type=int, default=0, help="Read sequences greater than this value")
     read.add_argument("--limit", type=int, default=100, help="Page size, 1-1000 (default 100)")
-    members = commands.add_parser("members")
+    members = commands.add_parser("members", help="Add or remove thread members")
     changes = members.add_subparsers(dest="action", required=True)
     add = changes.add_parser("add", help="Add existing session references; does not replay history")
     add.add_argument("thread")

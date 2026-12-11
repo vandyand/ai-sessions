@@ -317,14 +317,23 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="sessions")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("send", "reply"):
-        sub = commands.add_parser(command)
+        sub = commands.add_parser(
+            command,
+            help=(
+                "Message a running session by handle, slug or harness:id"
+                if command == "send"
+                else "Answer a message by its message ID"
+            ),
+        )
         sub.add_argument("target")
         content = sub.add_mutually_exclusive_group(required=True)
         content.add_argument("--message")
         content.add_argument("--message-file", type=Path)
         sub.add_argument("--from", dest="source")
         sub.add_argument("--json", action="store_true")
-    messaging = commands.add_parser("messaging")
+    messaging = commands.add_parser(
+        "messaging", help="Messaging setup: status, install, receipts and SSH hosts"
+    )
     messaging.add_argument(
         "action",
         choices=("status", "install", "uninstall", "receipt", "handles", "register", "ssh-helper"),
