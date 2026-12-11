@@ -2594,6 +2594,12 @@ def record_launch(
     }
     line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
     try:
+        from .cuebook import events as _cue
+
+        _cue.launch(session, tool, entry["cwd"], time.time())
+    except Exception:
+        pass
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             kept = [row for row in path.read_text(encoding="utf-8").splitlines() if row.strip()]

@@ -374,6 +374,12 @@ class RequestStore:
                     )
             snapshot.update(revision=snapshot["revision"] + 1, updated_at=current["updated_at"])
             self.store._write(db, snapshot)
+            try:
+                from ..cuebook import events as _cue
+
+                _cue.desk_request(name, snapshot.get("cwd", ""), action, current)
+            except Exception:
+                pass
             return current
 
     def open(self, name, request_id, actor, request, operation_id):

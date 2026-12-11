@@ -131,6 +131,25 @@ def launch_payload(record: store.Job, host) -> dict:
     )
 
 
+def cuebook_token(record: store.Job) -> str:
+    """The space token (``<writer key>.<space id>``) of the job's project, or "" when it
+    has no Cuebook space or the vault is unavailable. Never logged or stored."""
+    try:
+        from ..cuebook import binding, vault
+
+        project = binding.project_for_folder(record.cwd) if record.cwd else None
+        if project is None and record.owner_handle:
+            stem = record.owner_handle.split("-", 1)[0]
+            project = binding.project_named(stem)
+        found = binding.binding_for(project)
+        if not found:
+            return ""
+        values = vault.get_many([found["writer"], found["space_id"]])
+        return values[found["writer"]] + "." + values[found["space_id"]]
+    except Exception:  # noqa: BLE001 - a job without Cuebook still runs
+        return ""
+
+
 def apply_status(job: store.Job, status: dict, now: float | None = None) -> None:
     now = time.time() if now is None else now
     for key in (
@@ -692,6 +711,10 @@ def tick(
             result["started"].append((record.id, record.machine, "starting"))
             continue
         payload = launch_payload(record, host)
+        if record.kind == "task" and not host.paid:
+            token = cuebook_token(record)
+            if token:  # travels on the SSH stdin only; the runner keeps it out of spec.json
+                payload["cuebook_token"] = token
         try:
             status = call(host, "launch", payload, timeout=180)
         except Exception as exc:
@@ -766,6 +789,13 @@ def loop(interval: float = INTERVAL, generation: str = "") -> int:
                 tick(log=log, refresh=capability_cache.refresh_stale_async)
             except Exception:
                 log("pass failed:\n" + traceback.format_exc())
+            try:  # send spooled Cuebook events in the background (cheap when none wait)
+                from ..cuebook import ledger
+
+                if ledger.pending():
+                    ledger.drain_async()
+            except Exception:
+                pass
             active = any(job.state in store.ACTIVE for job in store.load().values())
             idle_since = time.time() if active else idle_since
             if time.time() - idle_since > IDLE_EXIT:

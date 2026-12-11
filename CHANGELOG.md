@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.49.0 — 2026-12-11
+
+- Cuebook ledger: ai-sessions records its own events in each bound project's space under `ses/events/`. These are Desk question revisions, Desk decision versions, queue job results (resource use and Modal/Colab cost), queue alerts, role assignments and launches. Each event is a one-sentence observation with details attached. Events go to a local spool first and the dispatcher sends them in order, so they survive Cuebook being offline, and a resend never makes a duplicate.
+- Queue agent tasks on any machine get their project's `cuebook` MCP server. The dispatcher sends the space token only on the SSH stdin. The runner keeps it out of `spec.json`: on Windows it passes it straight to the job's environment, and on Linux through a RAM-only file the job deletes as it starts. Command jobs never get it.
+
 ## 3.48.0 — 2026-12-11
 
 - Cuebook (QBook) is each project's ledger. `ses project add` creates the project's Cuebook space, a worker key and a `ses/`-only key, all kept in the DevSecrets vault, and seeds `<project>/plan` (`--no-cuebook` skips this). Existing projects get a space the first time a session starts in them.
