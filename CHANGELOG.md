@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.56.1 — 2026-12-11
+
+- `cloudwork machines setup` updates ai-sessions on Windows machines over SSH again: pip no longer checks PATH, which failed on links Windows does not trust over SSH (WinError 448).
+- `cloudwork machines` no longer lists grok's unknown sign-in as a problem; grok has no sign-in check, and the table still shows `login?`.
+
 ## 3.56.0 — 2026-12-11
 
 - `ses layout SPEC` now fills the newest spare pane with room, instead of opening a new tab. Use `--new-tab` to force a tab. Spare panes opened before this version don't take requests.
