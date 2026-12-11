@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.62.1 — 2026-12-11
+
+- Queue: a status read (such as `cloudwork status` or a controller's poll) made while the dispatcher is still starting a job no longer marks it lost because its folder does not exist yet. One SC2 job was marked lost this way and then ran anyway.
+
 ## 3.62.0 — 2026-12-11
 
 - Colab: a job pinned to one pool (`--where colab-a` or `--where colab-b`) stays on that pool when allocation fails: it tries its next `--gpu-type`, then waits and retries the same pool. Before, it widened to any Colab pool, which moved work onto an account its project meant to keep free. `--where colab` still means any pool.
