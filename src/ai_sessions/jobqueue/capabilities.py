@@ -383,7 +383,8 @@ def problems(name: str, entry: dict | None, latest: dict) -> list[str]:
             )
         if harness != "ai-sessions" and info.get("signed_in") is False:
             out.append(f"{name}: {harness} not signed in: {sign_in_step(name, harness)}")
-        elif harness != "ai-sessions" and info.get("signed_in") is None:
+        elif harness not in ("ai-sessions", "grok") and info.get("signed_in") is None:
+            # grok has no sign-in check; the table's login? already says so.
             out.append(f"{name}: {harness} sign-in unknown: {sign_in_step(name, harness)}")
     if missing:
         out.append(
@@ -532,7 +533,16 @@ def plan_setup(name: str, entry: dict, latest: dict, wanted: list[str]) -> list[
                 step["argv"] = [exe, "update"]
             elif method == "venv" and info.get("venv"):
                 py = _venv_python(info["venv"], os_name)
-                step["argv"] = [py, "-m", "pip", "install", "-q", "--upgrade", AI_SESSIONS_SPEC]
+                step["argv"] = [
+                    py,
+                    "-m",
+                    "pip",
+                    "install",
+                    "-q",
+                    "--no-warn-script-location",
+                    "--upgrade",
+                    AI_SESSIONS_SPEC,
+                ]
             elif method == "pipx":
                 step["argv"] = ["pipx", "install", "--force", AI_SESSIONS_SPEC]
             elif method == "uv-tool":
