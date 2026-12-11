@@ -1180,6 +1180,18 @@ class HandleStore:
                 ).fetchone()
             )
 
+    def project_for_handle(self, handle):
+        """The project handle owning a session handle such as ``sc2-wrk-2``, or None."""
+        with self._connection(readonly=True) as connection:
+            if connection is None:
+                return None
+            row = connection.execute(
+                "SELECT p.handle FROM handle_logicals l JOIN handle_projects p "
+                "ON p.id=l.project_id WHERE l.handle=? COLLATE NOCASE",
+                (handle,),
+            ).fetchone()
+            return row[0] if row else None
+
     def set_session(self, item, value):
         value = _validate(value)
         self.ensure([item])
@@ -1255,6 +1267,12 @@ class HandleStore:
                 (project["id"], role, chosen, owner),
             )
             self._annotate(connection, item, owner)
+        try:
+            from .cuebook import events as _cue
+
+            _cue.role(item, project["handle"], role, item.handle)
+        except Exception:
+            pass
         return item.handle
 
     def link(self, source, target):

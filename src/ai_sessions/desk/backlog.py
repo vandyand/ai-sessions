@@ -45,7 +45,7 @@ def record(db, snapshot, *, imported=False, note=None):
         version = hashlib.sha256(
             json.dumps([decision, details, note], sort_keys=True).encode()
         ).hexdigest()
-        db.execute(
+        inserted = db.execute(
             "INSERT OR IGNORE INTO decision_history VALUES (?,?,?,?,?,?,?,?)",
             (
                 snapshot["name"],
@@ -57,7 +57,16 @@ def record(db, snapshot, *, imported=False, note=None):
                 "imported" if imported else decision["status"],
                 note,
             ),
-        )
+        ).rowcount
+        if inserted and not imported:
+            try:
+                from ..cuebook import events as _cue
+
+                _cue.decision(
+                    snapshot["name"], snapshot.get("cwd", ""), decision, version, note, now
+                )
+            except Exception:
+                pass
         db.execute(
             "INSERT INTO decision_lifecycle VALUES (?,?,?,?,?,?) "
             "ON CONFLICT(desk,key) DO UPDATE SET content_hash=excluded.content_hash,"

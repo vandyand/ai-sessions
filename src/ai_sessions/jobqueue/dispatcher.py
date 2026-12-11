@@ -766,6 +766,13 @@ def loop(interval: float = INTERVAL, generation: str = "") -> int:
                 tick(log=log, refresh=capability_cache.refresh_stale_async)
             except Exception:
                 log("pass failed:\n" + traceback.format_exc())
+            try:  # send spooled Cuebook events in the background (cheap when none wait)
+                from ..cuebook import ledger
+
+                if ledger.pending():
+                    ledger.drain_async()
+            except Exception:
+                pass
             active = any(job.state in store.ACTIVE for job in store.load().values())
             idle_since = time.time() if active else idle_since
             if time.time() - idle_since > IDLE_EXIT:

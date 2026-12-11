@@ -178,6 +178,12 @@ def record_alert(job: Job, kind: str, text: str, at: float) -> None:
     )
     with open(_dir() / "history.jsonl", "a", encoding="utf-8") as handle:
         handle.write(json.dumps(line) + "\n")
+    try:
+        from ..cuebook import events as _cue
+
+        _cue.job_alert(job, kind, text, at)
+    except Exception:
+        pass
 
 
 def record_history(job: Job) -> None:
@@ -213,3 +219,9 @@ def record_history(job: Job) -> None:
             line.update(cost_estimate_usd=job.cost_estimate)
     with open(_dir() / "history.jsonl", "a", encoding="utf-8") as handle:
         handle.write(json.dumps(line) + "\n")
+    try:
+        from ..cuebook import events as _cue
+
+        _cue.job_result(job, line["at"])
+    except Exception:
+        pass
