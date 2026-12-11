@@ -442,6 +442,27 @@ def cmd_cancel(args, call=remote.call) -> int:
     return 0
 
 
+def cmd_hold(args) -> int:
+    if args.prefix:
+        if len(args.prefix) < 3:
+            raise SystemExit("cloudwork hold: give at least 3 characters of the job id prefix")
+        store.set_hold(args.prefix, not args.release)
+        if not args.release:
+            dispatcher.wake()
+    current = store.holds()
+    if args.prefix:
+        print(f"{'released' if args.release else 'holding'} {args.prefix}")
+    if not current:
+        print("no holds")
+        return 0
+    queued = [j for j in store.load().values() if j.state == "queued"]
+    for prefix, at in sorted(current.items()):
+        n = sum(1 for j in queued if j.id.startswith(prefix))
+        since = time.strftime("%I:%M %p", time.localtime(at)).lstrip("0")
+        print(f"held: {prefix}*  since {since}, {n} queued job(s) waiting")
+    return 0
+
+
 def _pick_hosts(names: list[str]) -> dict:
     hosts = machine_config.load()
     unknown = [n for n in names if n not in hosts]
