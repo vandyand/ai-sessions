@@ -203,7 +203,8 @@ listed: "(skipped: pro lacks uv)".
 controller that mostly waits on Colab or Modal, may start on a free machine even
 when its measured CPU load is over the ceiling or another job holds a
 reservation. Each machine takes up to 4 such jobs at once. They still need
-budget and measured free memory. Give a controller `--cpu 0.5` (or less) so it is
+budget and memory; one reserving 1G or less (3.60.0+) is checked against memory
+actually free under the ceiling, not against other jobs' reservations. Give a controller `--cpu 0.5` (or less) so it is
 not stuck behind heavy work; don't use it for jobs that really compute.
 
 ## Paid GPUs: Colab

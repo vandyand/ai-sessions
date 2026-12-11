@@ -684,6 +684,11 @@ def tick(
             )
         except Exception as exc:  # an unreadable cap holds nothing back; say so
             log(f"project caps unreadable: {exc}")
+    free_now = {}
+    for name, probe in probes.items():
+        if name in hosts and "error" not in probe:
+            info = load_of(hosts[name].spec, probe)
+            free_now[name] = max(0.0, info["ceiling_mem"] - info["mem_used"])
     plan = scheduler.plan(
         [_sched_job(j) for j in waiting],
         [_sched_job(j) for j in running],
@@ -697,6 +702,7 @@ def tick(
         costs,
         caps,
         paid_rates(hosts, waiting, running),
+        free_now=free_now,
     )
     pinned: list[tuple[store.Job, str]] = []
     with store.transaction() as current:

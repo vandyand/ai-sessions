@@ -45,6 +45,9 @@ DEFAULT_AGING_MINUTES = 30.0
 # per machine. Budget and memory still apply.
 LIGHT_CPU = 0.5
 LIGHT_SLOTS = 4
+# A controller reserving at most this much memory is checked against memory actually free
+# under the ceiling (``free_now``), not against other jobs' reservations.
+LIGHT_MEM_MB = 1024
 OVERDUE_GRACE = 60.0  # seconds
 OVERDUE_STRETCH = 1.25
 OVERDUE_ALERT = 1.5  # the owner gets one message when a job runs this many times its estimate
@@ -283,6 +286,7 @@ def plan(
     costs: dict[str, dict[str, float]] | None = None,
     caps: dict[str, Gate] | None = None,
     rates: dict[str, dict[str, float]] | None = None,
+    free_now: dict[str, float] | None = None,
 ) -> Plan:
     """Decide starts and reservations for one dispatcher pass.
 
@@ -300,7 +304,10 @@ def plan(
     monthly cap on that provider; a project without one is not capped.
     ``rates`` (paid machine -> job id -> spend per hour) holds a machine with ``max_rate``
     to that much spend per hour across its running jobs.
+    ``free_now`` (machine -> MB of memory actually free under its ceiling) lets a small
+    controller (LIGHT_MEM_MB) start while reservations, not real use, fill the memory.
     """
+    free_now = dict(free_now or {})
     result = Plan()
     by_name = {m.name: m for m in machines}
     gates = dict(gates or {})
@@ -364,7 +371,11 @@ def plan(
         if real is None:
             return "unreachable"
         slot = is_light(job) and not machine.paid and light[machine.name] < LIGHT_SLOTS
-        if job.need.mem > real.mem + 1e-9 or (job.need.cpu > real.cpu + 1e-9 and not slot):
+        small = slot and job.need.mem <= LIGHT_MEM_MB
+        mem_ok = job.need.mem <= real.mem + 1e-9 or (
+            small and job.need.mem <= free_now.get(machine.name, 0.0) + 1e-9
+        )
+        if not mem_ok or (job.need.cpu > real.cpu + 1e-9 and not slot):
             return "load"
         if machine.name in reserved and not slot:
             at, spare = reserved[machine.name]
@@ -462,6 +473,8 @@ def plan(
                 reserved[name] = (at, spare - job.need)
             if is_light(job):
                 light[name] += 1
+            if name in free_now:
+                free_now[name] -= job.need.mem
             if machine.paid:
                 count[name] += 1
                 burn[name] += rate(job, machine)
