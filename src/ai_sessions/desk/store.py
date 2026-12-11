@@ -664,6 +664,12 @@ class Store:
                         "AND NOT(status='claimed' AND started_at>?)",
                         (name, key, fingerprint, time.time() - ENRICHMENT_LEASE_SECONDS),
                     )
+        try:  # after the commit: the observer's reading, recorded as inferred, never as fact
+            from ..cuebook import events as _cue
+
+            _cue.observer_digest(snapshot)
+        except Exception:
+            pass
         return snapshot
 
     def decision_history(self, name, *, limit=100, offset=0):

@@ -46,9 +46,14 @@ def _segment(text: str) -> str:
     return "_" if text in {".", ".."} else text
 
 
-def node_id(kind: str, source_id: str) -> str:
+PREFIXES = ("events", "inferred")  # ses/events: what happened; ses/inferred: LLM readings
+
+
+def node_id(kind: str, source_id: str, prefix: str = "events") -> str:
+    if prefix not in PREFIXES:
+        raise ValueError(f"unknown ledger prefix {prefix!r}")
     parts = [_segment(p) for p in str(source_id).split("/") if p.strip()] or ["_"]
-    value = "/".join(["ses", "events", _segment(kind), *parts])
+    value = "/".join(["ses", prefix, _segment(kind), *parts])
     if len(value) > 256:
         digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
         value = value[:239].rstrip("/") + "-" + digest
@@ -134,7 +139,9 @@ def _clean(value):
     return value
 
 
-def emit(project_ref, kind, source_id, data=None, at=None, note=None) -> str | None:
+def emit(
+    project_ref, kind, source_id, data=None, at=None, note=None, prefix="events"
+) -> str | None:
     """Spool one event for the caller's bound project; returns its node id or None."""
     try:
         if not binding.enabled():
@@ -147,9 +154,11 @@ def emit(project_ref, kind, source_id, data=None, at=None, note=None) -> str | N
         note = str(note or data.pop("note", "") or f"{kind} {source_id}")[:1000]
         ext = _clean(json.loads(json.dumps(data, default=str)))
         ext.update(kind=kind, source=str(source_id), project=project)
+        if prefix == "inferred":
+            ext["inferred"] = True
         node = {
             "type": "Source",
-            "id": node_id(kind, source_id),
+            "id": node_id(kind, source_id, prefix),
             "schema": "cue.observation@1",
             "t": client.now_iso(at),
             "data": {"note": note, "ext": ext},

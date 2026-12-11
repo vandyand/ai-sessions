@@ -89,6 +89,32 @@ def cmd_mcp(args) -> int:
     return main(args.project)
 
 
+def cmd_import_beads(args) -> int:
+    from . import beads_import
+
+    project = binding.project_named(args.project)
+    if project is None and not args.dry_run:
+        raise SystemExit(f"ses cuebook: no project {args.project!r}")
+    try:
+        report = beads_import.run(
+            project or args.project,
+            os.path.abspath(args.source),
+            dry_run=args.dry_run,
+            open_only=args.open_only,
+            limit=args.limit,
+            say=(lambda line: print(line, file=sys.stderr)) if args.json else print,
+        )
+    except beads_import.BeadsError as error:
+        raise SystemExit(f"ses cuebook import-beads: {error}") from None
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(beads_import.summary(report))
+    if report.get("error_count") or not report.get("verify", {"ok": True})["ok"]:
+        return 1
+    return 0
+
+
 def _ses() -> str:
     return shutil.which("ses") or shutil.which("sessions") or "ses"
 
@@ -145,6 +171,17 @@ def main(argv: list[str]) -> int:
     mcp = actions.add_parser("mcp", help="The stdio MCP server Claude Code and Codex start")
     mcp.add_argument("--project", default="")
     mcp.set_defaults(func=cmd_mcp)
+    beads = actions.add_parser(
+        "import-beads",
+        help="Copy a Beads project's issues into the project's plan (reruns skip what is there)",
+    )
+    beads.add_argument("project")
+    beads.add_argument("--from", dest="source", required=True, help="the Beads project folder")
+    beads.add_argument("--dry-run", action="store_true", help="build and check, no network")
+    beads.add_argument("--open-only", action="store_true", help="issues not closed (+ targets)")
+    beads.add_argument("--limit", type=int, default=None, help="at most N issues (+ targets)")
+    beads.add_argument("--json", action="store_true")
+    beads.set_defaults(func=cmd_import_beads)
     install = actions.add_parser(
         "install", help="Register the cuebook MCP server for Claude Code and Codex (user scope)"
     )

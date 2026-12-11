@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.50.0 — 2026-12-11
+
+- Desk observer readings go into the project's Cuebook space under `ses/inferred/digest/<desk>/r<revision>`, marked `inferred`. A reading is the observer's interpretation, not a fact. A supervisor or Andrew promotes it by writing the real node and citing it.
+- `ses cuebook import-beads PROJECT --from FOLDER` copies a Beads project into the project's Cuebook plan. Issues become steps at `<project>/beads/<id>`, with parent-child links as `partOf` and blocks links as `after`. Closed issues get a `done` step, and comments, history and memories become observations. Running it again skips what is already there and adds only new issues and completions. After each run it checks the counts. `--dry-run` makes no network calls, and `--open-only` imports the open work first.
+
 ## 3.49.0 — 2026-12-11
 
 - Cuebook ledger: ai-sessions records its own events in each bound project's space under `ses/events/`. These are Desk question revisions, Desk decision versions, queue job results (resource use and Modal/Colab cost), queue alerts, role assignments and launches. Each event is a one-sentence observation with details attached. Events go to a local spool first and the dispatcher sends them in order, so they survive Cuebook being offline, and a resend never makes a duplicate.
