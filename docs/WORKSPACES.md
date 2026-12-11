@@ -53,7 +53,8 @@ the same from any pane; `--dry-run` on `add` and `spare` prints the plan.
 
 `ses layout SPEC...` run from any pane fills the newest spare pane that is
 wide enough for its columns, instead of opening a tab. It opens a new tab only
-when no spare has room, or with `--new-tab` (or `--new-window`, `--take-over`,
+when no spare has room and the pane you typed in is not leftover space (a
+full-height pane narrower than the window, which is filled in place, 3.60.0+), or with `--new-tab` (or `--new-window`, `--take-over`,
 `--preview`). Spare panes opened before 3.56.0 don't take requests; reopen the
 layout once.
 

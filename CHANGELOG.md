@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.60.0 — 2026-12-11
+
+- `ses layout SPEC` typed in leftover space (a full-height pane narrower than the window, such as a shell beside other columns) builds the column in that pane, keeping extra width as a spare, instead of opening a new tab. Order: a spare pane with room, then this pane, then a new tab. Windows Terminal cannot list a tab's panes, so the pane's own width and height (against the window's) decide.
+
 ## 3.59.0 — 2026-12-11
 
 - Colab spend: a job that ran while another job ran on the same pool no longer counts the account's whole balance drop as its own cost; it counts its run time at the pool's hourly rate. Ended jobs with no measured cost count that estimate, not their full expected cost. Concurrent batches had been overcounted many times over (one SC2 batch showed 2.88 units for a real 0.18).
