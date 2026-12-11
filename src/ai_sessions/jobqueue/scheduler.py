@@ -110,6 +110,7 @@ class Job:
     allow_paid: bool = False  # --allow-paid: auto may use a paid provider
     max_usd: float = 0.0  # --max-usd: refuse a paid start whose worst case costs more; 0 = none
     project: str = ""  # the owner's project, for per-project caps on paid providers
+    avoid: tuple = ()  # paid pools that just failed to allocate this job's GPU
 
 
 @dataclass(frozen=True)
@@ -209,6 +210,8 @@ def eligible(
     of them) decides whether a GPU job needs a paid machine."""
     if not where_matches(job.where, machine):
         return f"--where {job.where}"
+    if machine.name in job.avoid:
+        return f"{machine.name} could not allocate {job.gpu_type or 'it'}"
     if machine.paid:
         if not pinned_to(job.where, machine) and not job.allow_paid:
             if not needs_paid(job, machines or []):

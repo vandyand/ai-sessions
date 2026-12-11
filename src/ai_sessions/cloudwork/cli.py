@@ -673,7 +673,8 @@ def _paid_flags(group) -> None:
         metavar="TYPE",
         help="the GPU type a paid provider should give the job. Colab: T4, L4, A100, H100; "
         "Modal: T4, L4, A10G, L40S, A100-40GB, A100-80GB, H100 (implies --gpu 1; default: "
-        "the cheapest with --vram)",
+        "the cheapest with --vram). A list such as T4,L4 is an order of preference: when "
+        "Colab cannot allocate one, the job tries the other Colab pool, then the next type",
     )
     group.add_argument(
         "--allow-paid",

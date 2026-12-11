@@ -61,6 +61,7 @@ def _sched_job(job: store.Job) -> scheduler.Job:
         allow_paid=job.allow_paid,
         max_usd=float(job.max_usd or 0.0),
         project=providers.cap_project(job.owner_handle, job.project),
+        avoid=tuple(job.avoid or ()),
     )
 
 
@@ -158,6 +159,43 @@ def apply_status(job: store.Job, status: dict, now: float | None = None) -> None
     if state in store.FINAL:
         job.ended = job.ended or time.time()
     job.state = state
+
+
+ALLOC_RETRIES = 6  # allocation failures one job may retry elsewhere
+
+
+def retry_allocation(job: store.Job, hosts: dict, status: dict) -> bool:
+    """Requeue a paid job its pool could not allocate (nothing ran): first on another pool
+    of the same provider, then with its next --gpu-type choice. False when it is out of
+    options; the job then fails with the reason, naming the pools it tried."""
+    if status.get("retry") != "allocation" or job.state not in ("starting", "running"):
+        return False
+    host = hosts.get(job.machine)
+    group = host.spec.group if host else ""
+    tried = [*job.avoid, job.machine]
+    if not group or job.alloc_retries >= ALLOC_RETRIES:
+        job.avoid = tried
+        return False
+    others = [h.name for h in hosts.values() if h.spec.group == group and h.name not in tried]
+    note = f"{status.get('reason') or 'no runtime'} on {job.machine}; "
+    if others:
+        job.avoid = tried
+        note += f"trying {' or '.join(others)}"
+    elif job.gpu_fallback:
+        job.gpu_type, job.gpu_fallback = job.gpu_fallback[0], list(job.gpu_fallback[1:])
+        job.avoid = []
+        note += f"trying {job.gpu_type}"
+    else:
+        job.avoid = tried
+        return False
+    if job.where == job.machine:  # pinned to a pool: any pool of its provider will do
+        job.where = group
+    job.state, job.machine, job.started, job.ended = "queued", "", 0.0, 0.0
+    job.reason, job.exit_code, job.app_id = "", None, ""
+    job.cost_estimate = job.cost_actual = None
+    job.waiting = note
+    job.alloc_retries += 1
+    return True
 
 
 def queue_use(jobs) -> scheduler.Res:
@@ -495,7 +533,12 @@ def tick(
             job = current.get(job_id)
             if job is None or job.state in store.FINAL:
                 continue
+            if retry_allocation(job, hosts, status):
+                log(f"{job.id}: {job.waiting}")
+                continue
             apply_status(job, status)
+            if job.state in store.FINAL and len(job.avoid) > 1:
+                job.reason += f" (tried {', '.join(job.avoid)})"
             if job.state in store.FINAL:
                 finished.append(job)
                 if status.get("leak"):

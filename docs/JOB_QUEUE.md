@@ -73,7 +73,7 @@ cloudwork start --where WHERE [--name NAME] [--cpu N] [--mem SIZE] [--minutes M]
 | `--ref` | branch, tag or commit the clone checks out | origin default |
 | `--owner` | session address to notify | the submitting session |
 | `--replace` | reuse the name of a job that already ended | off |
-| `--gpu-type` | GPU type for a paid provider (Colab: `T4`, `L4`, `A100`, `H100`; Modal: `T4`, `L4`, `A10G`, `L40S`, `A100-40GB`, `A100-80GB`, `H100`); implies `--gpu 1` | cheapest with `--vram` |
+| `--gpu-type` | GPU type for a paid provider (Colab: `T4`, `L4`, `A100`, `H100`; Modal: `T4`, `L4`, `A10G`, `L40S`, `A100-40GB`, `A100-80GB`, `H100`); implies `--gpu 1`. A list such as `T4,L4` is an order of preference: when Colab returns HTTP 503 or has no capacity before the job starts, the job is queued again on the other Colab pool, then with the next type (up to 6 retries); `--where colab-b` widens to any Colab pool for this | cheapest with `--vram` |
 | `--allow-paid` | `auto` may use a paid provider (Colab first) when no free machine can start the job now | off |
 | `--max-usd` | refuse a Modal start whose worst case costs more (Colab is held by its unit floor) | none |
 | `--input` | small file or folder for a paid job (`$AISQ_INPUTS`): Modal 512M on its Volume, Colab 20M inside its script; repeatable | none |
