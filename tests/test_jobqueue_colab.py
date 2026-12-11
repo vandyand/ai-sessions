@@ -572,3 +572,147 @@ class MachinesFileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PaidRunTests(ColabCase):
+    """`cloudwork run` on a paid pool: it launches through the provider, not the SSH map,
+    and any failure on the way marks the job failed (never left "starting")."""
+
+    def run_paid(self, pick="colab-b", first_hosts=None, call=None):
+        from ai_sessions.jobqueue import commands, remote
+
+        loads = []
+
+        def load():  # the first load (at submit) predates the pool the dispatcher picks
+            loads.append(1)
+            if len(loads) == 1 and first_hosts is not None:
+                return first_hosts()
+            return all_hosts()
+
+        def sleep(seconds):  # the dispatcher's turn
+            with store.transaction() as jobs:
+                for job in jobs.values():
+                    if job.state == "queued":
+                        job.state, job.machine, job.started = "starting", pick, time.time()
+
+        args = cli.build_parser().parse_args(
+            ["run", "--where", "colab", "--gpu-type", "T4", "--minutes", "2", "--mem", "1G",
+             "--name", "pr1", "--", "python", "-c", "print(1)"]
+        )  # fmt: skip
+        out, err = io.BytesIO(), io.StringIO()
+        with patch.object(machines, "load", load), redirect_stderr(err):
+            code = commands.cmd_run(
+                args, call=call or remote.call, stream=remote.stream, sleep=sleep, out=out
+            )
+        return code, out.getvalue().decode("utf-8", "replace"), err.getvalue()
+
+    def test_run_on_a_pool_added_while_queued_reaches_done(self):
+        def before_pool_b():
+            hosts = all_hosts()
+            hosts.pop("colab-b")
+            return hosts
+
+        code, out, err = self.run_paid(first_hosts=before_pool_b)
+        job = store.load()["pr1"]
+        self.assertEqual((code, job.state, job.machine), (0, "done", "colab-b"), err)
+        self.assertIn("hello from fake colab", out)
+        run = next(c for c in self.calls() if "run" in c and "cw-pr1" in c)
+        self.assertEqual(run[:2], ["--config", "sessions-b.json"])
+
+    def test_launch_errors_mark_the_job_failed_with_the_reason(self):
+        code, _, err = self.run_paid(pick="colab-gone")
+        job = store.load()["pr1"]
+        self.assertEqual((code, job.state), (1, "failed"))
+        self.assertIn("colab-gone", job.reason)
+
+        def broken(host, op, payload, timeout=120):
+            raise RuntimeError("provider exploded")
+
+        store.update("pr1", state="cancelled")
+        code, _, err = self.run_paid(call=broken)
+        job = store.load()["pr1"]
+        self.assertEqual((code, job.state), (1, "failed"))
+        self.assertIn("provider exploded", job.reason)
+        self.assertIn("provider exploded", err)
+
+
+class ProviderEnvTests(unittest.TestCase):
+    POLLUTED = {
+        "PYTHONPATH": "C:/proj/src",
+        "PYTHONHOME": "C:/py",
+        "VIRTUAL_ENV": os.path.abspath("proj-venv"),
+        "UV_PROJECT_ENVIRONMENT": "x",
+        "CONDA_PREFIX": os.path.abspath("conda-env"),
+        "AI_SESSIONS_KEEP_ME": "1",
+    }
+
+    def test_cli_env_drops_the_callers_python_environment(self):
+        venv_bin = os.path.join(self.POLLUTED["VIRTUAL_ENV"], "Scripts")
+        path = os.pathsep.join([venv_bin, "C:/Windows"])
+        with patch.dict(os.environ, dict(self.POLLUTED, PATH=path)):
+            envs = {
+                "colab": colab_provider.cli_env(),
+                "modal": modal_provider.cli_env({"secrets": ["MODAL_TOKEN_ID"]}),
+            }
+        for name, env in envs.items():
+            for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"):
+                self.assertNotIn(key, env, name)
+            self.assertFalse([k for k in env if k.startswith("CONDA_")], name)
+            self.assertEqual(env["AI_SESSIONS_KEEP_ME"], "1")
+            self.assertEqual(env["PYTHONIOENCODING"], "utf-8")
+            path_value = next(v for k, v in env.items() if k.upper() == "PATH")
+            self.assertNotIn(venv_bin, path_value)
+            self.assertIn("C:/Windows", path_value)
+        self.assertEqual(envs["modal"]["AISQ_MODAL_SECRETS"], "MODAL_TOKEN_ID")
+
+    def test_gate_reason_carries_the_cli_error_tail(self):
+        result = type("R", (), {"stdout": "", "stderr": "Traceback\n  ...\nImportError: rpds"})
+        self.assertEqual(colab_provider.output_tail(result), "Traceback ... ImportError: rpds")
+        with patch.object(colab_provider, "usage", side_effect=ValueError("odd reply")):
+            gate = colab_provider.gate(dict(colab_provider.DEFAULT_ENTRY), 0.0, log=lambda m: 0)
+        self.assertEqual(gate.room, 0.0)
+        self.assertIn("odd reply", gate.text)
+
+
+def _colab_installed() -> bool:
+    if os.environ.get("AI_SESSIONS_COLAB_CLI"):
+        return False
+    try:
+        colab_provider.colab_python()
+    except colab_provider.ColabError:
+        return False
+    import shutil
+
+    return shutil.which("colab") is not None
+
+
+@unittest.skipUnless(_colab_installed(), "the real colab tool is not installed (CI)")
+class RealColabEnvTests(unittest.TestCase):
+    """Runs the real `colab usage` (read-only, no session) for both pools with a PYTHONPATH
+    that holds a broken `rpds`, as a caller's project venv would."""
+
+    def test_colab_usage_survives_a_polluted_caller_environment(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "rpds").mkdir()
+            (Path(tmp) / "rpds" / "__init__.py").write_text(
+                "raise ImportError('fake broken rpds (test pollution)')\n", encoding="utf-8"
+            )
+            with patch.dict(os.environ, {"PYTHONPATH": tmp, "VIRTUAL_ENV": tmp}):
+                control = subprocess.run(
+                    [*colab_provider.cli_argv("default"), "usage"],
+                    capture_output=True, text=True, timeout=90, env=dict(os.environ),
+                    stdin=subprocess.DEVNULL, creationflags=colab_provider.NO_WINDOW,
+                )  # fmt: skip
+                self.assertIn("fake broken rpds", control.stderr)  # the pollution is real
+                for profile in ("default", "b"):
+                    result = subprocess.run(
+                        [*colab_provider.cli_argv(profile), "usage"],
+                        capture_output=True, text=True, timeout=90,
+                        env=colab_provider.cli_env(), stdin=subprocess.DEVNULL,
+                        creationflags=colab_provider.NO_WINDOW,
+                    )  # fmt: skip
+                    print(f"\n[{profile}] exit {result.returncode}: {result.stdout.strip()}")
+                    self.assertEqual(result.returncode, 0, result.stderr[-500:])
+                    self.assertIn("Current balance", result.stdout)

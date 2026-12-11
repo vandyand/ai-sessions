@@ -826,6 +826,20 @@ def _finish_run(job_id: str, status: dict) -> store.Job:
     return job
 
 
+def _fail_run(job_id: str, reason: str) -> store.Job:
+    """Mark a `cloudwork run` job failed (never leave it "starting", which holds its name)."""
+    with store.transaction() as jobs:
+        job = jobs[job_id]
+        if job.state not in store.FINAL:
+            job.state, job.reason, job.ended = "failed", reason[:500], time.time()
+            job.notified_state = job.state
+    try:
+        store.record_history(job)
+    except OSError:
+        pass
+    return job
+
+
 def _cancel_run(job_id: str, launched_on, call) -> None:
     with store.transaction() as jobs:
         job = jobs.get(job_id)
@@ -924,9 +938,21 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
                 sleep(POLL)
                 continue
             break  # starting: our turn
-        host = hosts[job.machine]
+        try:
+            # Reload: machines.json may have gained a machine (a new Colab pool) while we
+            # waited, and the dispatcher may have picked it. Paid machines are answered
+            # through their provider by remote.call / remote.stream.
+            host = machine_config.load().get(job.machine) or hosts.get(job.machine)
+            if host is None:
+                raise RuntimeError(f"machine {job.machine!r} is not in machines.json")
+            status = call(host, "launch", _run_payload(job, host), timeout=180)
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            job = _fail_run(job_id, f"launch on {job.machine} failed: {exc}")
+            print(f"cloudwork run: {job_id} {job.state}: {job.reason}", file=sys.stderr)
+            return exit_code(job)
         launched_on = host
-        status = call(host, "launch", _run_payload(job, host), timeout=180)
         with store.transaction() as jobs:
             dispatcher.apply_status(jobs[job_id], status)
             jobs[job_id].started = time.time()
@@ -935,12 +961,24 @@ def cmd_run(args, call=remote.call, stream=remote.stream, sleep=time.sleep, out=
             print(f"cloudwork run: {job_id} {job.state}: {job.reason}", file=sys.stderr)
             return exit_code(job)
         final = {}
-        for kind, data in stream(host, "follow", {"id": job_id}):
-            if kind == "out":
-                out.write(data)
-                out.flush()
-            else:
-                final = data
+        try:
+            for kind, data in stream(host, "follow", {"id": job_id}):
+                if kind == "out":
+                    out.write(data)
+                    out.flush()
+                else:
+                    final = data
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            # The job was launched and the dispatcher keeps tracking it; say how to follow.
+            print(
+                f"cloudwork run: lost the output stream of {job_id} on {host.name} ({exc}); "
+                f"it keeps running: cloudwork log {job_id}, cloudwork cancel {job_id}",
+                file=sys.stderr,
+            )
+            dispatcher.wake()
+            return 1
         job = _finish_run(job_id, final)
         if job.state != "done":
             detail = f" ({job.reason})" if job.reason else ""

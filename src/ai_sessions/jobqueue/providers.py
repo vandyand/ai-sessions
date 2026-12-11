@@ -9,7 +9,59 @@ log)``, ``settle(entry, now)``, ``summary(name, entry, jobs, fresh)`` and
 
 from __future__ import annotations
 
+import os
+
 KINDS = ("modal", "colab")
+
+# Variables that point a Python at another environment's packages. A caller running
+# `cloudwork run` from a project venv, uv run or conda would otherwise hand them to the
+# provider CLI's own Python (the colab tool's 3.14), which then imports mismatched
+# compiled packages (an rpds ImportError from `colab usage`).
+PYTHON_ENV_VARS = frozenset(
+    {
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTHONSTARTUP",
+        "PYTHONUSERBASE",
+        "PYTHONEXECUTABLE",
+        "PYTHONSAFEPATH",
+        "PYTHONNOUSERSITE",
+        "PYTHONPLATLIBDIR",
+        "VIRTUAL_ENV",
+        "VIRTUAL_ENV_PROMPT",
+        "__PYVENV_LAUNCHER__",
+    }
+)
+PYTHON_ENV_PREFIXES = ("UV_", "CONDA_", "PIP_", "PIXI_", "POETRY_")
+
+
+def tool_env(base: dict | None = None, **extra: str) -> dict:
+    """The environment for a provider CLI: ``base`` (os.environ) without the caller's
+    Python environment variables, and without PATH entries inside that venv or conda
+    prefix, plus ``extra``."""
+    base = dict(os.environ if base is None else base)
+    prefixes = [
+        os.path.normcase(os.path.abspath(base[k]))
+        for k in ("VIRTUAL_ENV", "CONDA_PREFIX")
+        if base.get(k)
+    ]
+    env = {
+        k: v
+        for k, v in base.items()
+        if k.upper() not in PYTHON_ENV_VARS and not k.upper().startswith(PYTHON_ENV_PREFIXES)
+    }
+    path_key = next((k for k in env if k.upper() == "PATH"), None)
+    if path_key and prefixes:
+        kept = [
+            part
+            for part in env[path_key].split(os.pathsep)
+            if not any(
+                os.path.normcase(os.path.abspath(part)).startswith(prefix) for prefix in prefixes
+            )
+        ]
+        env[path_key] = os.pathsep.join(kept)
+    env.update(extra)
+    return env
 
 
 def module(kind_or_host):

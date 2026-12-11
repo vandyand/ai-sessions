@@ -247,7 +247,11 @@ def cli_argv(profile: str = "default") -> list[str]:
 
 
 def cli_env() -> dict:
-    return dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    """os.environ for the colab tool, without the caller's venv/uv/conda Python variables
+    (providers.tool_env): the tool has its own Python and packages."""
+    from .providers import tool_env
+
+    return tool_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
 
 
 def run_cli(
@@ -304,11 +308,16 @@ def usage(now: float | None = None, max_age: float = USAGE_MAX_AGE, profile="def
         if match:
             found[key] = float(match.group(1))
     if result.returncode != 0 or "balance" not in found:
-        err = " ".join(text.split())[-300:]
-        raise ColabError(f"colab usage failed (exit {result.returncode}): {err}")
+        raise ColabError(f"colab usage failed (exit {result.returncode}): {output_tail(result)}")
     report = dict(found, at=now)
     _write(_usage_path(profile), report)
     return report
+
+
+def output_tail(result, limit: int = 200) -> str:
+    """The end of a CLI's stderr (else stdout), one line: where a traceback's error is."""
+    text = " ".join((result.stderr or "").split()) or " ".join((result.stdout or "").split())
+    return text if len(text) <= limit else "..." + text[-limit:]
 
 
 def session_name(job_id: str) -> str:
@@ -543,12 +552,12 @@ def gate(entry: dict, running_worst: float, now: float | None = None, log=print)
     floor = float(entry.get("floor_units", 50))
     try:
         report = usage(now, profile=profile_of(entry))
-    except ColabError as exc:
-        log(f"colab usage unreadable: {exc}")
-        return Gate(
-            0.0, f"Colab balance unreadable ({str(exc)[:120]}); holding Colab jobs", "units"
-        )
-    balance = float(report["balance"])
+        balance = float(report["balance"])
+    except Exception as exc:  # unreadable balance: hold, never spend blind
+        detail = str(exc) or type(exc).__name__
+        detail = detail if len(detail) <= 240 else "..." + detail[-240:]
+        log(f"colab usage unreadable ({profile_of(entry)}): {detail}")
+        return Gate(0.0, f"Colab balance unreadable ({detail}); holding Colab jobs", "units")
     room = balance - floor - running_worst
     text = (
         f"balance {balance:.2f} CU - running jobs up to {running_worst:.2f} CU, floor {floor:g} CU"
