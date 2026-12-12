@@ -842,15 +842,36 @@ def _task_executable(harness: str) -> str | None:
 
 
 def preflight_read(spec: dict, folder: Path) -> int:
-    """Before cloning: can this machine read the repo at all? Seconds, not an agent run."""
+    """Check that the target can read the repo and run the task before cloning."""
+    harness = spec.get("task_harness") or "claude"
+    executable = _task_executable(harness)
+    if harness == "opencode" and executable:
+        try:
+            help_result = subprocess.run(
+                [executable, "run", "--help"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                **_quiet(),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return _fail_preflight(folder, "could not check the installed OpenCode CLI")
+        if help_result.returncode or not re.search(
+            r"(?m)^[ \t]*--standalone(?:[ \t]|$)", help_result.stdout
+        ):
+            return _fail_preflight(
+                folder, "queued tasks require OpenCode 2 with 'opencode run --standalone'"
+            )
     probe = _git(["ls-remote", spec["repo"], "HEAD"], folder, check=False, timeout=60)
     if probe.returncode != 0:
         return _fail_preflight(
             folder,
             f"repo preflight: cannot read {spec['repo']}: {_short(probe.stderr)}",
         )
-    harness = spec.get("task_harness") or "claude"
-    if not _task_executable(harness):
+    if not executable:
         return _fail_preflight(
             folder, f"{harness} is not installed or not on PATH on this machine", code=127
         )

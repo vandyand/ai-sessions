@@ -91,8 +91,10 @@ GitHub origin (push what it needs first).
 origin into the job folder, creates branch `job/ID` (from `--ref` if given),
 runs the agent headless, commits changes with the submitter's Git identity,
 and pushes `job/ID`. Claude is the default. Use `--harness opencode` to use
-OpenCode, optionally with `--model PROVIDER/MODEL`. The target needs the
-selected harness, its model credentials, and Git push access. The job
+OpenCode 2, optionally with `--model PROVIDER/MODEL`. The scheduler skips
+hosts with a known OpenCode 1.x install, and the runner checks for `opencode run
+--standalone` before probing the repo. The target needs the selected harness,
+its model credentials, and Git push access. The job
 summary includes the tail of the agent's reply. `cloudwork pull ID` fetches
 the branch into `--cwd`.
 
@@ -625,7 +627,7 @@ library only, like the runner) to each machine: one SSH round trip per
 machine, all machines in parallel, 120 seconds at most each. It gathers:
 
 - OS, CPUs, RAM, free disk on the job volume, GPU and VRAM (`nvidia-smi`);
-- per harness (claude, codex, grok, sessions/ai-sessions): installed, path,
+- per harness (claude, codex, grok, opencode, sessions/ai-sessions): installed, path,
   version, how it was installed (npm, native, standalone, grok installer,
   venv, pipx, uv tool), signed in, and usage-limit state (always "unknown":
   no harness has a cheap signal yet);
@@ -647,7 +649,7 @@ Search PATH: a login shell's PATH on Linux (`bash -lc`) plus `~/.local/bin`,
 `%LOCALAPPDATA%\Programs\ai-sessions\Scripts`.
 
 Latest versions are looked up on this PC at most once a day and cached in
-`latest_versions.json`: claude and codex with `npm view`, grok with
+`latest_versions.json`: claude, codex, and opencode with `npm view`, grok with
 `grok update --check --json` (the target's own answer is preferred),
 ai-sessions from `__version__` on GitHub `main`.
 

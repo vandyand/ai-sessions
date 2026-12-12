@@ -275,6 +275,11 @@ def latest_for(name: str, info: dict, latest: dict) -> str:
     return (info or {}).get("latest") or latest.get(name, "")
 
 
+def _legacy_opencode(info: dict) -> bool:
+    version = _parts(info.get("version") or "")
+    return bool(version and version[0] < 2)
+
+
 # ---------------------------------------------------------------- what a machine can do
 
 
@@ -282,13 +287,15 @@ def satisfied(entry: dict | None) -> frozenset | None:
     """Capabilities a cached probe allows for routing, or None for an unknown machine.
 
     A pre-OpenCode probe leaves that harness eligible until a refreshed check or
-    the runner's executable check establishes whether it is installed.
+    the runner's preflight establishes whether it can run managed tasks.
     """
     if not entry or not entry.get("ok"):
         return None
     have = {"opencode"} if _opencode_unprobed(entry) else set()
     for name in HARNESSES:
         info = (entry.get("harnesses") or {}).get(name) or {}
+        if name == "opencode" and _legacy_opencode(info):
+            continue
         if info.get("installed") and info.get("signed_in") is not False:
             have.add(name)
     git = entry.get("git") or {}
@@ -345,6 +352,11 @@ def why_missing(name: str, need: str, entry: dict | None) -> str:
         info = (entry.get("harnesses") or {}).get(need) or {}
         if not info.get("installed"):
             return f"{need} not installed (`cloudwork machines setup {name} --harness {need}`)"
+        if need == "opencode" and _legacy_opencode(info):
+            return (
+                f"queued tasks require OpenCode 2 (found {info['version']}). "
+                f"Run `cloudwork machines setup {name} --harness opencode`"
+            )
         return f"{need} not signed in ({sign_in_step(name, need, entry)})"
     if need == "git-push":
         return f"git push not configured ({push_fix(name, entry)})"
@@ -398,7 +410,9 @@ def problems(name: str, entry: dict | None, latest: dict) -> list[str]:
                 missing.append(harness)
             continue
         newest = latest_for(harness, info, latest)
-        if behind(info.get("version", ""), newest):
+        if harness == "opencode" and _legacy_opencode(info):
+            out.append(f"{name}: {why_missing(name, harness, entry)}")
+        elif behind(info.get("version", ""), newest):
             out.append(
                 f"{name}: {harness} {info.get('version')} is behind {newest} "
                 f"(`cloudwork machines setup {name} --harness {harness}`)"

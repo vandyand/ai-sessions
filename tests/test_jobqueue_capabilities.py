@@ -169,6 +169,13 @@ class ProbeHelperTests(unittest.TestCase):
 
 
 class CapabilityTests(unittest.TestCase):
+    def test_opencode_task_requires_v2_when_the_host_version_is_known(self):
+        legacy = entry(harnesses={"opencode": {"installed": True, "version": "1.18.21"}})
+        current = entry(harnesses={"opencode": {"installed": True, "version": "2.4.1"}})
+        self.assertNotIn("opencode", capabilities.satisfied(legacy))
+        self.assertIn("opencode", capabilities.satisfied(current))
+        self.assertIn("OpenCode 2", capabilities.why_missing("legacy", "opencode", legacy))
+
     def test_satisfied_and_missing(self):
         have = capabilities.satisfied(entry())
         self.assertTrue({"claude", "codex", "ai-sessions", "git", "git-push", "uv"} <= have)
@@ -551,6 +558,24 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("existing", overlay["mcp"]["servers"])
         self.assertEqual(overlay["mcp"]["servers"]["cuebook"]["command"], ["ses", "cuebook", "mcp"])
         self.assertNotIn("fixture-token", kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
+
+    def test_open_code_task_checks_managed_run_support_before_git(self):
+        spec = {"id": "queue-proof", "task_harness": "opencode", "repo": "unused"}
+        with (
+            patch.object(runner, "_task_executable", return_value="opencode"),
+            patch.object(runner.subprocess, "run") as process,
+            patch.object(runner, "_git") as git,
+        ):
+            process.return_value.returncode = 0
+            process.return_value.stdout = "opencode run [message]\n  --model MODEL"
+            self.assertEqual(runner.preflight_read(spec, self.folder), runner.PREFLIGHT_FAILED)
+            self.assertFalse(git.called)
+            result = json.loads((self.folder / "result.json").read_text(encoding="utf-8"))
+            self.assertIn("OpenCode 2", result["reason"])
+            process.return_value.stdout = "opencode run [message]\n  --standalone   private"
+            git.return_value.returncode = 0
+            self.assertEqual(runner.preflight_read(spec, self.folder), 0)
+            self.assertEqual(process.call_args.args[0], ["opencode", "run", "--help"])
 
     def test_unreadable_repo_fails_in_seconds_with_reason(self):
         spec = {"id": "t1", "kind": "task", "repo": str(self.folder / "missing.git"), "task": "x"}

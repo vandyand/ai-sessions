@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.9 — 2026-12-12
+
+- Cloudwork routes managed OpenCode jobs to compatible hosts and checks for `opencode run --standalone` before probing the Git remote.
+
 ## 3.64.8 — 2026-12-12
 
 - Layouts can fill a registered spare pane while carrying `--harness`, `--model`, and `--workers` across all requested columns. Spares accept requests from their own installation.
