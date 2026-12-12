@@ -41,6 +41,7 @@ ses project remove-folder lego C:\notes\lego        # stop matching that folder
 ses project dissolve lego --yes                    # move its sessions to Unfiled, remove it
 ses new claude --project lego                      # new Claude session: lego-ses-N
 ses new codex -p lego --role wrk                   # new Codex worker: lego-wrk-N
+ses new opencode -p lego --role wrk --model openrouter/qwen/qwen4-35b-a3b
 ses new grok -p lego -- --permission-mode bypassPermissions   # native options after --
 ses list lego                                      # the project's sessions
 ses project find starcraft                         # which project is that session in?
@@ -57,6 +58,9 @@ projects own the folder, or none does and it is not a Git repository, or it is y
 folder with no project, the session is **Unfiled** (handle `unf`, such as `unf-ses-3`);
 `ses project move SESSION --to HANDLE` files it. A Git repository nobody owns still gets
 a project of its own. `--role` is `sup`, `mgr`, `wrk` or `ses` (the default).
+
+Managed OpenCode sessions require OpenCode 2. The `--model` selection is saved
+on the new conversation. See [OpenCode in ai-sessions](docs/OPENCODE_PARITY.md).
 
 `ses project list` is sorted by last use and shows each project's newest session and its
 folders. It counts human-facing sessions (ones a person typed into) and shows agent
@@ -391,16 +395,12 @@ answers and decide what to do.
 
 ## What is written, and when
 
-Resuming a session in the harness that recorded it is a read: `sessions` runs
-`codex resume ID`, `claude --resume ID`, or `opencode --session ID` against the original ID.
-Sessions at rest are never rewritten by `sessions`, and no transcript is ever edited in place.
-
-Only three actions write to provider storage:
+Same-harness resume opens the original native ID. Explicit actions can change
+provider storage.
 
 - **Rename** (`r`) appends a `custom-title` record for Claude or a `thread_name` record for Codex.
-  OpenCode has no rename command, so its adapter performs one bounded, transactional update of the
-  exact existing session title and verifies the row afterward; semantic checkpoints exclude this
-  metadata-only change.
+  OpenCode 2 updates the exact title through its local session API and verifies
+  it in SQLite. The title is separate from the transcript checkpoint.
 - **Upgrading stored sessions** lets the recording harness modernize its own storage before a
   native resume, and only when that harness asks for it. Codex rejects rewind and prompt editing
   on a session recorded before its paginated thread history, so resuming one first runs Codex's
@@ -410,9 +410,10 @@ Only three actions write to provider storage:
   upgrade still permits resume but rewind remains unavailable until migration succeeds.
 - **Bridging** creates a *new* native target session. Claude and Codex receive new session files;
   OpenCode receives export JSON through its official `import` command. The source remains read-only.
+- **Compression, restore and deletion** change the selected native session or
+  archive. The available actions depend on the harness and storage format.
 
-Everything else — hiding, sort order, per-session harness preference — stays in this
-utility's own `state.json`.
+Hiding, sort order, and per-session harness preference stay in `state.json`.
 
 ## Cross-harness resume
 

@@ -21,7 +21,7 @@ ses desk view elev-sup
 Either command can be first: each initializes the Desk and starts or attaches to
 one background observer. An existing Desk resumes its most recently updated saved
 conversation, regardless of the supervisor's harness. A new Desk uses the target's
-harness. Use `--claude`, `--codex`, or `--grok` to choose a different conversation;
+harness. Use `--claude`, `--codex`, `--grok`, or `--opencode` to choose a different conversation;
 if recency cannot be determined, specify one explicitly. The briefing uses Haiku
 independently. The first briefing prepares in parallel, so opening the
 conversation does not wait for a model response. Closing either pane leaves the
@@ -45,7 +45,11 @@ In an adjacent terminal pane:
 sessions desk view my-project
 ```
 
-`open` uses the current pane and preserves a native conversation per harness. Repeat the same command to resume it. Each open supplies the project-agent instructions again, including after an interrupted first startup. Claude and Codex have separate conversation histories; switching `--tool` starts/resumes the other history, while both read the same briefing. This first version does not automatically transpile the human conversation between harnesses. `sesres` uses the existing managed native-launch mechanism.
+`open` uses the current pane and preserves a separate native conversation for
+each harness. Repeat the command to resume it. Each launch supplies the
+project-agent instructions again, including after an interrupted first startup.
+Switching `--tool` starts or resumes that harness's conversation with the same
+Desk briefing. Use `sesres` to restart the managed session.
 
 The project conversation runs in the desk folder so it can read the briefing. Its instructions identify the actual project directory and operational supervisor. Native permission settings remain in force. No bypass flags are added.
 
