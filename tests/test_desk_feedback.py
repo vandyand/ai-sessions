@@ -1,6 +1,8 @@
 """Desk feedback from a long-running desk: citations, freshness, sources, answer hints."""
 
 import json
+import sqlite3
+import time
 
 import pytest
 
@@ -131,7 +133,6 @@ def test_human_messages_skip_agents_hooks_and_old_turns(tmp_path):
 
 
 def test_check_saves_hints_only_for_answers_after_the_question(tmp_path, monkeypatch):
-    import time
     from datetime import datetime, timezone
 
     path = tmp_path / "sup.jsonl"
@@ -183,3 +184,70 @@ def test_check_saves_hints_only_for_answers_after_the_question(tmp_path, monkeyp
     assert answer_check.load(store, "demo")["hints"] == hints
     assert not answer_check.due(store, "demo", now=now + 60)
     assert answer_check.flag(hints["jev_backup"]).startswith("Possibly answered ")
+
+
+def test_answer_check_reads_only_visible_human_turns_in_each_opencode_session(
+    tmp_path, monkeypatch
+):
+    database = tmp_path / "opencode.db"
+    now = time.time()
+    at = int(now * 1000)
+    with sqlite3.connect(database) as db:
+        db.executescript("""
+            CREATE TABLE session_v2 (id TEXT PRIMARY KEY, revert TEXT);
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+                time_created INTEGER, data TEXT
+            );
+        """)
+        db.executemany(
+            "INSERT INTO session_v2 VALUES (?,?)",
+            [("supervisor", '{"messageID":"reverted"}'), ("desk", None), ("unrelated", None)],
+        )
+        db.executemany(
+            "INSERT INTO session_message VALUES (?,?,?,?,?,?)",
+            [
+                (ident, session, kind, seq, timestamp, json.dumps({"text": text}))
+                for ident, session, kind, seq, timestamp, text in [
+                    ("early", "supervisor", "user", 1, at - 90_000_000, "Old answer"),
+                    ("typed", "supervisor", "user", 2, at + 1000, "Yes, run the backup"),
+                    ("msg_" + "a" * 26, "supervisor", "user", 3, at + 2000, "Loop prompt"),
+                    (
+                        "peer",
+                        "supervisor",
+                        "user",
+                        4,
+                        at + 3000,
+                        "[ai-sessions message from a teammate session]\nApproved",
+                    ),
+                    ("reverted", "supervisor", "user", 5, at + 4000, "Withdrawn answer"),
+                    ("desk-typed", "desk", "user", 1, at + 5000, "Use today's snapshot"),
+                    ("assistant", "desk", "assistant", 2, at + 6000, "Assistant text"),
+                    ("unrelated", "unrelated", "user", 1, at + 7000, "Another session"),
+                ]
+            ],
+        )
+    source = {"tool": "opencode", "storage": str(database)}
+    store = Store(tmp_path / "desks")
+    store.create("demo", [dict(source, session_id="supervisor")], str(tmp_path))
+    monkeypatch.setattr(
+        "ai_sessions.desk.observer._desk_sources",
+        lambda snapshot: [dict(source, session_id="desk")],
+    )
+    monkeypatch.setattr(answer_check, "_label", lambda source: source["session_id"])
+    monkeypatch.setattr(
+        "ai_sessions.desk.backlog.audit",
+        lambda snapshot: [{"key": "backup", "summary": "Run the backup?", "flags": []}],
+    )
+
+    def runner(prompt):
+        messages = json.loads(prompt.split("\n", 1)[1])["human_messages"]
+        assert [(row["session"], row["text"]) for row in messages] == [
+            ("supervisor", "Yes, run the backup"),
+            ("desk", "Use today's snapshot"),
+        ]
+        return {"answers": [{"key": "backup", "message": 1, "quote": "Yes, run the backup"}]}
+
+    hints = answer_check.check(store, "demo", runner=runner, now=now + 60)
+    assert hints["backup"]["session"] == "supervisor"
+    assert answer_check.load(store, "demo")["hints"] == hints

@@ -29,6 +29,32 @@ def contains(db: sqlite3.Connection, session_id: str) -> bool:
     )
 
 
+def recent_human_prompts(db, session_id, *, since_ms, limit, max_chars):
+    # Managed peer deliveries and loop ticks use a 26-character SHA-256 prefix
+    # as their native ID. They otherwise have the same shape as a typed prompt.
+    return db.execute(
+        """
+        WITH source AS (
+            SELECT json_extract(revert, '$.messageID') AS reverted_id
+            FROM session_v2 WHERE id=?
+        )
+        SELECT message.time_created, substr(json_extract(message.data, '$.text'), 1, ?)
+        FROM session_message AS message CROSS JOIN source
+        WHERE message.session_id=? AND message.type='user' AND message.time_created>=?
+          AND (source.reverted_id IS NULL OR message.seq < (
+              SELECT seq FROM session_message WHERE session_id=message.session_id
+                AND id=source.reverted_id
+          ))
+          AND NOT (length(message.id)=30 AND substr(message.id,1,4)='msg_'
+                   AND substr(message.id,5) NOT GLOB '*[^0-9a-f]*')
+          AND CASE WHEN json_valid(message.data) THEN json_type(message.data, '$.text') END='text'
+        ORDER BY message.time_created DESC, message.id DESC
+        LIMIT ?
+        """,
+        (session_id, max_chars, session_id, since_ms, limit),
+    ).fetchall()
+
+
 def export_payload(legacy: dict) -> dict:
     """Convert the common text-only bridge representation to a v2 transcript."""
     info = legacy["info"]

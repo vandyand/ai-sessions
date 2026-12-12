@@ -11,8 +11,11 @@ answer. A match is only a hint: the person confirms it with `ses desk dismiss`.
 from __future__ import annotations
 
 import json
+import math
 import os
+import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -131,6 +134,7 @@ def human_messages(storage, since: float) -> list[tuple[float, str]]:
 
 
 def _sources(snapshot) -> list[dict]:
+    from ..harnesses.desk_observer import context_unit
     from .observer import _desk_sources
 
     chosen = list(snapshot.get("sources", [])[:1])
@@ -138,8 +142,42 @@ def _sources(snapshot) -> list[dict]:
         chosen.extend(_desk_sources(snapshot))
     except Exception:
         pass
-    # Formats this reader does not know simply yield no messages.
-    return [s for s in chosen if str(s.get("storage", "")).endswith(".jsonl")]
+    return [
+        source
+        for source in chosen
+        if source.get("storage")
+        and (
+            context_unit(source.get("tool")) == "messages"
+            or str(source["storage"]).endswith(".jsonl")
+        )
+    ]
+
+
+def _source_messages(source, since):
+    from ..harnesses.desk_observer import context_unit
+
+    storage = source["storage"]
+    if context_unit(source["tool"]) != "messages":
+        return human_messages(storage, since)
+
+    from ..harnesses import opencode, opencode_v2
+
+    try:
+        with closing(opencode._connect_existing(Path(storage))) as db:
+            rows = opencode_v2.recent_human_prompts(
+                db,
+                source["session_id"],
+                since_ms=math.ceil(since * 1000),
+                limit=MAX_MESSAGES,
+                max_chars=MAX_CHARS + 512,
+            )
+    except (OSError, sqlite3.Error):
+        return []
+    return [
+        (at / 1000, text[:MAX_CHARS])
+        for at, raw in rows
+        if (text := raw.strip()) and not text.startswith(NOT_HUMAN)
+    ]
 
 
 def _label(source) -> str:
@@ -166,9 +204,7 @@ def check(store, name, *, runner=None, now=None) -> dict:
         messages = []
         for source in _sources(snapshot):
             label = _label(source)
-            messages.extend(
-                (at, label, text) for at, text in human_messages(source["storage"], since)
-            )
+            messages.extend((at, label, text) for at, text in _source_messages(source, since))
         messages = sorted(messages)[-MAX_MESSAGES:]
         if messages:
             questions = [
