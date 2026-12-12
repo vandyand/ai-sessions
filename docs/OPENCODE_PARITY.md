@@ -40,6 +40,12 @@ ses layout 'inference:desk / sup view / w1 w2' --harness opencode --model openro
 | Cuebook | `ses cuebook install` registers the stdio proxy in OpenCode v2's user configuration. Queued tasks use OpenCode v2's `mcp.servers` configuration and pass the project token through the process environment. Live Qwen turns in both paths called the real proxy against an isolated test endpoint and returned the marker from its tool response. |
 | Cloudwork | `--needs opencode` filters by host capability, and the runner checks for OpenCode 2's `run --standalone` option before contacting the repo. A live queued OpenCode task used Qwen to write a fixture, recorded its reply in the native database, and pushed its job branch to a disposable local Git remote. The base branch retained its original commit. An isolated upgrade from dispatcher 3.63.1 to 3.64.8 preserved the PID of a simulated Colab client and collected its output. |
 
+OpenCode displays peer messages using its native conversation renderer. The
+public TUI plugin API has slots for the composer and side panel. A compact
+inline peer preview would need a message-rendering slot or a custom OpenCode
+build. [OpenCode 2.4.1 plugin API](https://www.npmjs.com/package/@opencode/plugin/v/2.4.1),
+[OpenCode 2.5.1 plugin API](https://www.npmjs.com/package/@opencode/plugin/v/2.5.1).
+
 For background Desk inference through OpenCode, set `AI_SESSIONS_DESK_BACKEND=opencode`
 with `OPENROUTER_API_KEY` available to the worker process. The default model for
 this backend is Qwen 4 35B A3B. The native API runs without tools. Desk
