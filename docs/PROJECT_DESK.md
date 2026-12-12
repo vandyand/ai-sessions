@@ -184,9 +184,23 @@ there is no required manual observer-stop step.
 
 ## Observation and costs
 
-The default summarizer is `claude -p --model haiku` using the CLI's existing authentication. It has no tools, MCP servers, custom hooks, skills or session persistence. It does not log in, read credentials itself, send operational messages, approve actions or edit source transcripts. It consumes the active Claude account's plan/API allowance; it is not free. Override the model for the current process with `AI_SESSIONS_DESK_MODEL`, for example `sonnet`. This initial implementation does not automatically escalate models or use Luna.
+The default summarizer is Claude Haiku using the CLI's existing authentication.
+Set `AI_SESSIONS_DESK_MODEL` to override it for the current process.
 
-The observer reads bounded windows of plain Claude/Codex JSONL: at most 256 KiB per source, then at most 12,000 characters of user/assistant text, plus previous synthesis. It records cursors and source coverage. Tool output is excluded; compressed/non-JSONL storage is unsupported. Initial/omitted history is marked partial. Thus the review is a useful running synthesis, not a full overnight audit or independent evidence of completion. A large initial replay/backfill is a later improvement.
+Set `AI_SESSIONS_DESK_BACKEND=opencode` with a process-scoped
+`OPENROUTER_API_KEY` before starting a Desk worker to use OpenCode 2 for
+review synthesis, decision details, answer hints, and clarification. Its default
+model is `openrouter/qwen/qwen4-35b-a3b`. It sends the selected excerpts to
+OpenRouter through OpenCode's stateless generation API. For file-backed
+clarification, the model plans bounded reads, the Desk's read-only project
+reader gathers the excerpts, and a second call answers from that evidence.
+The Desk's existing citation and decision-status checks apply to both backends.
+
+The observer uses up to 12,000 characters of user and assistant text per source
+for a regular update, plus the previous synthesis. Claude and Codex use bounded
+JSONL windows. OpenCode 2 uses native SQLite message sequences and semantic
+checkpoints. The observer records source coverage and marks initial or omitted
+history as partial. Tool results are excluded.
 
 Observer-inferred questions are preserved if omitted from model output and remain
 background only. Explicit coordinator requests are stored independently; observer

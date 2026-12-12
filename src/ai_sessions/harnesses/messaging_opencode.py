@@ -165,13 +165,10 @@ def _read_ready(process, ready):
 
 
 @contextmanager
-def launch_owner(executable, session_id, cwd, environment):
+def launch_server(executable, cwd, environment):
+    """Yield the endpoint, password, process, and environment for a private server."""
     password = secrets.token_urlsafe(32)
-    env = dict(
-        environment if environment is not None else os.environ,
-        OPENCODE_PASSWORD=password,
-        OPENCODE_SESSION_ID=session_id,
-    )
+    env = dict(environment if environment is not None else os.environ, OPENCODE_PASSWORD=password)
     with subprocess.Popen(
         [executable, "serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"],
         cwd=cwd,
@@ -184,25 +181,14 @@ def launch_owner(executable, session_id, cwd, environment):
         ready = queue.Queue()
         threading.Thread(target=_read_ready, args=(process, ready), daemon=True).start()
         try:
-            endpoint = json.loads(ready.get(timeout=15))["url"]
+            try:
+                endpoint = json.loads(ready.get(timeout=15))["url"]
+            except (KeyError, queue.Empty, json.JSONDecodeError) as error:
+                raise ValueError("OpenCode private server did not report readiness") from error
             url = urlsplit(endpoint)
             if url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port:
                 raise ValueError("OpenCode did not bind its private IPv4 loopback server")
-            with tempfile.TemporaryDirectory(prefix="ais-opencode-") as temp:
-                address = (
-                    rf"\\.\pipe\ais-opencode-{secrets.token_hex(16)}"
-                    if os.name == "nt"
-                    else str(Path(temp) / "ais-opencode.sock")
-                )
-                with Listener(address) as listener:
-                    owner = Owner(endpoint.rstrip("/"), password, session_id, listener, process)
-                    threading.Thread(target=owner.serve, daemon=True).start()
-                    try:
-                        yield owner, env
-                    finally:
-                        owner.loop.stop()
-        except (KeyError, queue.Empty, json.JSONDecodeError) as error:
-            raise ValueError("OpenCode private server did not report readiness") from error
+            yield endpoint.rstrip("/"), password, process, env
         finally:
             process.stdin.close()  # Native --stdio lease ends on EOF.
             try:
@@ -210,3 +196,24 @@ def launch_owner(executable, session_id, cwd, environment):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=3)
+
+
+@contextmanager
+def launch_owner(executable, session_id, cwd, environment):
+    owner_env = dict(
+        environment if environment is not None else os.environ, OPENCODE_SESSION_ID=session_id
+    )
+    with launch_server(executable, cwd, owner_env) as (endpoint, password, process, env):
+        with tempfile.TemporaryDirectory(prefix="ais-opencode-") as temp:
+            address = (
+                rf"\\.\pipe\ais-opencode-{secrets.token_hex(16)}"
+                if os.name == "nt"
+                else str(Path(temp) / "ais-opencode.sock")
+            )
+            with Listener(address) as listener:
+                owner = Owner(endpoint, password, session_id, listener, process)
+                threading.Thread(target=owner.serve, daemon=True).start()
+                try:
+                    yield owner, env
+                finally:
+                    owner.loop.stop()

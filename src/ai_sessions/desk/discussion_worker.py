@@ -113,10 +113,11 @@ def clarify(store, name, job, stop=None, runner=None):
     with tempfile.TemporaryDirectory(prefix="desk-clarification-") as directory:
         audit = Path(directory) / "excerpts.json"
         config = None
+        project_reader = None
         from .read_context import Reader
 
         try:
-            Reader(snapshot["cwd"])
+            project_reader = Reader(snapshot["cwd"], audit)
             executable = Path(sys.executable)
             if sys.platform == "win32" and executable.with_name("pythonw.exe").exists():
                 executable = executable.with_name("pythonw.exe")
@@ -155,6 +156,7 @@ def clarify(store, name, job, stop=None, runner=None):
                 system=SYSTEM,
                 output_schema=schema,
                 read_context=config,
+                project_reader=project_reader,
             )
         )
         backend._check_stop(stop)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.64.1 — 2026-12-12
+
+- Desk answer hints read typed replies from OpenCode supervisor and Desk sessions. Peer messages, recurring prompts, and reverted turns are excluded.
+- Desk review synthesis, decision details, answer hints, and clarification can use OpenCode with Qwen through OpenRouter. File-backed clarification uses the Desk's audited read-only project reader.
+
 ## 3.64.0 — 2026-12-12
 
 - OpenCode 2 joins managed sessions. Use it for project workers, supervisors, Desk conversations, peer messaging, and recurring prompts. Discovery, bridge imports, and resume use the native session ID.

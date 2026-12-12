@@ -39,6 +39,12 @@ try {
 | Cuebook | `ses cuebook install` registers the stdio proxy in OpenCode v2's user configuration. Queued tasks use OpenCode v2's `mcp.servers` configuration and pass the project token through the process environment. Live Qwen turns in both paths called the real proxy against an isolated test endpoint and returned the marker from its tool response. |
 | Cloudwork | `--needs opencode` filters by host capability. A live queued OpenCode task used Qwen to write a fixture, recorded its reply in the native database, and pushed its job branch to a disposable local Git remote. The base branch retained its original commit. |
 
+For background Desk inference through OpenCode, set `AI_SESSIONS_DESK_BACKEND=opencode`
+with `OPENROUTER_API_KEY` available to the worker process. The default model for
+this backend is Qwen 4 35B A3B. The native API runs without tools. Desk
+clarifications use the existing bounded file reader to gather project excerpts
+before sending the final prompt.
+
 For the live validation, the model was `openrouter/qwen/qwen4-35b-a3b`. OpenRouter rejected OpenCode's default requested output allowance with a 402. An isolated configuration limited this model to 128 output tokens for the probes. The validation read the assistant's persisted messages from the native database and checked the requested markers.
 
 If you compressed a session with an earlier OpenCode candidate, restore that

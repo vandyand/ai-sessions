@@ -738,7 +738,7 @@ def _refresh(store, name, *, runner=None, stop=None):
             "decision_window_offset": before.get("observation", {}).get(
                 "decision_window_offset", 0
             ),
-            "limitations": "Bounded plain JSONL history; tool results excluded. "
+            "limitations": "Bounded transcript context with tool results excluded. "
             "Initial history and reset/gap coverage are partial; synthesis is attributed.",
         }
         overview = None

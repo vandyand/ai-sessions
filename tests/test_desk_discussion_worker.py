@@ -79,6 +79,45 @@ def test_one_off_reply_is_saved_without_changing_status(desk):
     assert snap["decisions"][0]["status"] == "pending"
 
 
+def test_opencode_clarification_answers_from_audited_project_file(desk, monkeypatch):
+    from ai_sessions.harnesses import opencode_inference
+
+    project = Path(desk.get("fixture")["cwd"])
+    (project / "feature.py").write_text('MODE = "sandbox"\n', encoding="utf-8")
+    monkeypatch.setenv("AI_SESSIONS_DESK_BACKEND", "opencode")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-key")
+    monkeypatch.setattr(opencode_inference, "native_executable", lambda: "test-opencode")
+    calls = []
+
+    def generate(executable, prompt, stop, **options):
+        assert executable == "test-opencode"
+        calls.append(options["deadline"])
+        if len(calls) == 1:
+            assert set(options["schema"]["required"]) == {"reads", "searches"}
+            return json.dumps({"reads": [{"path": "feature.py", "start_line": 1}], "searches": []})
+        payload = json.loads(prompt.split("\n", 2)[2])
+        assert [e["text"] for e in payload["evidence"] if e["id"] == "code1"] == [
+            'MODE = "sandbox"'
+        ]
+        return json.dumps(
+            {
+                "reply": "The mode is sandbox [code1].",
+                "updated_details": None,
+                "question_for_agent": None,
+            }
+        )
+
+    monkeypatch.setattr(opencode_inference, "_generate", generate)
+    submit(desk)
+    worker.process_once(desk, "fixture")
+    snapshot = desk.get("fixture")
+    saved = snapshot["decision_discussion"]["ask"][-1]
+    assert saved["status"] == "complete"
+    assert "sandbox [code1]" in saved["reply"]
+    assert snapshot["decisions"][0]["status"] == "pending"
+    assert len(calls) == 2 and calls[0] == calls[1]
+
+
 def test_offline_then_uncertain_delivery_is_never_retried(desk, monkeypatch):
     desk.bind_agent("fixture", "claude", "desk-agent", "exact-home")
     submit(desk, "decision")
