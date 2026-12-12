@@ -1,0 +1,45 @@
+# OpenCode in ai-sessions
+
+The live checks used OpenCode 2.4.1 and 2.5.1 on Windows with OpenRouter's Qwen 4 35B A3B. The regression suite also covers OpenCode 1.18.21 discovery, transcripts, and bridge imports.
+
+From the project folder, run `ses new opencode -p PROJECT --role wrk`. Use `ses open PROJECT-wrk-1` to resume that exact project worker. Run `ses messaging install` to enable managed peer messaging and recurring prompts.
+
+In OpenCode 2.4.1, select the interactive model with `/models` or set the
+`model` field in `OPENCODE_CONFIG_CONTENT` for the launching process.
+Queued tasks accept `cloudwork start --where local --harness opencode --model PROVIDER/MODEL --task ...`.
+
+This PowerShell command selects the model for the interactive launch and restores
+the previous inline configuration on exit.
+
+```powershell
+$previous = $env:OPENCODE_CONFIG_CONTENT
+$config = if ($previous) { $previous | ConvertFrom-Json -AsHashtable } else { @{} }
+$config['model'] = 'openrouter/qwen/qwen4-35b-a3b'
+try {
+    $env:OPENCODE_CONFIG_CONTENT = $config | ConvertTo-Json -Compress -Depth 50
+    ses new opencode --project inference --role wrk
+} finally {
+    $env:OPENCODE_CONFIG_CONTENT = $previous
+}
+```
+
+| Operation | Implementation and verification |
+| --- | --- |
+| Discover, search, identify, and resume | Reads both generations of the native SQLite store. A live Qwen transcript was discovered, and the managed launcher published its native ID and project worker handle. `ses open` and restart reopened that same ID in new processes. |
+| Projects, workspaces and layouts | OpenCode uses the existing project handle and workspace machinery. A fresh project layout planned a supervisor, Desk conversation, Desk view, and two workers. Two simultaneous workers in one tab received distinct native session IDs, process IDs, handles, and messaging receivers. |
+| Team instructions | Managed OpenCode loads the shared standing rules for worker, manager, supervisor, and Desk handles. The context hook filters by native session ID. A live Qwen turn returned a marker from the assigned worker's system instructions, and a separate hook test confirmed that another session received no team context. |
+| Peer messaging | A managed launcher owns an authenticated loopback OpenCode server. Live send and reply completed in the Qwen thread. Isolated OpenCode 2.4.1 sessions on KingJames and Pro exchanged a request and correlated reply over the configured SSH routes. Each peer stored the incoming message in its native database. The physical test also rejected duplicate message IDs and stale receiver generations. |
+| Bridge | All six ordered directions among OpenCode, Claude Code, and Codex passed against native transcript storage. Imports into OpenCode used the installed v2 CLI and verified the written conversation. |
+| Incremental reads and activity | Uses native busy and idle times and semantic checkpoints. Tests cover delta reads, rewritten boundaries, compaction summaries and retained messages, and staged revert. |
+| Rename and delete | Native rename persisted the new title. A scoped deletion removed the selected synthetic session and preserved the others. Shared or unreviewed dependencies can prevent deletion. |
+| Desk | A live Desk conversation bound its own OpenCode thread and completed its bootstrap prompt with Qwen. The observer reads SQLite message sequences for incremental evidence and citations. Checks cover transcript collection, deduplication, and historical evidence retrieval. |
+| Recurring prompts | Use `/loop 5m PROMPT`, `/loop status`, or `/loop stop` inside the managed OpenCode TUI. From another terminal use `ses loop start 5m --message PROMPT --session HANDLE`, `ses loop status --session HANDLE`, or `ses loop stop --session HANDLE`. One schedule per launcher skips busy ticks and ends when the launcher closes. Live Qwen runs verified repeated delivery and the stop and restart behavior. |
+| Supervisor | An OpenCode supervisor can watch a session and load its brief before each prompt. The live Qwen response repeated a marker available only in the watched conversation's brief. |
+| Compression and restore | `ses --compress ID` and idle retention compress eligible closed OpenCode sessions. `ses --decompress ID` restores the native rows. The SQLite file retains freed pages for reuse. A live Qwen archive and restore round trip matched every scoped row and preserved all other conversations. |
+| Cuebook | `ses cuebook install` registers the stdio proxy in OpenCode v2's user configuration. Queued tasks use OpenCode v2's `mcp.servers` configuration and pass the project token through the process environment. Live Qwen turns in both paths called the real proxy against an isolated test endpoint and returned the marker from its tool response. |
+| Cloudwork | `--needs opencode` filters by host capability. A live queued OpenCode task used Qwen to write a fixture, recorded its reply in the native database, and pushed its job branch to a disposable local Git remote. The base branch retained its original commit. |
+
+For the live validation, the model was `openrouter/qwen/qwen4-35b-a3b`. OpenRouter rejected OpenCode's default requested output allowance with a 402. An isolated configuration limited this model to 128 output tokens for the probes. The validation read the assistant's persisted messages from the native database and checked the requested markers.
+
+If you compressed a session with an earlier OpenCode candidate, restore that
+archive before deleting or compressing other sessions in the same database.

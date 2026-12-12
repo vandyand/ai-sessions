@@ -33,6 +33,7 @@ SES_COMMANDS = (
     "workspace",
     "delete",
     "restart",
+    "loop",
     "onboard",
     "cuebook",
 )

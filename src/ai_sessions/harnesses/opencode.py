@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
-from ..capabilities import HarnessAdapter
+from ..capabilities import HarnessAdapter, MessagingHooks
 from ..conversion import DEFAULT_CHARS_PER_TOKEN, DEFAULT_USABLE_FRACTION, BridgeError
 from ..diagnostics import record_warning
 from ..discovery import (
@@ -47,6 +47,7 @@ from ..model import (
 )
 from ..paths import APP_CACHE_DIR, HOME, IS_WINDOWS, env_path
 from ..registry import REGISTRY
+from . import opencode_v2
 from .opencode_semantics import (
     CHECKPOINT_SCHEME,
     StoredMessage,
@@ -95,16 +96,22 @@ _REQUIRED_COLUMNS = {
     "part": {"id", "message_id", "session_id", "time_created", "data"},
 }
 _SEMANTIC_REQUIRED_COLUMNS = {"session": {"revert"}}
-_SEMANTIC_CHECKPOINT = re.compile(rf"{re.escape(CHECKPOINT_SCHEME)}[0-9a-f]{{64}}\Z")
+_SEMANTIC_CHECKPOINT = re.compile(r"sqlite-semantic-v[12]:[0-9a-f]{64}\Z")
 _IMPORTED_SESSION = re.compile(r"(?m)^Imported session:\s*(ses_[0-9A-Za-z]{26})\s*$")
 
 
 def _default_home() -> Path:
+    if os.environ.get("XDG_DATA_HOME"):
+        return _v2_home()
     if IS_WINDOWS:
         data = env_path("LOCALAPPDATA", HOME / "AppData" / "Local")
     else:
         data = env_path("XDG_DATA_HOME", HOME / ".local" / "share")
     return data / "opencode"
+
+
+def _v2_home() -> Path:
+    return env_path("XDG_DATA_HOME", HOME / ".local" / "share") / "opencode"
 
 
 OPENCODE_HOME = _default_home()
@@ -165,7 +172,7 @@ class _CachedDiscovery:
 
 _BINDING_LOCK = threading.RLock()
 _LAST_BINDING: DatabaseBinding | None = None
-_AUTHORITATIVE_BINDINGS: dict[tuple[tuple[str, ...], str], DatabaseBinding] = {}
+_AUTHORITATIVE_BINDINGS: dict[tuple[tuple[str, ...], str, Path, Path], DatabaseBinding] = {}
 _DISCOVERY_CACHE_LOCK = threading.RLock()
 _DISCOVERY_CACHE: dict[tuple[str, str, tuple[Any, ...]], _CachedDiscovery] = {}
 _DISCOVERY_CACHE_SIZE = 8
@@ -277,7 +284,14 @@ def _safe_expanduser(path: Path) -> Path:
 
 def _resolved_executable(value: str) -> str | None:
     resolved = shutil.which(str(_safe_expanduser(Path(value))))
-    return str(Path(resolved).absolute()) if resolved else None
+    if not resolved:
+        return None
+    path = Path(resolved).absolute()
+    if IS_WINDOWS and path.name.casefold() == "opencode.cmd":
+        binary = path.parent / "node_modules" / "@opencode" / "cli" / "bin" / "opencode.exe"
+        if binary.is_file():
+            return str(binary)
+    return str(path)
 
 
 def _cmd_quote(value: str) -> str:
@@ -555,16 +569,30 @@ def _maintenance_detail(result: MaintenanceResult) -> str:
     return detail or f"exit {result.returncode}"
 
 
-def _command_database_path(command: tuple[str, ...], cwd: str) -> Path:
+def _command_database_location(command: tuple[str, ...], cwd: str) -> tuple[Path, int]:
     result = run_maintenance(
         command,
         ("db", "path"),
         cwd=cwd,
         timeout=DB_PATH_TIMEOUT_SECONDS,
     )
+    v2_help = "OpenCode command line interface" in result.stdout and "--standalone" in result.stdout
+    v2_error = 'Unexpected positional argument: "path"' in result.stderr
+    if not result.truncated and (v2_help or v2_error):
+        result = run_maintenance(
+            command, ("debug", "paths"), cwd=cwd, timeout=DB_PATH_TIMEOUT_SECONDS
+        )
+        paths = re.findall(r"(?m)^db\s+([^\r\n]+)", result.stdout)
+        if result.returncode or result.truncated or len(paths) != 1:
+            raise BridgeError("OpenCode debug paths did not report a local database")
+        return _parse_database_path(paths[0], cwd), 2
     if result.returncode != 0 or result.truncated:
         raise BridgeError(f"OpenCode db path failed: {_maintenance_detail(result)}")
-    return _parse_database_path(result.stdout, cwd)
+    return _parse_database_path(result.stdout, cwd), 1
+
+
+def _command_database_path(command: tuple[str, ...], cwd: str) -> Path:
+    return _command_database_location(command, cwd)[0]
 
 
 def _prepare_opencode_target(
@@ -578,11 +606,12 @@ def _prepare_opencode_target(
         configured_model = ""
     if not isinstance(configured_model, str):
         raise BridgeError("OpenCode provider bridge_model must be a string")
+    database, version = _command_database_location(command, operation_cwd)
     installed_result = run_maintenance(
         command,
-        ("models",),
+        ("models", "--standalone") if version == 2 else ("models",),
         cwd=operation_cwd,
-        timeout=MODEL_TIMEOUT_SECONDS,
+        timeout=30 if version == 2 else MODEL_TIMEOUT_SECONDS,
     )
     if installed_result.returncode != 0 or installed_result.truncated:
         raise BridgeError(
@@ -595,7 +624,23 @@ def _prepare_opencode_target(
             f"configured OpenCode bridge_model {configured_model!r} is not installed; "
             "choose a model listed by `opencode models`"
         )
-    database = _command_database_path(command, operation_cwd)
+    if version == 2:
+        selected_model = configured_model or installed[0]
+        provider_id, model_id = selected_model.split("/", 1)
+        return PreparedTarget(
+            command,
+            REGISTRY.get("opencode").budget,
+            (
+                ("database", str(database)),
+                ("model", selected_model),
+                ("provider_id", provider_id),
+                ("model_id", model_id),
+                ("storage_version", "2"),
+            ),
+            (
+                f"OpenCode 2 models does not return limits; using the OpenCode fallback for {selected_model}.",
+            ),
+        )
     verbose_result = run_maintenance(
         command,
         ("models", "--verbose"),
@@ -674,7 +719,7 @@ def _binding(context: HarnessContext) -> DatabaseBinding:
     command = context.provider_command("opencode")
     operation_cwd = str(Path.cwd().resolve())
     fallback_path = _fallback_database().resolve()
-    authority_key = (command, operation_cwd)
+    authority_key = (command, operation_cwd, fallback_path, _v2_home().resolve())
     # A refresh creates a fresh HarnessContext. Remember a failed probe across
     # those contexts so an unavailable or wedged CLI does not cost three seconds
     # on every UI refresh. A changed command, cwd, or fallback path retries.
@@ -692,20 +737,8 @@ def _binding(context: HarnessContext) -> DatabaseBinding:
             context.adapter_state["opencode.database"] = previous
             return previous
     try:
-        result = run_maintenance(
-            command,
-            ("db", "path"),
-            cwd=operation_cwd,
-            timeout=DB_PATH_TIMEOUT_SECONDS,
-        )
-        if result.returncode != 0 or result.truncated:
-            detail = clean_prompt(result.stderr)
-            if len(detail) > DISCOVERY_WARNING_CHARS:
-                detail = detail[: DISCOVERY_WARNING_CHARS - 2].rstrip() + " …"
-            detail = detail or f"exit {result.returncode}"
-            raise BridgeError(f"OpenCode db path failed: {detail}")
         binding = DatabaseBinding(
-            _parse_database_path(result.stdout, operation_cwd), command, True, operation_cwd
+            _command_database_path(command, operation_cwd), command, True, operation_cwd
         )
     except (BridgeError, OSError, RuntimeError, ValueError) as error:
         with _BINDING_LOCK:
@@ -1127,6 +1160,8 @@ def _native_identifier(value: Any) -> tuple[bytes, str] | None:
 
 def discover(context: HarnessContext, *, use_cache: bool = True) -> list[NativeSession]:
     """Discover roots, children, and archived OpenCode sessions from one authoritative DB."""
+    from . import opencode_archive
+
     cache_enabled = use_cache and context.use_cache
     connection: sqlite3.Connection | None = None
     malformed = False
@@ -1154,13 +1189,27 @@ def discover(context: HarnessContext, *, use_cache: bool = True) -> list[NativeS
         before = _store_stamp(binding.path) if cache_enabled else None
         connection = _connect_existing(binding.path)
         connection.execute("BEGIN")
-        columns = _schema_columns(connection)
+        tables = opencode_v2.tables(connection)
         pinned = _store_stamp(binding.path) if cache_enabled else None
         if before is not None and before == pinned:
             cache_key = (str(binding.path), context.pattern_signature, before)
             cached = _cached_discovery(cache_key, context)
             if cached is not None:
                 return cached
+        v2 = (
+            opencode_v2.discover(connection, context, str(binding.path))
+            if "session_v2" in tables
+            else []
+        )
+        if opencode_v2.ARCHIVE_TABLE in tables:
+            v2.extend(opencode_archive.discover(connection, context, str(binding.path)))
+        if "session_v2" in tables and "session" not in tables:
+            context.complete_native_index("opencode")
+            if cache_key is not None and cache_key[2] == _store_stamp(binding.path):
+                _remember_discovery(cache_key, v2, context, malformed, oversized)
+            return v2
+        columns = _schema_columns(connection)
+        v2_ids = {item.session_id for item in v2}
         agent_column = "agent" if "agent" in columns["session"] else "''"
         states: dict[bytes, _DiscoveryState] = {}
         revert_column = "revert" if "revert" in columns["session"] else "NULL"
@@ -1175,6 +1224,8 @@ def discover(context: HarnessContext, *, use_cache: bool = True) -> list[NativeS
                 malformed = True
                 continue
             raw_session_id, session_id = identity
+            if session_id in v2_ids:
+                continue
             parent = _native_identifier(row[1]) if row[1] not in (None, b"", "") else None
             if row[1] not in (None, b"", "") and parent is None:
                 malformed = True
@@ -1388,7 +1439,7 @@ def discover(context: HarnessContext, *, use_cache: bool = True) -> list[NativeS
         record_warning("OpenCode discovery skipped malformed session data")
     if oversized:
         record_warning("OpenCode discovery omitted details from oversized session data")
-    result: list[NativeSession] = []
+    result = v2
     for item in states.values():
         context.publish("opencode", item.session_id, item.evidence)
         named = bool(item.native_title and not _DEFAULT_TITLE.fullmatch(item.native_title))
@@ -1418,6 +1469,7 @@ def discover(context: HarnessContext, *, use_cache: bool = True) -> list[NativeS
         )
         result.append(native)
         context.index_native("opencode", native.session_id, native.storage)
+    result.sort(key=lambda row: (row.updated, row.session_id), reverse=True)
     context.complete_native_index("opencode")
     if cache_key is not None and cache_stable:
         _remember_discovery(cache_key, result, context, malformed, oversized)
@@ -1609,6 +1661,17 @@ def _staged_boundary(
 
 
 def _read_opencode_snapshot_inner(ref: NativeRef, *, latest_window: bool = True) -> ReadSnapshot:
+    with contextlib.closing(
+        _connect_existing(Path(ref.storage), timeout_seconds=SEMANTIC_BUSY_TIMEOUT_SECONDS)
+    ) as connection:
+        connection.execute("BEGIN")
+        if opencode_v2.contains(connection, ref.session_id):
+            try:
+                snapshot = opencode_v2.read(connection, ref.session_id, latest_window=latest_window)
+                assert snapshot is not None
+                return snapshot
+            except (AttributeError, KeyError, TypeError, ValueError, sqlite3.Error) as error:
+                raise BridgeError(f"OpenCode 2 could not read {ref.session_id}: {error}") from error
     with _semantic_snapshot(ref) as (connection, expected_session, revert):
         normalized_revert = normalize_revert(revert)
         checkpoint = semantic_checkpoint(
@@ -1658,10 +1721,34 @@ def _read_opencode_snapshot(ref: NativeRef, *, latest_window: bool = True) -> Re
 
 
 def _opencode_checkpoint(ref: NativeRef) -> str:
+    with contextlib.closing(
+        _connect_existing(Path(ref.storage), timeout_seconds=SEMANTIC_BUSY_TIMEOUT_SECONDS)
+    ) as connection:
+        connection.execute("BEGIN")
+        if opencode_v2.contains(connection, ref.session_id):
+            snapshot = opencode_v2.read(connection, ref.session_id, latest_window=False)
+            assert snapshot is not None
+            return snapshot.checkpoint
     with _semantic_snapshot(ref) as (connection, expected_session, revert):
         return semantic_checkpoint(
             _iter_semantic_messages(connection, ref, expected_session), revert
         )
+
+
+def read_since(ref: NativeRef, checkpoint: int | str) -> ReadSnapshot | None:
+    if not isinstance(checkpoint, str) or not checkpoint.startswith(opencode_v2.CHECKPOINT_PREFIX):
+        return None
+    with contextlib.closing(
+        _connect_existing(Path(ref.storage), timeout_seconds=SEMANTIC_BUSY_TIMEOUT_SECONDS)
+    ) as db:
+        db.execute("BEGIN")
+        if not opencode_v2.contains(db, ref.session_id):
+            return None
+        return opencode_v2.read(db, ref.session_id, latest_window=False, after=checkpoint)
+
+
+def protect_checkpoint(ref: NativeRef, checkpoint: int | str) -> str | None:
+    return checkpoint if isinstance(checkpoint, str) and read_since(ref, checkpoint) else None
 
 
 class _UnstableSemanticSnapshot(RuntimeError):
@@ -1923,14 +2010,20 @@ def _remove_temporary_export(path: Path) -> OSError | None:
 
 
 def _run_import_and_cleanup(
-    command: tuple[str, ...], operation_cwd: str, temporary: Path
+    command: tuple[str, ...],
+    operation_cwd: str,
+    temporary: Path,
+    *,
+    version: int = 1,
 ) -> MaintenanceResult:
     result: MaintenanceResult | None = None
     failure: Exception | None = None
     try:
         result = run_maintenance(
             command,
-            ("import", str(temporary)),
+            ("session", "import", "--standalone", str(temporary))
+            if version == 2
+            else ("import", str(temporary)),
             cwd=operation_cwd,
             timeout=IMPORT_TIMEOUT_SECONDS,
             return_timeout=True,
@@ -2014,6 +2107,8 @@ def _write_opencode(
         nonce=secrets.token_hex(16),
         created_ms=int(created_value * 1_000),
     )
+    if prepared.option("storage_version") == "2":
+        return _write_v2_import(prepared.command, operation_cwd, database, generated, turns)
     _preflight_export(database, generated)
     temporary = _write_temporary_export(generated.payload)
     result = _run_import_and_cleanup(prepared.command, operation_cwd, temporary)
@@ -2074,7 +2169,38 @@ def _write_opencode(
     ) from last_error
 
 
+def _write_v2_import(command, cwd, database, generated, turns):
+    from ..conversion import scrub
+
+    ref = NativeRef(generated.session_id, str(database))
+    if _availability(ref) is Availability.AVAILABLE:
+        raise BridgeError(f"OpenCode import ID is already present: {ref.session_id}")
+    payload = opencode_v2.export_payload(generated.payload)
+    result = _run_import_and_cleanup(command, cwd, _write_temporary_export(payload), version=2)
+    if _command_database_path(command, cwd) != database:
+        raise BridgeError("OpenCode authoritative database changed during import")
+    if _availability(ref) is not Availability.AVAILABLE:
+        raise BridgeError(
+            f"OpenCode 2 import did not persist {ref.session_id}: {_maintenance_detail(result)}"
+        )
+    snapshot = _read_opencode_snapshot(ref, latest_window=False)
+    actual = [(turn.role, turn.text) for turn in snapshot.transcript.turns]
+    expected = [(turn.role, scrub(turn.text)) for turn in turns]
+    if actual != expected:
+        raise _PersistedImportMismatch(
+            f"OpenCode 2 imported different content for {ref.session_id}"
+        )
+    notices = (
+        ()
+        if result.returncode == 0
+        else ("OpenCode persisted the verified import after a CLI error.",)
+    )
+    return NativeWrite(ref, snapshot.checkpoint, notices)
+
+
 def _availability(ref: NativeRef) -> Availability:
+    from . import opencode_archive
+
     path = Path(ref.storage)
     state = _storage_state(path)
     if state is not Availability.AVAILABLE:
@@ -2082,6 +2208,13 @@ def _availability(ref: NativeRef) -> Availability:
     connection: sqlite3.Connection | None = None
     try:
         connection = _connect_existing(path)
+        if opencode_v2.contains(connection, ref.session_id) or opencode_archive.contains(
+            connection, ref.session_id
+        ):
+            return Availability.AVAILABLE
+        tables = opencode_v2.tables(connection)
+        if "session_v2" in tables and "session" not in tables:
+            return Availability.UNAVAILABLE
         _schema_columns(connection)
         row = connection.execute("SELECT 1 FROM session WHERE id=?", (ref.session_id,)).fetchone()
         return Availability.AVAILABLE if row is not None else Availability.UNAVAILABLE
@@ -2104,12 +2237,134 @@ def _resolve(session_id: str) -> NativeRef | None:
     return ref if _availability(ref) is Availability.AVAILABLE else None
 
 
+def is_v2_session(ref: NativeRef) -> bool:
+    try:
+        with contextlib.closing(_connect_existing(Path(ref.storage))) as db:
+            return opencode_v2.contains(db, ref.session_id)
+    except (OSError, sqlite3.Error):
+        return False
+
+
+def rediscover(context: HarnessContext, refs: Iterable[NativeRef]) -> list[NativeSession]:
+    from . import opencode_archive
+
+    result = []
+    legacy = set()
+    for ref in refs:
+        try:
+            with contextlib.closing(_connect_existing(Path(ref.storage))) as db:
+                db.execute("BEGIN")
+                if opencode_v2.contains(db, ref.session_id):
+                    result.extend(
+                        opencode_v2.discover(db, context, ref.storage, session_id=ref.session_id)
+                    )
+                elif opencode_archive.contains(db, ref.session_id):
+                    result.extend(
+                        opencode_archive.discover(db, context, ref.storage, ref.session_id)
+                    )
+                else:
+                    legacy.add((ref.session_id, ref.storage))
+        except (OSError, sqlite3.Error, ValueError):
+            continue
+    if legacy:
+        result.extend(row for row in discover(context) if (row.session_id, row.storage) in legacy)
+    return result
+
+
+def native_executable() -> str:
+    from ..config import LaunchConfig
+
+    command = LaunchConfig.load().provider_command("opencode")
+    executable = _resolved_executable(command[0])
+    if executable is None:
+        raise OSError("Native OpenCode executable unavailable")
+    return executable
+
+
+def create_session(*, cwd: str, name: str) -> NativeRef:
+    from ..config import LaunchConfig
+    from ..desk.runtime import serialized
+
+    command = tuple(LaunchConfig.load().provider_command("opencode"))
+    try:
+        database = _command_database_path(command, cwd)
+        # Concurrent standalone servers otherwise race to apply the first
+        # migration when a layout launches into a fresh OpenCode store.
+        lock = database.with_name(database.name + ".ai-sessions-start.lock")
+        with serialized(lock, timeout=30, busy="OpenCode session creation is busy"):
+            result = run_maintenance(
+                command,
+                (
+                    "api",
+                    "--standalone",
+                    "POST",
+                    "/api/session",
+                    "--data",
+                    json.dumps({"title": name} if name else {}),
+                ),
+                cwd=cwd,
+                timeout=30,
+            )
+        if result.returncode or result.truncated:
+            raise BridgeError("OpenCode could not create a managed session through its v2 API")
+        session_id = json.loads(result.stdout)["data"]["id"]
+        if (
+            not isinstance(session_id, str)
+            or re.fullmatch(r"ses_[A-Za-z0-9]{26}", session_id) is None
+        ):
+            raise BridgeError("OpenCode session creation did not return a usable native ID")
+        ref = NativeRef(session_id, str(database))
+        if _availability(ref) is not Availability.AVAILABLE:
+            raise BridgeError("OpenCode did not persist the new session in its local database")
+        return ref
+    except (BridgeError, KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+        raise ValueError(f"Could not start a managed OpenCode session: {error}") from error
+
+
+def local_session(session_id: str, cwd: str) -> NativeRef | None:
+    from ..config import LaunchConfig
+
+    try:
+        database = _command_database_path(
+            tuple(LaunchConfig.load().provider_command("opencode")), cwd
+        )
+    except BridgeError as error:
+        raise ValueError(str(error)) from error
+    if not session_id:
+        if not database.is_file():
+            return None
+        with contextlib.closing(_connect_existing(database)) as db:
+            if "session_v2" not in opencode_v2.tables(db):
+                return None
+            row = db.execute(
+                "SELECT id FROM session_v2 WHERE directory=? AND parent_id IS NULL "
+                "AND time_archived IS NULL ORDER BY time_updated DESC,id DESC LIMIT 1",
+                (Path(cwd).resolve().as_posix(),),
+            ).fetchone()
+        if row is None:
+            return None
+        session_id = row[0]
+    ref = NativeRef(session_id, str(database))
+    return ref if _availability(ref) is Availability.AVAILABLE else None
+
+
 def publish_name(session: Any, name: str) -> str:
     """Publish one exact title through a bounded existing-database transaction."""
     ref = NativeRef(str(session.session_id), str(session.storage))
     path = Path(ref.storage)
     if _storage_state(path) is not Availability.AVAILABLE:
         raise BridgeError(f"OpenCode title database is not available: {path}")
+    try:
+        with contextlib.closing(
+            _connect_existing(path, timeout_seconds=SEMANTIC_BUSY_TIMEOUT_SECONDS)
+        ) as reader:
+            if opencode_v2.contains(reader, ref.session_id):
+                cwd = reader.execute(
+                    "SELECT directory FROM session_v2 WHERE id=?", (ref.session_id,)
+                ).fetchone()[0]
+                return _publish_v2_title(ref, cwd, name)
+    except sqlite3.Error as error:
+        raise BridgeError(f"could not update OpenCode title in {path}: {error}") from error
     connection: sqlite3.Connection | None = None
     try:
         connection = sqlite3.connect(
@@ -2153,6 +2408,35 @@ def publish_name(session: Any, name: str) -> str:
     if visible is None or visible[0] != str(name):
         return "provider accepted the title, but another OpenCode writer replaced it immediately"
     return "provider title updated; a running OpenCode TUI may refresh or replace it later"
+
+
+def _publish_v2_title(ref: NativeRef, cwd: str, name: str) -> str:
+    from ..config import LaunchConfig
+
+    if re.fullmatch(r"ses_[A-Za-z0-9]{26}", ref.session_id) is None:
+        raise BridgeError("OpenCode title requires an exact native session ID")
+    command = tuple(LaunchConfig.load().provider_command("opencode"))
+    path = Path(ref.storage).resolve()
+    if _command_database_path(command, cwd) != path:
+        raise BridgeError("OpenCode title database is no longer the bound native database")
+    result = run_maintenance(
+        command,
+        (
+            "api",
+            "--standalone",
+            "PATCH",
+            f"/api/session/{ref.session_id}",
+            "--data",
+            json.dumps({"title": name}),
+        ),
+        cwd=cwd,
+        timeout=30,
+    )
+    with contextlib.closing(_connect_existing(path)) as db:
+        row = db.execute("SELECT title FROM session_v2 WHERE id=?", (ref.session_id,)).fetchone()
+    if row != (name,):
+        raise BridgeError(f"Could not verify OpenCode title change: {_maintenance_detail(result)}")
+    return "OpenCode title updated"
 
 
 def _process_basename(value: str) -> str:
@@ -2241,6 +2525,58 @@ def _opencode_session_argument(process: Any) -> tuple[str, int]:
     return (session_id, identity) if identity else ("", 0)
 
 
+def current_session(pid: int, started: float) -> NativeRef | None:
+    import psutil
+
+    from ..liveness import ProcessInfo
+
+    try:
+        process = psutil.Process(pid)
+        if not started or abs(process.create_time() - started) > 0.01:
+            return None
+        info = ProcessInfo(pid, process.name(), tuple(process.cmdline()), "", started)
+        session_id, _ = _opencode_session_argument(info)
+        if not session_id and info.command[1:2] == ("serve",):
+            from ..messaging import store
+
+            for row in store.receivers():
+                if (
+                    row.get("tool") == "opencode"
+                    and row.get("owner_pid") == pid
+                    and row.get("owner_started") == started
+                ):
+                    session_id = row["session_id"]
+                    break
+        return (
+            (_resolve(session_id) or local_session(session_id, process.cwd()))
+            if session_id
+            else None
+        )
+    except (OSError, psutil.Error, ValueError):
+        return None
+
+
+def turn_state(*, pid: int, home: Path, storage: str, command: tuple[str, ...]) -> str:
+    from ..liveness import ProcessInfo
+
+    del home
+    session_id, _ = _opencode_session_argument(ProcessInfo(pid, "", command, ""))
+    if not session_id or not storage:
+        return ""
+    if command[1:2] == ("run",):
+        return "headless"
+    with contextlib.closing(_connect_existing(Path(storage))) as db:
+        if "session_v2" not in opencode_v2.tables(db):
+            return ""
+        row = db.execute(
+            "SELECT time_busy,time_idle FROM session_v2 WHERE id=?", (session_id,)
+        ).fetchone()
+    if row is None:
+        return ""
+    busy, idle = row
+    return "working" if busy and (not idle or busy > idle) else "idle"
+
+
 def inspect_liveness(
     context: LivenessContext, home: Path, sessions: Iterable[LivenessSession]
 ) -> dict[str, int]:
@@ -2277,6 +2613,11 @@ def resume_args(
     return ["--session", session_id]
 
 
+def new_session_args(*, session_id: str | None, name: str = "") -> list[str]:
+    del session_id, name  # The adapter creates and names v2 sessions via the API first.
+    return ["--standalone"]
+
+
 def plan_delete(ref: NativeRef):
     from .deletion_opencode import plan_delete as build
 
@@ -2289,10 +2630,17 @@ def resolve_delete(session_id: str):
     return resolve(session_id)
 
 
+def message_send(receiver, text, message_id, sender):
+    from .messaging_opencode import send
+
+    return send(receiver, text, message_id, sender)
+
+
 ADAPTER = HarnessAdapter(
     rule_environment=opencode_environment,
     plan_delete=plan_delete,
     resolve_delete=resolve_delete,
+    messaging=MessagingHooks(send=message_send, sender_environment="OPENCODE_SESSION_ID"),
     name="opencode",
     label="OpenCode",
     short_label="OpenCode",
@@ -2309,10 +2657,19 @@ ADAPTER = HarnessAdapter(
     availability=_availability,
     checkpoint=_opencode_checkpoint,
     change_status=_opencode_change_status,
+    read_since=read_since,
+    protect_checkpoint=protect_checkpoint,
+    turn_state=turn_state,
     liveness_source_kinds=frozenset((SourceKind.INTERACTIVE, SourceKind.SUBAGENT)),
     liveness_executables=_OPENCODE_PROCESS_NAMES,
     discover=discover,
+    rediscover=rediscover,
     resume_args=resume_args,
+    create_session=create_session,
+    new_session_args=new_session_args,
+    native_executable=native_executable,
+    current_session=current_session,
+    restart_discard_options=("--session", "-s", "--continue", "-c", "--prompt"),
     publish_name=publish_name,
     inspect_liveness=inspect_liveness,
     prepare_target=_prepare_opencode_target,

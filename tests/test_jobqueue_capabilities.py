@@ -8,12 +8,14 @@ import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from ai_sessions.cloudwork import cli
 from ai_sessions.jobqueue import (
     capabilities,
     capprobe,
+    commands,
     dispatcher,
     identity,
     machines,
@@ -252,6 +254,42 @@ class CapabilityTests(unittest.TestCase):
 
 
 class SchedulerNeedsTests(unittest.TestCase):
+    def test_pre_upgrade_opencode_cache_does_not_block_pinned_or_auto_jobs(self):
+        args = SimpleNamespace(harness="opencode")
+        needs = ("opencode", "git", "git-push")
+        legacy = entry()
+        missing = entry(harnesses={**legacy["harnesses"], "opencode": {"installed": False}})
+        unreachable = {"ok": False, "at": legacy["at"], "error": "timeout"}
+        machine = Machine("elite", "linux", 6, 15360, budget=0.75)
+        job = scheduler.Job("t", scheduler.Res(1, 512), 10, needs=needs)
+        for cached, allowed in ((legacy, True), (missing, False), (unreachable, True)):
+            with self.subTest(cached=cached):
+                cache = {"elite": cached}
+                with patch.object(capabilities, "load_cache", return_value=cache):
+                    if allowed:
+                        self.assertEqual(commands._needs(args, "task", "elite", {}), list(needs))
+                    else:
+                        with self.assertRaisesRegex(SystemExit, "opencode not installed"):
+                            commands._needs(args, "task", "elite", {})
+                plan = scheduler.plan(
+                    [job],
+                    [],
+                    [machine],
+                    {"elite": machine.usable},
+                    0,
+                    capabilities=capabilities.capability_map(["elite"], cache),
+                )
+                self.assertEqual(plan.starts, [("t", "elite")] if allowed else [])
+
+        legacy["git"]["push"] = "no"
+        self.assertEqual(capabilities.missing_needs(needs, legacy), ["git-push"])
+
+    def test_fresh_pre_upgrade_probe_is_due_for_refresh(self):
+        legacy = entry()
+        missing = entry(at=legacy["at"], harnesses={"opencode": {"installed": False}})
+        cache = {"elite": legacy, "pro": missing}
+        self.assertEqual(capabilities.stale(hosts(), cache, now=legacy["at"]), ["elite"])
+
     def test_auto_skips_machines_missing_a_need(self):
         machines_ = [
             Machine("elite", "linux", 6, 15360, budget=0.75),
@@ -479,6 +517,40 @@ class PreflightTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_opencode_task_uses_native_stdin_and_preserves_mcp_config(self):
+        self.env = {
+            runner.CUEBOOK_ENV: "fixture-token",
+            "OPENCODE_CONFIG_CONTENT": json.dumps(
+                {
+                    "mcp": {
+                        "timeout": 4000,
+                        "servers": {
+                            "existing": {"type": "local", "command": ["existing"]},
+                        },
+                    }
+                }
+            ),
+        }
+        spec = {"task_harness": "opencode", "task_model": "openrouter/qwen/qwen4-35b-a3b"}
+        with (
+            patch.dict(os.environ, self.env),
+            patch.object(runner.shutil, "which", side_effect=lambda name: name),
+            patch.object(runner.subprocess, "run") as run,
+        ):
+            runner._invoke_task(spec, self.folder, "multiline\nprompt")
+        self.assertEqual(
+            run.call_args.args[0],
+            ["opencode", "run", "--standalone", "--model", spec["task_model"]],
+        )
+        kwargs = run.call_args.kwargs
+        self.assertEqual(kwargs["input"], "multiline\nprompt")
+        self.assertEqual(kwargs["env"]["CUEBOOK_TOKEN"], "fixture-token")
+        overlay = json.loads(kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual(overlay["mcp"]["timeout"], 4000)
+        self.assertIn("existing", overlay["mcp"]["servers"])
+        self.assertEqual(overlay["mcp"]["servers"]["cuebook"]["command"], ["ses", "cuebook", "mcp"])
+        self.assertNotIn("fixture-token", kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
 
     def test_unreadable_repo_fails_in_seconds_with_reason(self):
         spec = {"id": "t1", "kind": "task", "repo": str(self.folder / "missing.git"), "task": "x"}

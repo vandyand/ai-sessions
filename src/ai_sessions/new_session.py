@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .capabilities import Unsupported
 from .config import LaunchConfig
+from .harnesses import native_clients
 from .model import Session, SourceKind
 from .registry import REGISTRY
 from .session_rules import apply_rules, attach_rules
@@ -29,14 +30,27 @@ def option_specs(help_text):
             continue
         header = re.split(r"\s{2,}", line, maxsplit=1)[0]
         names = re.findall(r"(?<!\w)--?[A-Za-z][A-Za-z0-9-]*", header)
+        typed_value = re.search(r"\s(?:string|integer|number|choice)(?:\s|$)", header) is not None
         for name in names:
-            specs[name] = ("<" in header or "[" in header, "..." in header, "[" in header)
+            specs[name] = (
+                typed_value or "<" in header or "[" in header,
+                "..." in header,
+                "[" in header,
+            )
     return specs
 
 
 def restart_options(arguments, specs, discard):
     """Keep CLI options; omit positional prompts, selectors, and one-time actions."""
-    result = []
+    return [
+        token
+        for key, tokens in _option_groups(arguments, specs)
+        if key not in discard
+        for token in tokens
+    ]
+
+
+def _option_groups(arguments, specs):
     index = 0
     while index < len(arguments):
         token = arguments[index]
@@ -64,9 +78,7 @@ def restart_options(arguments, specs, discard):
                     break
             if not values and not optional:
                 raise ValueError("A native option is missing its value.")
-        if key not in discard:
-            result.extend([token, *values])
-    return result
+        yield key, [token, *values]
 
 
 @lru_cache(maxsize=16)
@@ -101,7 +113,7 @@ _number: int | None = None
 _prenamed: dict[str, str] = {}
 
 
-def _remember(item, tool, pid, started, restart_error):
+def _remember(item, tool, pid, started, restart_error, launch_key=None):
     from .detached import remember
 
     _assign(item)
@@ -109,7 +121,15 @@ def _remember(item, tool, pid, started, restart_error):
     if handle and not item.named:
         # The harness has the name before its transcript exists to show it.
         item.title = handle
-    remember(item, tool, pid, started, restart_error=restart_error, new_launcher=True)
+    remember(
+        item,
+        tool,
+        pid,
+        started,
+        terminal=launch_key,
+        restart_error=restart_error,
+        new_launcher=True,
+    )
 
 
 def _assign(item, *, publish=True):
@@ -123,7 +143,8 @@ def _assign(item, *, publish=True):
     from .handles import HandleStore
 
     try:
-        HandleStore().assign(item, project, role=role, number=_number)
+        options = {"number": _number} if _number is not None else {}
+        HandleStore().assign(item, project, role=role, **options)
     except (OSError, ValueError) as error:
         print(f"sessions: could not file the session under {project}: {error}", file=sys.stderr)
         return
@@ -283,6 +304,11 @@ def _positionals(arguments, specs):
 def _prepare_initial(adapter, executable, arguments, specs, cwd, resume):
     """Assign the conversation before launching when the provider supports it."""
     before_separator = arguments[: arguments.index("--")] if "--" in arguments else arguments
+    native_client = native_clients.for_tool(getattr(adapter, "name", None))
+    if native_client is not None:
+        return native_client.prepare_initial(
+            adapter, executable, arguments, before_separator, specs, cwd
+        )
     for index, arg in enumerate(before_separator):
         remote = (
             arg.split("=", 1)[1]
@@ -488,13 +514,14 @@ def with_launch_mode(adapter, arguments, config=None):
     return [*config.mode_args(adapter.name, adapter=adapter), *arguments]
 
 
-def run(tool, arguments):
+def run(tool, arguments, *, config=None, seeded=None):
     adapter = REGISTRY.get(tool)
+    native_client = native_clients.for_tool(tool)
     if isinstance(adapter.native_executable, Unsupported) or isinstance(
         adapter.current_session, Unsupported
     ):
         raise ValueError("This harness does not support managed new sessions yet.")
-    arguments = with_launch_mode(adapter, list(arguments))
+    arguments = with_launch_mode(adapter, list(arguments), config)
     executable = _interactive_executable(adapter)
     resume = adapter.resume_args(
         session_id="identity",
@@ -514,27 +541,39 @@ def run(tool, arguments):
         )
     command = [executable, *arguments]
     cwd = os.getcwd()
-    seeded = None
-    if not restart_error:
+    if not restart_error and seeded is None:
         command, seeded = _prepare_initial(adapter, executable, arguments, specs, cwd, resume)
+    if native_client is not None and seeded is not None:
+        command[1:1] = [option for option in native_client.LOCAL_ARGS if option not in command]
+        if not restart_error:
+            reusable = restart_options(command[1:], specs, set(adapter.restart_discard_options))
     command = _name_before_launch(adapter, command, seeded, None if restart_error else specs, cwd)
+    launch_key = f"launch-{uuid.uuid4().hex}"
     while True:
         # Re-resolve after a restart so installing/disabling a renderer affects
         # the next client without ever changing the shared daemon executable.
         command[0] = _interactive_executable(adapter)
-        config = LaunchConfig.load()
+        launch_config = config or LaunchConfig.load()
         try:
-            argv = apply_rules(config, adapter, command, cwd=cwd)
+            argv = apply_rules(launch_config, adapter, command, cwd=cwd)
         except (OSError, ValueError) as error:
             print(f"sessions: {error}", file=sys.stderr)
             return 2
-        env = config.rules_environment(adapter)
-        kwargs = {"env": env} if env is not None else {}
+        rules_env = launch_config.rules_environment(adapter)
+        env = dict(
+            os.environ if rules_env is None else rules_env, AI_SESSIONS_LAUNCH_KEY=launch_key
+        )
         with ExitStack() as rule_resources, ExitStack() as resources:
             attach_rules(adapter, argv, seeded, rule_resources)
             from .folder_trust import trust_launch
 
             trust_launch(adapter.name, cwd, argv)
+            register = None
+            if native_client is not None and seeded is not None:
+                argv, env, register = native_client.attach(
+                    executable, seeded, cwd, argv, env, rule_resources
+                )
+            kwargs = {"env": env}
             if adapter.contain_launch and os.name == "nt":
                 from .platforms.windows import KillOnCloseJob
 
@@ -548,7 +587,9 @@ def run(tool, arguments):
             try:
                 if current is not None:
                     resources.enter_context(_workspace_context(current, tool))
-                    _remember(current, tool, process.pid, started, restart_error)
+                    _remember(current, tool, process.pid, started, restart_error, launch_key)
+                    if register is not None:
+                        register(process, started, resources)
                 while True:
                     try:
                         item = (
@@ -562,13 +603,15 @@ def run(tool, arguments):
                             resources.close()
                             resources.enter_context(_workspace_context(item, tool))
                             current = item
-                            _remember(item, tool, process.pid, started, restart_error)
+                            _remember(item, tool, process.pid, started, restart_error, launch_key)
                             remembered_at = time.monotonic()
                         elif current is not None and time.monotonic() - remembered_at >= 60:
                             ref = adapter.resolve(current.session_id)
                             if ref is not None:
                                 current = _from_ref(adapter, ref, cwd)
-                            _remember(current, tool, process.pid, started, restart_error)
+                            _remember(
+                                current, tool, process.pid, started, restart_error, launch_key
+                            )
                             remembered_at = time.monotonic()
                     except KeyboardInterrupt:
                         continue
@@ -623,8 +666,10 @@ def run(tool, arguments):
 NEW_EXAMPLES = """\
 examples:
   ses project list                         see project handles and their folders
+  ses new project inference                register the current folder as a project
   ses new claude --project lego            new Claude session in lego's folder (lego-ses-N)
   ses new codex -p lego --role wrk         new Codex worker (lego-wrk-N)
+  ses new opencode -p inference --role wrk  new OpenCode worker
   ses new grok -p lego -- --permission-mode bypassPermissions
   ses project add lego --directory C:\\projects\\lego   register a folder first
 

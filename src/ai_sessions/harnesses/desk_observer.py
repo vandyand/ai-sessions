@@ -279,7 +279,13 @@ def run_model(
     return result
 
 
+def context_unit(tool):
+    return "messages" if tool == "opencode" else "bytes"
+
+
 def supports_context_source(source):
+    if context_unit(source.get("tool")) == "messages":
+        return bool(source.get("storage"))
     return source.get("tool") in ("claude", "codex") and str(source.get("storage", "")).endswith(
         ".jsonl"
     )

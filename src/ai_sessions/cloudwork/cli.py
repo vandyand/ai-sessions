@@ -64,6 +64,10 @@ def cmd_start(args) -> int:
         return queue.submit(args, task, github_remote, set(store.load()))
     if args.command:
         raise SystemExit("--command runs only in the job queue; add --where auto (or a machine)")
+    if args.harness == "opencode":
+        raise SystemExit("OpenCode tasks use the job queue. Add --where local or a machine.")
+    if args.model:
+        raise SystemExit("--model selects the model for a queued OpenCode task; add --where")
     if not args.harness:
         raise SystemExit(
             "cloud workers need --harness claude or codex (or use --where for the queue)"
@@ -369,11 +373,11 @@ QUEUE JOB (--where auto or a machine name): give an estimate (--cpu, --mem,
                     On this PC it runs in --cwd. Elsewhere it runs in its own
                     job folder, in --remote-cwd, or in a fresh clone (--clone).
   --task "..."      an agent task: on the target, clone this repo's GitHub
-                    origin, branch job/ID, run `claude -p
-                    --dangerously-skip-permissions` headless, then commit and
-                    push job/ID. Needs claude signed in and git push access
-                    there (it needs claude,git,git-push automatically, and
-                    checks fetch and push in seconds before the agent runs).
+                    origin, run Claude headless by default, then commit and
+                    push job/ID. Use --harness opencode to run OpenCode and
+                    --model PROVIDER/MODEL to choose its model. The selected
+                    harness needs configured credentials on the target, and
+                    git must be able to fetch and push there.
                     `cloudwork pull ID` fetches the branch.
 
 Scheduling: higher --priority first (1-10, 10 highest), first come first served
@@ -628,8 +632,9 @@ Examples:
 
 NEEDS_HELP = (
     "comma-separated capabilities the machine must have, from its last `cloudwork machines "
-    "--check`: claude, codex, grok, ai-sessions (installed and signed in), git (reads "
-    "GitHub), git-push, gpu, uv, node (default: none; --task adds claude,git,git-push). "
+    "--check`: claude, codex, grok, ai-sessions, opencode (installed), git (reads "
+    "GitHub), git-push, gpu, uv, node (default: none). "
+    "A task adds its selected harness, git, and git-push. "
     "auto skips machines without them; a pinned --where fails at once"
 )
 
@@ -753,12 +758,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     common.add_argument("--task-file", help="read the task text from this file (UTF-8)")
 
-    cloud = p.add_argument_group("cloud workers (no --where, or --where cloud)")
-    cloud.add_argument(
+    common.add_argument(
         "--harness",
-        choices=("claude", "codex"),
-        help="which cloud agent: claude (Claude Code cloud) or codex (Codex cloud, needs --env)",
+        choices=("claude", "codex", "opencode"),
+        help="cloud worker: claude or codex; queued task: claude (default) or opencode",
     )
+    cloud = p.add_argument_group("cloud workers (no --where, or --where cloud)")
     cloud.add_argument(
         "--session",
         help="Claude: adopt a cse_/session_ id from RemoteTrigger run and send it the brief",
@@ -780,6 +785,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     q = p.add_argument_group("queue jobs (--where auto or a machine)")
+    q.add_argument(
+        "--model",
+        metavar="PROVIDER/MODEL",
+        help="OpenCode model for a queued task; defaults to the target machine's OpenCode model",
+    )
     q.add_argument(
         "--where",
         metavar="WHERE",
@@ -1051,7 +1061,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--harness",
         metavar="LIST",
         help="setup only: comma-separated harnesses to install or update: claude, codex, grok, "
-        "ai-sessions (default: all four)",
+        "ai-sessions, opencode (default: all four of claude, codex, grok, and ai-sessions)",
     )
     p.add_argument(
         "--dry-run",

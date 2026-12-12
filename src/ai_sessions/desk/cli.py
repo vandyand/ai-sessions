@@ -522,7 +522,8 @@ def default_desk_tool(record: dict, fallback: str) -> str:
     updates = {tool: desk_conversation_updated(tool, binding) for tool, binding in agents.items()}
     if any(updated is None for updated in updates.values()):
         raise ValueError(
-            "Cannot determine the most recent saved Desk conversation; select --claude, --codex, or --grok"
+            "Cannot determine the most recent Desk conversation. Choose a harness with "
+            + ", ".join(f"--{name}" for name in TOOLS)
         )
     return max(updates, key=lambda tool: (updates[tool], tool == fallback, tool))
 
@@ -535,9 +536,8 @@ def open_target(argv) -> int:
     parser = argparse.ArgumentParser(prog="ses desk")
     parser.add_argument("target", help="Session handle, slug or native ID to observe")
     tool = parser.add_mutually_exclusive_group()
-    tool.add_argument("--claude", dest="tool", action="store_const", const=TOOLS[0])
-    tool.add_argument("--codex", dest="tool", action="store_const", const=TOOLS[1])
-    tool.add_argument("--grok", dest="tool", action="store_const", const="grok")
+    for name in TOOLS:
+        tool.add_argument(f"--{name}", dest="tool", action="store_const", const=name)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:

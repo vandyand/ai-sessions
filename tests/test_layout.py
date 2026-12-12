@@ -149,8 +149,8 @@ def test_defaults_and_dropped_rows():
     assert layout.column("c").profile == "team"
     # c has no workers: the wrk row is dropped.
     assert cells(layout.column("c")) == [
-        ["(c desk)"],
-        ["ses open c-sup-1", "ses desk view c-sup-1"],
+        ["ses layout _desk-pane c desk"],
+        ["ses open c-sup-1", "ses layout _desk-pane c view"],
     ]
     solo = layout.column("solo")
     assert solo.profile == "solo" and cells(solo) == [["ses open solo-ses-4"]]
@@ -290,3 +290,16 @@ def test_take_over_marks_session_panes():
     text = " ".join(" ".join(step) for step in steps)
     assert "$env:AI_SESSIONS_TAKE_OVER='1'; ses open a-desk-1" in text
     assert "TAKE_OVER='1'; ses desk view" not in text
+
+
+def test_fresh_project_layout_starts_the_whole_team(monkeypatch):
+    empty = dict(desk=None, sup=None, wrk=[], all_wrk=[], newest=None, harness=None)
+    monkeypatch.setattr(layout, "team", lambda *args, **kwargs: empty)
+    assert cells(layout.column("inference:desk / supervisor view / w1 w2", harness="codex")) == [
+        ["ses layout _desk-pane inference desk"],
+        ["ses new codex -p inference --role sup", "ses layout _desk-pane inference view"],
+        [
+            "ses new codex -p inference --role wrk --number 1",
+            "ses new codex -p inference --role wrk --number 2",
+        ],
+    ]

@@ -4,7 +4,7 @@ import json
 import sqlite3
 import unittest
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -79,9 +79,10 @@ class NativeLaunchAdapterTests(unittest.TestCase):
 
     def test_optional_hooks_validate_and_default_to_unsupported(self):
         base = REGISTRY.get("opencode")
-        self.assertIsInstance(getattr(base, "native_executable", None), Unsupported)
-        self.assertIsInstance(base.current_session, Unsupported)
-        self.assertEqual(base.restart_discard_options, ())
+        defaults = {field.name: field.default for field in fields(base)}
+        self.assertIsInstance(defaults["native_executable"], Unsupported)
+        self.assertIsInstance(defaults["current_session"], Unsupported)
+        self.assertEqual(defaults["restart_discard_options"], ())
         for field in ("native_executable", "current_session"):
             for invalid in (None, 42, Unsupported("")):
                 with self.subTest(field=field, invalid=invalid), self.assertRaises(ValueError):

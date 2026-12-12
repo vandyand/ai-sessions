@@ -114,6 +114,8 @@ def launch_payload(record: store.Job, host) -> dict:
         command=record.command,
         argv=list(record.argv or []),
         task=record.task,
+        task_harness=record.task_harness,
+        task_model=record.task_model,
         cwd=record.remote_cwd or (record.cwd if host.local and not record.repo else ""),
         repo=record.repo,
         ref=record.ref,

@@ -1,6 +1,6 @@
 """`ses cuebook mcp`: a stdio MCP server that forwards to the project's Cuebook space.
 
-Claude Code and Codex start it from their user config (``ses cuebook install``). It
+Claude Code, Codex, and OpenCode start it from their user config (``ses cuebook install``). It
 finds the project from ``--project`` or its working folder, reads the project's space
 token itself (DevSecrets on this PC; ``CUEBOOK_TOKEN`` in its environment on other
 machines), and forwards each JSON-RPC message to Cuebook's streamable-HTTP endpoint.

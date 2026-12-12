@@ -10,9 +10,16 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
-from ..harnesses.desk_observer import _check_stop, context_message, supports_context_source
+from ..harnesses.desk_observer import (
+    _check_stop,
+    context_message,
+    context_unit,
+    supports_context_source,
+)
 
 MAX_SCAN_BYTES = 32 * 1024 * 1024
 MAX_RECORD_BYTES = 512 * 1024
@@ -89,6 +96,8 @@ def _excerpt(role, text, position, limit=MAX_EXCERPT_CHARS):
 
 
 def _scan_source(source, terms, dates, allowance, stop, counter):
+    if context_unit(source["tool"]) == "messages":
+        return _scan_opencode(source, terms, dates, allowance, stop, counter)
     path = Path(source["storage"]).expanduser()
     candidates, current, opening = [], [], []
     limitations = set()
@@ -176,6 +185,89 @@ def _scan_source(source, terms, dates, allowance, stop, counter):
     )
 
 
+def _scan_opencode(source, terms, dates, allowance, stop, counter):
+    from ..conversion import scrub
+    from ..harnesses.opencode import _connect_existing
+    from ..harnesses.opencode_v2 import contains
+
+    path = Path(source["storage"]).expanduser()
+    before = path.stat()
+    sid = source["session_id"]
+    entries = []
+    spent = 0
+    limited = False
+    with closing(_connect_existing(path)) as db:
+        db.execute("BEGIN")
+        if not contains(db, sid):
+            raise ValueError("OpenCode 2 session unavailable")
+        recent = db.execute(
+            "SELECT id,type,seq,substr(data,1,?) FROM session_message WHERE session_id=? "
+            "AND type IN ('user','assistant') ORDER BY seq DESC LIMIT 501",
+            (MAX_RECORD_BYTES, sid),
+        )
+        for index, (ident, role, sequence, raw) in enumerate(recent):
+            _check_stop(stop)
+            if index == 500 or spent >= allowance:
+                limited = True
+                break
+            size = len(raw.encode("utf-8"))
+            if size > allowance - spent:
+                limited = True
+                break
+            spent += size
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                limited = True
+                continue
+            if role == "assistant":
+                parts = []
+                for (raw_part,) in db.execute(
+                    "SELECT substr(data,1,?) FROM session_part WHERE session_id=? AND message_id=? "
+                    "AND type='text' ORDER BY ordinal",
+                    (MAX_RECORD_BYTES, sid, ident),
+                ):
+                    size = len(raw_part.encode("utf-8"))
+                    if size > allowance - spent:
+                        limited = True
+                        break
+                    spent += size
+                    try:
+                        parts.append(json.loads(raw_part)["text"])
+                    except (KeyError, ValueError):
+                        limited = True
+                text = "\n".join(
+                    parts + [p["text"] for p in data.get("content", []) if p.get("type") == "text"]
+                )
+            else:
+                text = data.get("text", "")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            score, position = _score(text, terms, dates)
+            entries.append(
+                dict(
+                    start=sequence,
+                    end=sequence + 1,
+                    digest=hashlib.sha256(text.encode()).hexdigest(),
+                    text=_excerpt(role, scrub(text), position),
+                    score=score,
+                    context_only=True,
+                )
+            )
+    counter[0] += spent
+    return dict(
+        stat=before,
+        history=sorted((e for e in entries if e["score"]), key=lambda e: (-e["score"], e["start"]))[
+            :MAX_HISTORICAL
+        ],
+        opening=[dict(e, score=0.1) for e in entries[-2:][::-1]],
+        current=[dict(e, context_only=False) for e in entries[:2][::-1]],
+        limitations=["The OpenCode history scan reached its message or byte budget."]
+        if limited
+        else [],
+    )
+
+
 def _identity(source):
     return source.get("tool"), source.get("session_id"), source.get("home", "")
 
@@ -185,7 +277,7 @@ def _cited_sources(decision):
     for value in decision.get("evidence", []):
         if not isinstance(value, str):
             continue
-        match = re.match(r"^(claude|codex):([^\s]+) bytes \d+\.\.\d+", value)
+        match = re.match(r"^(claude|codex|opencode):([^\s]+) (?:bytes|messages) \d+\.\.\d+", value)
         if match:
             result.add((match[1], match[2]))
     return result
@@ -218,7 +310,7 @@ def gather_context(record, decision, *, stop=None):
             continue
         seen_sources.add(_identity(source))
         if not supports_context_source(source):
-            limitations.append("A selected source is not supported plain Claude/Codex JSONL.")
+            limitations.append("A selected source does not support historical context retrieval.")
             continue
         if counter[0] >= MAX_SCAN_BYTES:
             limitations.append("Additional selected sources exceed the total history budget.")
@@ -246,7 +338,7 @@ def gather_context(record, decision, *, stop=None):
                 historical.append({**base, **entry})
             for entry in reversed(found["current"]):
                 current.append({**base, **entry})
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
             limitations.append(
                 "A selected source could not be read; its background remains unavailable."
             )

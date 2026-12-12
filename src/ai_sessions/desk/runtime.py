@@ -56,15 +56,15 @@ def claim(path):
 
 
 @contextmanager
-def serialized(path):
-    deadline = time.monotonic() + 15
+def serialized(path, *, timeout=15, busy="Desk startup is busy; retry shortly"):
+    deadline = time.monotonic() + timeout
     while True:
         with claim(path) as acquired:
             if acquired:
                 yield
                 return
         if time.monotonic() >= deadline:
-            raise RuntimeError("Desk startup is busy; retry shortly")
+            raise RuntimeError(busy)
         time.sleep(0.05)
 
 

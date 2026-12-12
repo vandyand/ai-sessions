@@ -80,7 +80,12 @@ def _needs(args, kind: str, where: str, hosts: dict) -> list[str]:
         declared = caps.parse_needs(getattr(args, "needs", None))
     except ValueError as exc:
         raise SystemExit(f"--needs: {exc}") from None
-    needs = caps.job_needs(declared, kind, clone=bool(getattr(args, "clone", False)))
+    needs = caps.job_needs(
+        declared,
+        kind,
+        clone=bool(getattr(args, "clone", False)),
+        task_harness=getattr(args, "harness", None) or "claude",
+    )
     if where != "auto" and needs:
         entry = caps.load_cache().get(where)
         missing = caps.missing_needs(needs, entry)
@@ -201,6 +206,12 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
         )
     if bool(args.command) == bool(task):
         raise SystemExit('give exactly one of --command "..." or --task "..." (or --task-file)')
+    harness = getattr(args, "harness", None)
+    model = getattr(args, "model", None)
+    if harness and (not task or harness not in ("claude", "opencode")):
+        raise SystemExit("--harness claude or opencode selects the agent for a queued --task")
+    if model and harness != "opencode":
+        raise SystemExit("--model selects a model for --harness opencode")
     detected, handle = _submitter(args.priority)
     try:
         mem = parse_size(args.mem)
@@ -233,6 +244,8 @@ def submit(args, task: str, github_remote, taken: set[str]) -> int:
         created=time.time(),
         command=args.command or "",
         task=task or "",
+        task_harness=harness or "claude",
+        task_model=model or "",
         cwd=cwd,
         remote_cwd=args.remote_cwd or "",
         repo=repo,
@@ -492,7 +505,7 @@ def cmd_check(args, hosts: dict, call=remote.call) -> int:
 
 def _parse_harnesses(text: str | None) -> list[str]:
     wanted = []
-    for item in (text or ",".join(caps.HARNESSES)).split(","):
+    for item in (text or ",".join(caps.DEFAULT_HARNESSES)).split(","):
         item = item.strip().lower()
         item = "ai-sessions" if item == "sessions" else item
         if not item:

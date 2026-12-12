@@ -41,7 +41,7 @@ TOKEN_HELP = {
     "w1, w2, ...": "one specific worker (PROJECT-wrk-1, ...)",
     "view": "the Desk view",
     "desk": "the Desk conversation",
-    "claude, codex, grok": "a new session of that harness in the project folder",
+    "claude, codex, grok, opencode": "a new session of that harness in the project folder",
     "ses": "the project's most recent session",
     "sh": "a plain shell in the project folder",
 }
@@ -120,7 +120,11 @@ def parse_profile(spec: str) -> list[list[str]]:
     rows = []
     valid = tokens()
     for text in spec.replace('"', "").replace("'", "").split("/"):
-        cells = [cell for cell in re.split(r"[\s+]+", text.strip().lower()) if cell]
+        cells = [
+            "sup" if cell == "supervisor" else cell
+            for cell in re.split(r"[\s+]+", text.strip().lower())
+            if cell
+        ]
         for cell in cells:
             if cell not in valid and not re.fullmatch(r"w[1-9][0-9]?", cell):
                 raise ValueError(
@@ -321,7 +325,11 @@ def column(text: str, *, workers: int = 3, harness: str | None = None) -> Column
     empty = {"desk": None, "sup": None, "wrk": [], "all_wrk": [], "newest": None, "harness": None}
     members = dict(members or empty)
     members["harness"] = harness or members.get("harness") or DEFAULT_NEW_LAYOUT_HARNESS
-    for tokens in parse_profile(spec):
+    rows = parse_profile(spec)
+    if handle and not members["sup"] and not any("sup" in row for row in rows):
+        if any("view" in row or ("desk" in row and not members["desk"]) for row in rows):
+            rows.append(["sup"])
+    for tokens in rows:
         row: list[Cell] = []
         for token in tokens:
             row.extend(_cells(token, label, handle, home, folder, members))
@@ -336,13 +344,22 @@ def column(text: str, *, workers: int = 3, harness: str | None = None) -> Column
 
 def _cells(token, label, handle, home, folder, members) -> list[Cell]:
     sup = members["sup"]
-    if token == "desk":
-        desk = members["desk"]
-        return [Cell(desk or f"{label} desk", desk and ["ses", "open", desk])]
     if token == "sup":
-        return [Cell(sup or f"{label} supervisor", sup and ["ses", "open", sup])]
-    if token == "view":
-        return [Cell(f"{sup or label} desk view", sup and ["ses", "desk", "view", sup])]
+        if sup:
+            return [Cell(sup, ["ses", "open", sup])]
+        command = (
+            ["ses", "new", members["harness"], "-p", handle, "--role", "sup"] if handle else None
+        )
+        return [Cell(f"{label} supervisor", command)]
+    if token in ("desk", "view"):
+        desk = members["desk"]
+        if token == "desk" and desk:
+            return [Cell(desk, ["ses", "open", desk])]
+        if token == "view" and sup and desk:
+            return [Cell(f"{sup} desk view", ["ses", "desk", "view", sup])]
+        title = f"{sup or label} desk" + (" view" if token == "view" else "")
+        command = ["ses", "layout", "_desk-pane", handle, token] if handle else None
+        return [Cell(title, command)]
     if token == "wrk":
         return [Cell(worker, ["ses", "open", worker]) for worker in members["wrk"]]
     if re.fullmatch(r"w[0-9]+", token):
@@ -1054,8 +1071,34 @@ def profile_main(argv) -> int:
     return 0
 
 
+def desk_pane(project: str, kind: str) -> int:
+    """Wait for the supervisor pane to register its session, then open the Desk."""
+    from .desk.cli import main as desk_main
+    from .desk.cli import resolve_desk_name
+    from .desk.store import Store
+
+    last_error = "the supervisor has not registered yet"
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        supervisor = team(project)["sup"]
+        if supervisor:
+            try:
+                name = resolve_desk_name(Store(), supervisor, create=True)
+            except (ValueError, KeyError) as error:
+                last_error = str(error)
+            else:
+                if kind == "view":
+                    return desk_main(["view", name])
+                return desk_main([supervisor])
+        time.sleep(1)
+    print(f"ses layout: could not open {kind} for {project}: {last_error}", file=sys.stderr)
+    return 2
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) == 3 and argv[0] == "_desk-pane":
+        return desk_pane(argv[1], argv[2])
     if argv and argv[0] == "add":
         return add_main(argv[1:])
     if argv and argv[0] == "spare":

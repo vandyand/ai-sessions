@@ -7,7 +7,22 @@ from pathlib import Path
 from ..deletion import DeletePlan, DeletionError
 from ..model import NativeRef
 from ..registry import REGISTRY
+from . import opencode_v2
 from .deletion_storage import checked_database, scoped_database
+
+V2_SCOPES = (
+    ("event", "aggregate_id"),
+    ("event_sequence", "aggregate_id"),
+    ("session_part", "session_id"),
+    ("session_message", "session_id"),
+    ("session_inbox", "session_id"),
+    ("instruction_entry", "session_id"),
+    ("instruction_state", "session_id"),
+    ("blob_ref", "session_id"),
+    ("automation", "session_id"),
+    ("job", "session_id"),
+    ("session_v2", "id"),
+)
 
 
 def resolve_delete(session_id):
@@ -31,21 +46,28 @@ def resolve_delete(session_id):
             raise DeletionError("OpenCode explicit database conflicts with authoritative discovery")
     elif binding is not None and binding.authoritative:
         path = binding.path
-        boundary = home
+        boundary = _database_boundary(path, home, opencode)
     else:
         return None
     checked_database(boundary, path)
     if not path.is_file():
         return None
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
+        if opencode_v2.contains(connection, session_id):
+            return NativeRef(session_id, str(path))
+        tables = opencode_v2.tables(connection)
+        if "session_v2" in tables and "session" not in tables:
+            return None
         opencode._schema_columns(connection, semantic=True)
         present = connection.execute("SELECT id FROM session WHERE id=?", (session_id,)).fetchone()
     return NativeRef(session_id, str(path)) if present and present[0] == session_id else None
 
 
 def plan_delete(ref):
+    from . import opencode
+
     adapter = REGISTRY.get("opencode")
-    home = adapter.home.absolute()
+    home = _database_boundary(Path(ref.storage), adapter.home.absolute(), opencode)
     if resolve_delete(ref.session_id) != ref:
         raise DeletionError("OpenCode authoritative database binding is unavailable; refresh first")
     if os.environ.get("OPENCODE_DB"):
@@ -56,10 +78,16 @@ def plan_delete(ref):
         raise DeletionError("OpenCode legacy filesystem storage requires further deletion review")
     path = Path(ref.storage)
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
-        tables = {
-            name
-            for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        }
+        tables = opencode_v2.tables(connection)
+        v2 = opencode_v2.contains(connection, ref.session_id)
+        if (
+            v2
+            and "session" in tables
+            and connection.execute("SELECT 1 FROM session WHERE id=?", (ref.session_id,)).fetchone()
+        ):
+            raise DeletionError("OpenCode keeps this session in both the legacy and v2 stores")
+    if v2:
+        return _plan_v2(ref, home, tables, adapter)
     guards = []
     if "event" in tables:
         # aggregate_id is the native session aggregate. A payload that disagrees
@@ -112,6 +140,88 @@ def plan_delete(ref):
             "project_directory",
         ),
         child_column="parent_id",
+        guards=tuple(guards),
+    )
+    return DeletePlan("opencode", ref, adapter.checkpoint(ref), (), (db,))
+
+
+def _database_boundary(path, home, opencode):
+    v2_home = opencode._v2_home().resolve()
+    return v2_home if path.parent.resolve() == v2_home else home
+
+
+def _archive_guard(tables, session_id):
+    archive = opencode_v2.ARCHIVE_TABLE
+    if archive not in tables:
+        # Detect an archive created before the deletion planner's read transaction.
+        return (
+            "SELECT 1 FROM {schema}.sqlite_master WHERE type='table' AND name=?",
+            (archive,),
+            "The OpenCode archive state changed while preparing removal",
+        )
+    return (
+        f"SELECT 1 FROM {{schema}}.{archive} AS archived WHERE "
+        "CASE WHEN json_valid(archived.summary) THEN "
+        "json_type(archived.summary,'$.archive_dependencies') IS NOT 'array' OR "
+        "EXISTS (SELECT 1 FROM json_each(archived.summary,'$.archive_dependencies') WHERE value=?) "
+        "ELSE 1 END LIMIT 1",
+        (session_id,),
+        "Restore the dependent or older OpenCode archive before removing this session",
+    )
+
+
+def _plan_v2(ref, home, tables, adapter):
+    id = ref.session_id
+    guards = [
+        _archive_guard(tables, id),
+        (
+            "SELECT 1 FROM {schema}.session_v2 WHERE fork_session_id=? AND id<>? LIMIT 1",
+            (id, id),
+            "Another OpenCode session forks this conversation",
+        ),
+    ]
+    for table, column, reason in (
+        ("job", "child_session_id", "An OpenCode job uses this session as its child"),
+        ("blob_ref", "session_id", "OpenCode stores media for this session"),
+        (
+            "instruction_entry",
+            "session_id",
+            "OpenCode stores standalone instruction blobs for this session",
+        ),
+    ):
+        if table in tables:
+            guards.append(
+                (f"SELECT 1 FROM {{schema}}.{table} WHERE {column}=? LIMIT 1", (id,), reason)
+            )
+    db = scoped_database(
+        home,
+        Path(ref.storage),
+        id,
+        root="session_v2",
+        child_column="parent_id",
+        scopes=V2_SCOPES[:-1],
+        neutral=(
+            opencode_v2.ARCHIVE_TABLE,
+            "account",
+            "account_state",
+            "blob",
+            "control_account",
+            "credential",
+            "instruction_blob",
+            "kv",
+            "machine",
+            "permission",
+            "project",
+            "project_directory",
+            "migration",
+            "workspace",
+            "worktree",
+            "session",
+            "message",
+            "part",
+            "todo",
+            "session_share",
+        ),
         guards=tuple(guards),
     )
     return DeletePlan("opencode", ref, adapter.checkpoint(ref), (), (db,))

@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 from pathlib import Path
 
@@ -148,6 +149,8 @@ def _prepare_grok(source):
 
 def _source(source, previous, index):
     source = _prepare_grok(source)
+    if model_backend.context_unit(source["tool"]) == "messages":
+        return _opencode_source(source, previous, index)
     ref = NativeRef(source["session_id"], source["storage"])
     if source["tool"] not in TOOLS or not ref.storage.endswith(".jsonl"):
         raise ValueError("bounded observer supports a projection jsonl only")
@@ -249,14 +252,70 @@ def _source(source, previous, index):
 
 def _citation(source):
     return (
-        f"{source['tool']}:{source['session_id']} bytes {source['start']}..{source['checkpoint']} "
+        f"{source['tool']}:{source['session_id']} {source.get('unit', 'bytes')} "
+        f"{source['start']}..{source['checkpoint']} "
         f"source mtime {source['source_modified_at']} observed {source['observed_at']}"
     )
+
+
+def _opencode_source(source, previous, index):
+    from contextlib import closing
+
+    from ..harnesses import opencode, opencode_v2
+
+    path = Path(source["storage"])
+    sid = source["session_id"]
+    with closing(opencode._connect_existing(path)) as db:
+        db.execute("BEGIN")
+        if not opencode_v2.contains(db, sid):
+            raise ValueError("Desk observation requires an OpenCode 2 session")
+        updated, busy, idle = db.execute(
+            "SELECT time_updated,time_busy,time_idle FROM session_v2 WHERE id=?", (sid,)
+        ).fetchone()
+        if busy and (not idle or busy > idle):
+            if previous:
+                return dict(previous, changed=False, observed_at=time.time()), ""
+            raise ValueError("OpenCode is still writing its first turn")
+        end = db.execute(
+            "SELECT coalesce(max(seq),0) FROM session_message WHERE session_id=?", (sid,)
+        ).fetchone()[0]
+        captured = opencode_v2.read(db, sid, latest_window=False, after=previous.get("anchor"))
+        reset = captured is None
+        if reset:
+            captured = opencode_v2.read(db, sid, latest_window=False)
+        assert captured is not None
+    text = "\n".join(f"{turn.role}: {turn.text}" for turn in captured.transcript.turns if turn.text)
+    char_limit = (
+        MAX_DESK_BOOTSTRAP_CHARS
+        if source.get("role") == "desk_conversation" and not previous
+        else MAX_SOURCE_CHARS
+    )
+    changed = captured.checkpoint != previous.get("anchor")
+    start = 0 if reset else previous.get("checkpoint", 0)
+    coverage = dict(
+        source,
+        id=f"s{index}",
+        unit="messages",
+        start=start,
+        checkpoint=end,
+        anchor=captured.checkpoint,
+        observed_at=time.time(),
+        source_modified_at=updated / 1000,
+        status="available",
+        changed=changed,
+        partial=reset or len(text) > char_limit,
+    )
+    return coverage, text[-char_limit:] if changed else ""
 
 
 def _initial_context(source):
     """Read only the supervisor's bounded prefix ending at a complete JSONL boundary."""
     source = _prepare_grok(source)
+    if model_backend.context_unit(source["tool"]) == "messages":
+        coverage, text = _opencode_source(source, {}, 32)
+        if not text:
+            return None, ""
+        return dict(coverage, context_only=True), text[:MAX_CONTEXT_CHARS]
     if source["tool"] not in TOOLS or not source["storage"].endswith(".jsonl"):
         raise ValueError("initial context requires supported plain JSONL")
     if source["tool"] == "grok" and not source["storage"].endswith(".desk.jsonl"):
@@ -634,7 +693,7 @@ def _refresh(store, name, *, runner=None, stop=None):
                     # did not move. Empty checkpoint reuses the same byte/character bounds.
                     _check_stop(stop)
                     observed, text = _source(source, {}, index)
-            except (OSError, ValueError, RuntimeError) as exc:
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
                 # Never persist exception strings that might include source/model contents.
                 observed = dict(
                     old.get(key, source),
@@ -664,7 +723,7 @@ def _refresh(store, name, *, runner=None, stop=None):
                 if context and text:
                     context_coverage.append(context)
                     evidence.append({"citation": context["id"], "text": text})
-            except (OSError, ValueError, RuntimeError):
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
                 pass  # An unavailable prefix never blocks current bounded evidence.
         partial = any(s["partial"] for s in coverage)
         changed = any(s["changed"] for s in coverage)

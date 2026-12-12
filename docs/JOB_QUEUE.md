@@ -64,7 +64,7 @@ cloudwork start --where WHERE [--name NAME] [--cpu N] [--mem SIZE] [--minutes M]
 | `--vram` | GPU memory needed, like `6G` | 0 |
 | `--priority` | 1-10, 10 highest. Sessions may use 1-7; 8-10 are for the user (no session) and supervisor, manager or desk sessions | 5 |
 | `--os` | only machines with this OS | any |
-| `--needs` | capabilities the machine must have (`claude`, `codex`, `grok`, `ai-sessions`, `git`, `git-push`, `gpu`, `uv`, `node`), from its last check; `--task` adds `claude,git,git-push` | none |
+| `--needs` | capabilities the machine must have (`claude`, `codex`, `grok`, `opencode`, `ai-sessions`, `git`, `git-push`, `gpu`, `uv`, `node`); `--task` adds the selected harness, `git` and `git-push` | none |
 | `--command` | shell command (cmd.exe on Windows, `bash -l` on Linux) | |
 | `--task`, `--task-file`, `TASK` | agent task (see below) | |
 | `--cwd` | the repo folder; a `--command` on `local` runs in it; tasks and `--clone` use its GitHub origin | `.` |
@@ -79,9 +79,9 @@ cloudwork start --where WHERE [--name NAME] [--cpu N] [--mem SIZE] [--minutes M]
 | `--input` | small file or folder for a paid job (`$AISQ_INPUTS`): Modal 512M on its Volume, Colab 20M inside its script; repeatable | none |
 | `--json` | print the job record as JSON | off |
 
-The cloud-worker flags (`--harness`, `--session`, `--via`, `--env`,
-`--attempts`) apply only without `--where`. `cloudwork start --help` shows all
-of them with examples.
+`--harness` selects the agent for a cloud worker or a queued `--task`.
+`--session`, `--via`, `--env` and `--attempts` apply to cloud workers.
+`cloudwork start --help` shows examples.
 
 **Where a `--command` runs:** on `local`, in `--cwd`. Elsewhere, in its job
 folder, in `--remote-cwd`, or with `--clone` in a fresh clone of the repo's
@@ -89,11 +89,12 @@ GitHub origin (push what it needs first).
 
 **Agent tasks (`--task`):** on the target the runner clones the repo's GitHub
 origin into the job folder, creates branch `job/ID` (from `--ref` if given),
-runs `claude -p --dangerously-skip-permissions "<brief + task>"` headless,
-commits any changes (with the submitter's git name and email) and pushes
-`job/ID`. The summary is the tail of Claude's reply. `cloudwork pull ID`
-fetches the branch into `--cwd`. Claude must be signed in and git must be able
-to push on the target (see "Machine readiness").
+runs the agent headless, commits changes with the submitter's Git identity,
+and pushes `job/ID`. Claude is the default. Use `--harness opencode` to use
+OpenCode, optionally with `--model PROVIDER/MODEL`. The target needs the
+selected harness, its model credentials, and Git push access. The job
+summary includes the tail of the agent's reply. `cloudwork pull ID` fetches
+the branch into `--cwd`.
 
 **Repo preflight:** before the agent starts, the runner checks in seconds that it
 can read the repo (`git ls-remote`, before cloning) and push the job branch
@@ -662,7 +663,7 @@ time of the check. `cloudwork machines` shows each machine's cached
 capability names.
 
 **Scheduling with needs.** `start` and `run` take `--needs LIST`. Agent tasks
-need `claude,git,git-push` automatically and `--clone` commands need `git`.
+need the selected harness, `git` and `git-push`. `--clone` commands need `git`.
 A machine satisfies `claude`/`codex`/`grok` when installed and not known to be
 signed out, `ai-sessions` when installed, `git` when it reads GitHub,
 `git-push` when the dry-run push worked, `gpu` when nvidia-smi lists one,

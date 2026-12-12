@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.64.0 — 2026-12-12
+
+- OpenCode 2 joins managed sessions. Use it for project workers, supervisors, Desk conversations, peer messaging, and recurring prompts. Discovery, bridge imports, and resume use the native session ID.
+- Cloudwork runs tasks with `--harness opencode --model PROVIDER/MODEL` and provisions Cuebook for enabled projects. Machine checks now report OpenCode availability.
+- Closed OpenCode 2 sessions can be compressed and restored. Deletion protects native and archived conversations that depend on the selected session.
+
 ## 3.63.1 — 2026-12-11
 
 - Queue: a machine call that times out now ends the whole ssh process tree and gives up waiting within seconds. Before, Python waited on the killed process's pipes with no limit, and one stuck ssh to pro froze the dispatcher for 30 minutes (no starts, stale "held" labels).

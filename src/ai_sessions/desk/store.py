@@ -960,7 +960,7 @@ class Store:
     def bind_agent(self, name, tool, session_id, home):
         """Bind a native human conversation once; concurrent alternative IDs refuse."""
         if tool not in TOOLS or not isinstance(session_id, str) or not session_id:
-            raise ValueError("agent requires claude/codex and a nonempty session ID")
+            raise ValueError("agent requires a supported harness and a nonempty session ID")
         binding = {"session_id": session_id, "home": str(home)}
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")

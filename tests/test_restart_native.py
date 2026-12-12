@@ -132,3 +132,18 @@ class RestartNativeTests(unittest.TestCase):
             app.remembered_session({"tool": "codex", "session_id": "same"}, [first, second]), second
         )
         self.assertIsNone(app.remembered_session({"session_id": "same"}, [first, second]))
+
+
+def test_running_here_uses_managed_launch_key_without_harness_ancestor(monkeypatch):
+    from ai_sessions import detached
+
+    entry = {"new_launcher": True, "pid": 42, "started": 1.0}
+    monkeypatch.setenv("AI_SESSIONS_LAUNCH_KEY", "launch-worker-1")
+    monkeypatch.setattr(detached, "_read", lambda path: {"launch-worker-1": entry})
+    monkeypatch.setattr(
+        detached.psutil, "Process", lambda: type("Shell", (), {"parents": lambda self: []})()
+    )
+    monkeypatch.setattr(detached, "_live_remembered", lambda record: record is entry)
+    assert detached.running_here() == ("launch-worker-1", entry)
+    monkeypatch.setattr(detached, "_live_remembered", lambda record: False)
+    assert detached.running_here() is None

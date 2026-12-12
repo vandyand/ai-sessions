@@ -278,7 +278,7 @@ def running_here(*, path: Path = TERMINALS_FILE) -> tuple[str, dict[str, Any]] |
         me = psutil.Process()
         ancestors = {process.pid: process for process in me.parents()}
     except psutil.Error:
-        return None
+        ancestors = {}
     document = _read(path)
     for key, entry in document.items():
         pid = int(entry.get("pid", 0) or 0)
@@ -289,6 +289,13 @@ def running_here(*, path: Path = TERMINALS_FILE) -> tuple[str, dict[str, Any]] |
                 return key, entry
         except psutil.Error:
             continue
+    # Some harness shells do not preserve the UI process in their ancestry.
+    # The launch-specific key is inherited by the shell and cannot collide
+    # when several panes inherit the same Windows Terminal session ID.
+    launch_key = os.environ.get("AI_SESSIONS_LAUNCH_KEY", "")
+    entry = document.get(launch_key)
+    if entry and entry.get("new_launcher") and _live_remembered(entry):
+        return launch_key, entry
     # Shared-server tools are children of the daemon, not of their terminal UI.
     # A native per-thread identity can identify the remembered client, but only
     # from a verified harness daemon and with a matching, live PID generation.

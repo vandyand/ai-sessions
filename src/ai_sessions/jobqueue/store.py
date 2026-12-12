@@ -28,6 +28,8 @@ class Job:
     created: float
     command: str = ""
     task: str = ""
+    task_harness: str = "claude"
+    task_model: str = ""
     cwd: str = ""  # where it was submitted (pull and local jobs use it)
     remote_cwd: str = ""  # folder on the target; "" = the job folder or its clone
     repo: str = ""  # clone this first (always for tasks)

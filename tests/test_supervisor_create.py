@@ -118,12 +118,11 @@ class CreateTests(Fixture):
         self.assertEqual(default_supervisor_tool("codex", config), "codex")
         self.assertEqual(default_supervisor_tool("claude", config), "codex")
 
-    def test_create_refuses_opencode_target_with_clear_message(self) -> None:
-        with self.assertRaises(SupervisorError) as caught:
-            create_supervisor(self.state, target("opencode"), "claude", root=self.root)
-        self.assertIn("cannot be supervised", str(caught.exception))
-        self.assertEqual(self.state.supervisors, {})
-        self.assertFalse(self.root.exists())
+    def test_create_can_watch_an_opencode_target(self) -> None:
+        record_id = self.make("opencode", "claude")
+        hook_state = load_hook_state(record_id, self.root)
+        self.assertEqual(hook_state.member, "opencode:target-id")
+        self.assertEqual(hook_state.checkpoint, 7)
 
 
 class LaunchTests(Fixture):

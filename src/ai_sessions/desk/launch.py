@@ -102,6 +102,7 @@ def _clean_agent_context():
 
 
 def open_agent(store, name: str, tool: str, *, dry_run: bool = False) -> int:
+    from ..harnesses import native_clients
     from ..references import native_key
     from ..registry import REGISTRY
 
@@ -120,7 +121,11 @@ def open_agent(store, name: str, tool: str, *, dry_run: bool = False) -> int:
         raise ValueError("This project conversation belongs to another harness home")
     session_id = bound["session_id"] if bound else "<new-session-id>"
     if bound:
-        ref = adapter.resolve(session_id)
+        native_client = native_clients.for_tool(tool)
+        if native_client is not None:
+            ref = native_client.resolve_local(session_id, str(folder))
+        else:
+            ref = adapter.resolve(session_id)
         if ref is None:
             if missing_can_start(tool):
                 fresh = True  # A launch cancelled before its first turn has no transcript.

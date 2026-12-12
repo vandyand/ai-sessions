@@ -6572,10 +6572,22 @@ def launch(
         rule_environment = (config.path, tool) if env is not None else None
         print(launch_preview(cwd, argv, rule_environment=rule_environment))
         return 0
+    from .harnesses import native_clients
     from .session_rules import attach_rules
 
     try:
         os.chdir(cwd)
+        native_client = native_clients.for_tool(tool)
+        if native_client is not None and len(config.provider_command(tool)) == 1:
+            from .new_session import run as run_managed
+
+            if native_client.can_resume(NativeRef(session.session_id, session.storage)):
+                record_launch(session, argv, shutil.which(argv[0]) or "")
+                try:
+                    return run_managed(tool, argv[1:], config=config, seeded=session)
+                except ValueError as error:
+                    print(f"sessions: {error}", file=sys.stderr)
+                    return 2
         with ExitStack() as resources:
             if IS_WINDOWS:
                 # npm ships claude/codex as .cmd shims, and CreateProcess only ever
@@ -6679,6 +6691,7 @@ def launch_supervisor(
     root: Path | None = None,
 ) -> int:
     """Start a new supervisor session, or resume an existing one by its native id."""
+    from .harnesses import native_clients
     from .supervisor.context import supervisor_dir as supervisor_folder
     from .supervisor.create import ENV_VAR, supervisor_title
     from .supervisor.store import load_hook_state, save_hook_state
@@ -6699,23 +6712,32 @@ def launch_supervisor(
         return 2
     # Resume only a native session the harness actually stored; one that was started and quit
     # before its first prompt has nothing to resume, so it starts again under the same id.
-    fresh = not _native_session_stored(adapter, hook_state.native_session_id)
+    stored = None
+    native_client = native_clients.for_tool(tool)
+    if native_client is not None and hook_state.native_session_id:
+        stored = native_client.resolve_local(hook_state.native_session_id, cwd)
+    fresh = not (stored or _native_session_stored(adapter, hook_state.native_session_id))
     if fresh and not dry_run and not isinstance(adapter.create_session, Unsupported):
         # This harness cannot name a session it starts, so store one already named and
         # resume it; the tab shows the name from the start and no title is generated.
         try:
             created = adapter.create_session(cwd=cwd, name=title)
-        except (BridgeError, OSError) as error:
+        except (BridgeError, OSError, ValueError) as error:
             print(f"sessions: could not create the supervisor session: {error}", file=sys.stderr)
             return 2
         hook_state = replace(hook_state, native_session_id=created.session_id)
         save_hook_state(hook_state, root)
         record["published_title"] = title
         state.save()
+        stored = created
         fresh = False
     resolve = adapter.resolve
-    stored = None
-    if not fresh and hook_state.native_session_id and not isinstance(resolve, Unsupported):
+    if (
+        stored is None
+        and not fresh
+        and hook_state.native_session_id
+        and not isinstance(resolve, Unsupported)
+    ):
         stored = resolve(hook_state.native_session_id)
     session = Session(
         tool=tool,
@@ -6805,6 +6827,12 @@ def launch_supervisor(
             trust_launch(tool, cwd, argv)
             record_launch(session, argv, executable)
             note_opened(session)
+            if native_client is not None:
+                from .new_session import run as run_managed
+
+                return run_managed(
+                    tool, argv[len(config.provider_command(tool)) :], config=config, seeded=session
+                )
             if IS_WINDOWS:
                 return run_harness(session, [executable, *argv[1:]])
             if not isinstance(adapter.supervisor_launch, Unsupported):
@@ -7112,7 +7140,7 @@ def build_parser() -> argparse.ArgumentParser:
 
             Commands (each has --help): new, list, open, recent, project, handle,
             whoami (same as identify), detach, layout, send, reply, thread, messaging, desk,
-            workspace, delete, restart/reset, onboard, cuebook. Separate tool: cloudwork --help.
+            workspace, delete, restart/reset, loop, onboard, cuebook. Separate tool: cloudwork --help.
             """
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -7135,6 +7163,7 @@ def build_parser() -> argparse.ArgumentParser:
               sessions new codex
               sessions new claude
               sessions new grok
+              sessions new opencode
               sessions new codex -- --model MODEL
               ses list elev
               ses open elev-mgr
@@ -7287,7 +7316,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--rename",
         nargs=2,
         metavar=("ID_OR_SLUG", "NEW_NAME"),
-        help="rename a session in Claude Code or Codex too; empty name resets it",
+        help="rename a session and update its native title where supported; empty name resets it",
     )
     parser.add_argument(
         "--set-slug",
@@ -7372,6 +7401,10 @@ def _main(argv: list[str] | None = None) -> int:
         from .onboard import main as onboard_main
 
         return onboard_main(raw[1:])
+    if raw[:2] == ["new", "project"]:
+        from .handles_cli import main as handles_main
+
+        return handles_main(["project", "add", *raw[2:]])
     if raw and raw[0] == "new":
         from .new_session import main as new_main
 
@@ -7394,6 +7427,10 @@ def _main(argv: list[str] | None = None) -> int:
         from .layout import main as layout_main
 
         return layout_main(raw[1:])
+    if raw and raw[0] == "loop":
+        from .opencode_loop import main as loop_main
+
+        return loop_main(raw[1:])
     if raw and raw[0] in ("list", "open", "project", "handle", "whoami", "recent"):
         from .handles_cli import main as handles_main
 

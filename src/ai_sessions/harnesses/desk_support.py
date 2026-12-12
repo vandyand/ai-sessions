@@ -6,7 +6,7 @@ import uuid
 
 from ..capabilities import Unsupported
 
-TOOLS = ("claude", "codex", "grok")
+TOOLS = ("claude", "codex", "grok", "opencode")
 DEFAULT_TOOL = "claude"
 WAKE_TOOL = "codex"
 
@@ -22,7 +22,9 @@ def arguments(tool, session_id, *, fresh, prompt):
         return ["resume", session_id, prompt]
     if tool == "grok":
         return ["--session-id", session_id, prompt] if fresh else ["--resume", session_id, prompt]
-    raise ValueError("Project conversations support Claude Code or Codex")
+    if tool == "opencode":
+        return ["--session", session_id, "--prompt", prompt]
+    raise ValueError(f"Unsupported Desk conversation harness: {tool}")
 
 
 def missing_can_start(tool):

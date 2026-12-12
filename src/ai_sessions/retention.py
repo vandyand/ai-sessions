@@ -26,6 +26,7 @@ from .compression import (
     plain_path,
     resolve_storage,
 )
+from .harnesses.session_archive import archive_for
 from .model import NativeRef, Session
 from .paths import APP_CACHE_DIR
 from .registry import REGISTRY
@@ -42,6 +43,9 @@ LOG_FILE = APP_CACHE_DIR / "retention.log"
 
 
 def can_compress(session: Session) -> bool:
+    archive = archive_for(session.tool)
+    if archive is not None:
+        return archive.state(session) is not None
     return (
         session.tool in REGISTRY
         and bool(session.storage)
@@ -60,6 +64,12 @@ def _files(session: Session) -> tuple[Path, ...]:
 
 def sync_storage(session: Session) -> None:
     """Bring a row up to date with the disk, which another window may have changed."""
+    archive = archive_for(session.tool)
+    if archive is not None:
+        compressed = archive.state(session)
+        if compressed is not None:
+            session.compressed = compressed
+        return
     found = resolve_storage(Path(session.storage)) if can_compress(session) else None
     if found is not None:
         session.storage = str(found)
@@ -68,6 +78,9 @@ def sync_storage(session: Session) -> None:
 
 def needs_restore(session: Session) -> bool:
     """Whether any of the session's files is compressed, including a log left behind earlier."""
+    archive = archive_for(session.tool)
+    if archive is not None:
+        return archive.state(session) is True
     return can_compress(session) and any(
         is_compressed_path(resolve_storage(path) or "") or hides_history(path)
         for path in _files(session)
@@ -83,6 +96,10 @@ def compress_session(session: Session, *, still_idle: Callable[[], bool] | None 
         raise CompressionError(
             f"skipped because open: {session.title or session.session_id} is open"
         )
+    archive = archive_for(session.tool)
+    if archive is not None and archive.state(session) is not None:
+        archive.compress(session, still_idle)
+        return
     files = _files(session)
     if resolve_storage(files[-1]) is None:
         raise CompressionError(f"the transcript of {session.session_id} is missing")
@@ -108,6 +125,11 @@ def compress_session(session: Session, *, still_idle: Callable[[], bool] | None 
 
 def decompress_session(session: Session) -> str:
     """Restore a session, main file first; return a note about any subagent log left behind."""
+    archive = archive_for(session.tool)
+    if archive is not None and archive.state(session) is not None:
+        archive.restore(session)
+        note_opened(session)
+        return ""
     files = _files(session)
     main = files[-1]
     if is_compressed_path(resolve_storage(main) or "") or hides_history(main):
@@ -188,7 +210,7 @@ def _family_is_idle(family: list[Session], cutoff: float, opens: dict[str, float
 
 
 def _to_compress(family: list[Session]) -> list[Session]:
-    return [item for item in family if can_compress(item) and not item.compressed]
+    return [item for item in family if not item.compressed and can_compress(item)]
 
 
 def idle_sessions(
@@ -269,7 +291,8 @@ def run_sweep(
         if not still_known():
             return result
         for item in _to_compress(family):
-            before = _size(resolve_storage(Path(item.storage)))
+            shared_storage = archive_for(item.tool) is not None
+            before = 0 if shared_storage else _size(resolve_storage(Path(item.storage)))
             if dry_run:
                 result.compressed += 1
                 result.bytes_before += before
@@ -289,7 +312,8 @@ def run_sweep(
                 continue
             result.compressed += 1
             result.bytes_before += before
-            result.bytes_after += _size(Path(item.storage))
+            if not shared_storage:
+                result.bytes_after += _size(Path(item.storage))
             _log(f"compressed {item.tool} {item.session_id}")
     return result
 

@@ -140,6 +140,25 @@ class SubmitTests(QueueTestCase):
             (job.kind, job.repo, job.task), ("task", "https://github.com/a/b.git", "fix it")
         )
 
+    def test_opencode_task_persists_harness_model_and_needs(self):
+        model = "openrouter/qwen/qwen4-35b-a3b"
+        with patch.object(cli, "github_remote", lambda cwd: "https://github.com/a/b.git"):
+            code, out = self.submit(
+                "--name", "qwen", "--harness", "opencode", "--model", model, "--task", "fix it"
+            )
+        self.assertEqual(code, 0, out)
+        job = store.load()["qwen"]
+        self.assertEqual((job.task_harness, job.task_model), ("opencode", model))
+        self.assertEqual(job.needs, ["opencode", "git", "git-push"])
+        host = machines.Host(Machine("local", "windows", 2, 512))
+        payload = dispatcher.launch_payload(job, host)
+        self.assertEqual((payload["task_harness"], payload["task_model"]), ("opencode", model))
+
+    def test_opencode_cloud_worker_requires_a_queue_host(self):
+        code, out = self.run_cli("start", "--harness", "opencode", "--name", "qwen", "fix it")
+        self.assertIn("--where", out)
+        self.assertNotEqual(code, 0)
+
     def test_duplicate_names_refused(self):
         self.submit("--name", "dup", "--command", "x")
         code, out = self.submit("--name", "dup", "--command", "x")
