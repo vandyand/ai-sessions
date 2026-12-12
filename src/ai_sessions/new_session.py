@@ -551,8 +551,9 @@ def run(tool, arguments, *, config=None, seeded=None, model=None):
     command = [executable, *arguments]
     cwd = os.getcwd()
     if not restart_error and seeded is None:
+        model_option = {"model": model} if model is not None and native_client else {}
         command, seeded = _prepare_initial(
-            adapter, executable, arguments, specs, cwd, resume, model=model
+            adapter, executable, arguments, specs, cwd, resume, **model_option
         )
     if native_client is not None and seeded is not None:
         command[1:1] = [option for option in native_client.LOCAL_ARGS if option not in command]

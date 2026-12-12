@@ -43,7 +43,7 @@ class ThreadCliTests(unittest.TestCase):
             for tool, ident, home, name in (
                 ("codex", "a", "one", "alice"),
                 ("claude", "b", "one", "bob"),
-                ("codex", "c", "one", "carol"),
+                ("opencode", "c", "one", "carol"),
             )
         ]
         assigned = slugs.ensure(
@@ -102,6 +102,7 @@ class ThreadCliTests(unittest.TestCase):
             assert mid == str(uuid.uuid5(uuid.UUID(post["post_id"]), store.endpoint_id(receiver)))
             assert sender["generation"] == "old"
         assert all((r[0]["session_id"] != rows[0]["session_id"] for r in sent))
+        assert {row["tool"] for row, *_ in sent} == {"claude", "opencode"}
 
     def test_restart_retains_exact_native_home_membership_but_other_home_cannot_inherit(self):
         env = self.env
@@ -172,7 +173,12 @@ class ThreadCliTests(unittest.TestCase):
         assert code == 0
         assert [d["recipient"]["session_id"] for d in first["deliveries"]] == ["c"]
         assert command("post", "team", "--from", "bob", "--message", "no")[0] == 2
-        command("post", "team", "--from", "carol", "--message", "second")
+        code, second = command("post", "team", "--from", "carol", "--message", "second")
+        assert code == 0
+        assert second["sender"]["tool"] == "opencode"
+        assert [(d["recipient"]["tool"], d["status"]) for d in second["deliveries"]] == [
+            ("codex", "accepted"),
+        ]
         page = command("read", "team", "--limit", "1")[1]
         assert page["posts"][0]["text"] == "line one\n中文"
         page2 = command("read", "team", "--after", str(page["next_after"]))[1]
