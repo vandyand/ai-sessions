@@ -13,6 +13,7 @@ and on direction moves, never on pane numbers.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -22,8 +23,10 @@ import subprocess
 import sys
 import textwrap
 import time
+import uuid
 from dataclasses import dataclass, field
 
+from . import __version__
 from .config import DEFAULT_NEW_LAYOUT_HARNESS
 
 ACTIVE_DAYS = 7
@@ -433,7 +436,14 @@ def _creates_pane(step: list[str]) -> bool:
     return bool(step) and step[0] in ("new-tab", "split-pane")
 
 
-def number_spare(steps: list[list[str]], base: int, then: list[str] = ()) -> list[list[str]]:
+def number_spare(
+    steps: list[list[str]],
+    base: int,
+    then: list[str] = (),
+    *,
+    harness: str | None = None,
+    model: str | None = None,
+) -> list[list[str]]:
     """Tell the spare pane its Windows Terminal pane id (panes are numbered per tab in
     the order they are created) and the tab's next id, so `ses layout` from another
     pane can hand it a column; ``then`` are column specs it adds as soon as it starts."""
@@ -446,6 +456,10 @@ def number_spare(steps: list[list[str]], base: int, then: list[str] = ()) -> lis
             index = step.index("-Command") + 1
             extra = f" --pane {pane} --next {total}"
             extra += "".join(f" --then '{_quote(spec)}'" for spec in then)
+            if then:
+                for option, value in (("harness", harness), ("model", model)):
+                    if value is not None:
+                        extra += f" --{option} '{_quote(value)}'"
             step[index] = step[index] + extra
         if _creates_pane(step):
             pane += 1
@@ -704,7 +718,7 @@ def add_column(
         spec, workers=workers, preview=preview, spare=spare, harness=harness, model=model
     )
     if next_pane is not None:
-        steps = number_spare(steps, next_pane, then)
+        steps = number_spare(steps, next_pane, then, harness=harness, model=model)
     if dry_run:
         print_plan([col], steps, spare=spare - 1, here=here)
         return 0
@@ -851,8 +865,10 @@ def spare_main(argv, *, read=input) -> int:
     parser.add_argument("--pane", type=int, help=argparse.SUPPRESS)  # this pane's WT id
     parser.add_argument("--next", type=int, help=argparse.SUPPRESS)  # the tab's next pane id
     parser.add_argument("--then", action="append", default=[], help=argparse.SUPPRESS)
+    _launch_options(parser)
     args = parser.parse_args(argv)
     queued = list(args.then)
+    workers, harness, model = args.workers, args.harness, args.model
     spare = SpareSlot(args.pane, args.next, args.columns or _spare_columns(), args.workers)
     if queued:
         spare.focus()
@@ -869,7 +885,12 @@ def spare_main(argv, *, read=input) -> int:
                         text, request = _read_or_request(SPARE_PROMPT, spare)
                         if request:
                             spare.focus()
-                            text, queued = request[0], list(request[1:])
+                            text, *queued = request.specs
+                            workers, harness, model = (
+                                request.workers,
+                                request.harness,
+                                request.model,
+                            )
                     else:
                         text = read(SPARE_PROMPT)
                 except (EOFError, KeyboardInterrupt):
@@ -882,17 +903,20 @@ def spare_main(argv, *, read=input) -> int:
             try:
                 return add_column(
                     spec,
-                    workers=args.workers,
+                    workers=workers,
                     preview=args.preview,
                     columns=args.columns,
                     dry_run=args.dry_run,
                     prog="ses layout spare",
                     next_pane=args.next,
                     then=queued,
+                    harness=harness,
+                    model=model,
                 )
             except ValueError as error:
                 print(f"ses layout: {error}", file=sys.stderr)
                 queued = []
+                workers, harness, model = args.workers, None, None
                 spare.register()
     finally:
         spare.unregister()
@@ -901,11 +925,22 @@ def spare_main(argv, *, read=input) -> int:
 def _spares_dir():
     from .paths import APP_CONFIG_DIR, env_path
 
-    return env_path("AI_SESSIONS_LAYOUT_SPARES", APP_CONFIG_DIR / "layout-spares")
+    root = env_path("AI_SESSIONS_LAYOUT_SPARES", APP_CONFIG_DIR / "layout-spares")
+    executable = os.path.normcase(os.path.realpath(sys.executable))
+    install = hashlib.sha256(os.fsencode(executable)).hexdigest()[:12]
+    return root / f"{__version__}-{install}"
 
 
 SPARE_FRESH_SECONDS = 10.0  # a spare that has not checked in for this long is gone
 SPARE_ANSWER_SECONDS = 5.0  # how long `ses layout` waits for a spare to take a column
+
+
+@dataclass
+class SpareRequest:
+    specs: list[str]
+    workers: int
+    harness: str | None
+    model: str | None
 
 
 @dataclass
@@ -917,6 +952,7 @@ class SpareSlot:
     next: int | None
     columns: int
     workers: int
+    generation: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     def live(self) -> bool:
         return self.pane is not None and self.next is not None and os.name == "nt"
@@ -924,10 +960,6 @@ class SpareSlot:
     @property
     def path(self):
         return _spares_dir() / f"{os.getpid()}.json"
-
-    @property
-    def request_path(self):
-        return _spares_dir() / f"{os.getpid()}.request"
 
     def register(self) -> None:
         if not self.live():
@@ -938,6 +970,7 @@ class SpareSlot:
                 pid=os.getpid(),
                 pane=self.pane,
                 columns=self.columns,
+                generation=self.generation,
                 session=os.environ.get("WT_SESSION", ""),
                 at=time.time(),
             )
@@ -951,13 +984,21 @@ class SpareSlot:
         except OSError:
             self.register()
 
-    def take_request(self) -> list[str] | None:
-        try:
-            specs = json.loads(self.request_path.read_text(encoding="utf-8"))["specs"]
-            self.request_path.unlink()
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
-        return [str(spec) for spec in specs] or None
+    def take_request(self) -> SpareRequest | None:
+        for path in self.path.parent.glob(f"{self.path.stem}-{self.generation}-*.request"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if record["until"] <= time.monotonic():
+                    path.unlink(missing_ok=True)
+                    continue
+                request = SpareRequest(**record["launch"])
+                if not request.specs:
+                    continue
+                path.replace(path.with_suffix(".accepted"))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            return request
+        return None
 
     def focus(self) -> None:
         """Move Windows Terminal's focus to this pane, so the splits happen here."""
@@ -967,11 +1008,10 @@ class SpareSlot:
         time.sleep(0.5)
 
     def unregister(self) -> None:
-        for path in (self.path, self.request_path):
-            try:
-                path.unlink()
-            except OSError:
-                pass
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _read_or_request(prompt: str, spare: SpareSlot, interval: float = 1.0):
@@ -1036,26 +1076,42 @@ def live_spares(now: float | None = None) -> list[dict]:
     return sorted(found, key=lambda item: -float(item.get("at") or 0))
 
 
-def send_to_spare(specs: list[str], *, wait: float = SPARE_ANSWER_SECONDS) -> dict | None:
+def send_to_spare(
+    specs: list[str],
+    *,
+    wait: float = SPARE_ANSWER_SECONDS,
+    workers: int = 3,
+    harness: str | None = None,
+    model: str | None = None,
+) -> dict | None:
     """Hand the column specs to the newest spare pane with room for them; the spare it
     went to, or None (no spare, no room, or no answer) so the caller opens a tab."""
     for spare in live_spares():
+        generation = spare.get("generation")
+        if not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{32}", generation):
+            continue
         if int(spare.get("columns") or 1) < len(specs):
             continue
-        request = spare["path"].with_suffix(".request")
+        slot = spare["path"]
+        request = slot.with_name(f"{slot.stem}-{generation}-{uuid.uuid4().hex}.request")
+        staged = request.with_suffix(".writing")
+        accepted = request.with_suffix(".accepted")
+        until = time.monotonic() + wait
         try:
-            request.write_text(json.dumps({"specs": specs}), encoding="utf-8")
+            data = dict(specs=specs, workers=workers, harness=harness, model=model)
+            staged.write_text(json.dumps({"launch": data, "until": until}), encoding="utf-8")
+            staged.replace(request)
         except OSError:
+            staged.unlink(missing_ok=True)
             continue
-        until = time.time() + wait
-        while time.time() < until:
-            if not request.exists():
-                return spare
+        while time.monotonic() < until and slot.exists() and not accepted.exists():
             time.sleep(0.2)
-        try:
-            request.unlink()
-        except OSError:
-            pass
+        # Acceptance and cancellation race on this request's own name. A
+        # second sender cannot consume or delete its acknowledgement.
+        request.unlink(missing_ok=True)
+        if accepted.exists():
+            accepted.unlink(missing_ok=True)
+            return spare
     return None
 
 
@@ -1215,8 +1271,20 @@ def main(argv=None) -> int:
     if args.take_over:
         steps = take_over(steps)
     if not (args.dry_run or args.new_tab or args.new_window or args.take_over or args.preview):
-        if os.name == "nt" and not (args.harness or args.model is not None):
-            spare = send_to_spare(list(args.projects))
+        if os.name == "nt":
+            try:
+                spare = send_to_spare(
+                    list(args.projects),
+                    workers=args.workers,
+                    harness=args.harness,
+                    model=args.model,
+                )
+            except OSError as error:
+                print(
+                    f"ses layout: could not confirm or cancel the spare pane request: {error}",
+                    file=sys.stderr,
+                )
+                return 2
             if spare:
                 names = ", ".join(col.name for col in columns)
                 print(f"ses layout: added {names} to the spare pane (use --new-tab for a tab)")

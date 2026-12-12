@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.8 — 2026-12-12
+
+- Layouts can fill a registered spare pane while carrying `--harness`, `--model`, and `--workers` across all requested columns. Spares accept requests from their own installation.
+
 ## 3.64.7 — 2026-12-12
 
 - Windows Terminal layout panes use the same ai-sessions installation as the layout launcher. Use `ses layout --harness opencode --model PROVIDER/MODEL` to select the model for newly created team conversations.
