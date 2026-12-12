@@ -101,7 +101,9 @@ def _clean_agent_context():
         os.environ.update(previous)
 
 
-def open_agent(store, name: str, tool: str, *, dry_run: bool = False) -> int:
+def open_agent(
+    store, name: str, tool: str, *, dry_run: bool = False, model: str | None = None
+) -> int:
     from ..harnesses import native_clients
     from ..references import native_key
     from ..registry import REGISTRY
@@ -114,6 +116,7 @@ def open_agent(store, name: str, tool: str, *, dry_run: bool = False) -> int:
     )
     prompt = instructions(record, folder)
     adapter = REGISTRY.get(tool)
+    native_client = native_clients.for_tool(tool)
     home = native_key(tool, "placeholder").home
     bound = record.get("agents", {}).get(tool)
     fresh = not bound
@@ -121,7 +124,6 @@ def open_agent(store, name: str, tool: str, *, dry_run: bool = False) -> int:
         raise ValueError("This project conversation belongs to another harness home")
     session_id = bound["session_id"] if bound else "<new-session-id>"
     if bound:
-        native_client = native_clients.for_tool(tool)
         if native_client is not None:
             ref = native_client.resolve_local(session_id, str(folder))
         else:
@@ -133,6 +135,7 @@ def open_agent(store, name: str, tool: str, *, dry_run: bool = False) -> int:
                 raise ValueError(
                     "Saved project conversation is unavailable; restore it before opening"
                 )
+    model_option = {"model": model} if fresh and model is not None else {}
     if dry_run:
         print(
             json.dumps(
@@ -140,6 +143,7 @@ def open_agent(store, name: str, tool: str, *, dry_run: bool = False) -> int:
                     "cwd": str(folder),
                     "tool": tool,
                     "arguments": arguments(tool, session_id, fresh=fresh, prompt=prompt),
+                    **model_option,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -148,10 +152,12 @@ def open_agent(store, name: str, tool: str, *, dry_run: bool = False) -> int:
         return 0
     folder.mkdir(parents=True, exist_ok=True)
     if not bound:
-        session_id = create_id(adapter, folder, name)
+        creation_options = model_option if native_client is not None else {}
+        session_id = create_id(adapter, folder, name, **creation_options)
         store.bind_agent(name, tool, session_id, home)
     (folder / "project-agent.md").write_text(prompt, encoding="utf-8", newline="\n")
     from ..new_session import run
 
     with _directory(folder), _clean_agent_context():
-        return run(tool, arguments(tool, session_id, fresh=fresh, prompt=prompt))
+        launch_options = model_option if native_client is None else {}
+        return run(tool, arguments(tool, session_id, fresh=fresh, prompt=prompt), **launch_options)

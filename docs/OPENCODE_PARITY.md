@@ -15,10 +15,16 @@ ses new opencode --project inference --role wrk --model openrouter/qwen/qwen4-35
 Use `/models` within an existing OpenCode session. Queued tasks accept
 `cloudwork start --where local --harness opencode --model PROVIDER/MODEL --task ...`.
 
+For a new team, select the model for the workers, supervisor, and Desk conversation in one layout.
+
+```powershell
+ses layout 'inference:desk / sup view / w1 w2' --harness opencode --model openrouter/qwen/qwen4-35b-a3b
+```
+
 | Operation | Implementation and verification |
 | --- | --- |
 | Discover, search, identify, and resume | Reads both generations of the native SQLite store. A live Qwen transcript was discovered, and the managed launcher published its native ID and project worker handle. `ses open` and restart reopened that same ID in new processes. |
-| Projects, workspaces and layouts | OpenCode uses the existing project handle and workspace machinery. A fresh project layout planned a supervisor, Desk conversation, Desk view, and two workers. Two simultaneous workers in one tab received distinct native session IDs, process IDs, handles, and messaging receivers. |
+| Projects, workspaces and layouts | OpenCode uses the existing project handle and workspace machinery. In a Windows pseudoconsole test, the commands generated for a fresh layout opened a supervisor, Desk conversation, Desk view, and two workers on the candidate installation. All four native sessions saved the selected Qwen model, and the Desk answered on Qwen. |
 | Team instructions | Managed OpenCode loads the shared standing rules for worker, manager, supervisor, and Desk handles. The context hook filters by native session ID. A live Qwen turn returned a marker from the assigned worker's system instructions, and a separate hook test confirmed that another session received no team context. |
 | Peer messaging | A managed launcher owns an authenticated loopback OpenCode server. Live send and reply completed in the Qwen thread. Isolated OpenCode 2.4.1 sessions on KingJames and Pro exchanged a request and correlated reply over the configured SSH routes. Each peer stored the incoming message in its native database. The physical test also rejected duplicate message IDs and stale receiver generations. |
 | Shared threads | Two managed OpenCode workers exchanged posts using `ses thread post`. Both recipients completed Qwen replies in their own native conversations, and `ses thread read` returned the ordered posts. Mixed-harness tests cover OpenCode posting and receiving with Codex and Claude Code members. |

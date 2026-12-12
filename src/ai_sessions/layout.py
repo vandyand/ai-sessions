@@ -225,7 +225,12 @@ class Cell:
 
     @property
     def command(self) -> str | None:
-        return " ".join(self.argv) if self.argv else None
+        if not self.argv:
+            return None
+        return " ".join(
+            token if re.fullmatch(r"[A-Za-z0-9_./:-]+", token) else f"'{_quote(token)}'"
+            for token in self.argv
+        )
 
 
 @dataclass
@@ -291,7 +296,9 @@ def project_for_folder(folder: str) -> str:
     return ""
 
 
-def column(text: str, *, workers: int = 3, harness: str | None = None) -> Column:
+def column(
+    text: str, *, workers: int = 3, harness: str | None = None, model: str | None = None
+) -> Column:
     """Resolve one PROJECT[:PROFILE] column spec into rows of cells."""
     project, profile_text = split_spec(text)
     if not project:
@@ -332,7 +339,7 @@ def column(text: str, *, workers: int = 3, harness: str | None = None) -> Column
     for tokens in rows:
         row: list[Cell] = []
         for token in tokens:
-            row.extend(_cells(token, label, handle, home, folder, members))
+            row.extend(_cells(token, label, handle, home, folder, members, model, harness))
         if row:
             if tokens == ["wrk"]:
                 result.wrk_rows.add(len(result.rows))
@@ -342,13 +349,15 @@ def column(text: str, *, workers: int = 3, harness: str | None = None) -> Column
     return result
 
 
-def _cells(token, label, handle, home, folder, members) -> list[Cell]:
+def _cells(token, label, handle, home, folder, members, model, harness_override) -> list[Cell]:
     sup = members["sup"]
+    harness = members["harness"]
+    model_args = ["--model", model] if model is not None else []
     if token == "sup":
         if sup:
             return [Cell(sup, ["ses", "open", sup])]
         command = (
-            ["ses", "new", members["harness"], "-p", handle, "--role", "sup"] if handle else None
+            ["ses", "new", harness, "-p", handle, "--role", "sup", *model_args] if handle else None
         )
         return [Cell(f"{label} supervisor", command)]
     if token in ("desk", "view"):
@@ -359,6 +368,8 @@ def _cells(token, label, handle, home, folder, members) -> list[Cell]:
             return [Cell(f"{sup} desk view", ["ses", "desk", "view", sup])]
         title = f"{sup or label} desk" + (" view" if token == "view" else "")
         command = ["ses", "layout", "_desk-pane", handle, token] if handle else None
+        if command and token == "desk" and (harness_override or model_args):
+            command += [f"--{harness}", *model_args]
         return [Cell(title, command)]
     if token == "wrk":
         return [Cell(worker, ["ses", "open", worker]) for worker in members["wrk"]]
@@ -370,16 +381,17 @@ def _cells(token, label, handle, home, folder, members) -> list[Cell]:
         if not handle:
             return [Cell(f"{label}{suffix}", None)]
         # A worker the project does not have yet: start it under that exact handle.
-        new = ["ses", "new", members["harness"], "-p", handle, "--role", "wrk"]
-        return [Cell(f"{label}{suffix} (new)", [*new, "--number", token[1:]])]
+        new = ["ses", "new", harness, "-p", handle, "--role", "wrk"]
+        return [Cell(f"{label}{suffix} (new)", [*new, "--number", token[1:], *model_args])]
     if token == "ses":
         newest = members["newest"]
         return [Cell(newest or f"{label} session", newest and ["ses", "open", newest])]
     if token in harnesses():
+        options = model_args if token == harness else []
         if folder:
             # A folder column starts in that folder; ses new files it under its project.
-            return [Cell(f"{label} new {token}", ["ses", "new", token], cwd=folder)]
-        return [Cell(f"{label} new {token}", ["ses", "new", token, "-p", handle])]
+            return [Cell(f"{label} new {token}", ["ses", "new", token, *options], cwd=folder)]
+        return [Cell(f"{label} new {token}", ["ses", "new", token, "-p", handle, *options])]
     return [Cell(f"{label} shell", None, cwd=home, shell=True)]
 
 
@@ -610,7 +622,13 @@ def _spare_columns() -> int:
 
 
 def add_steps(
-    project: str, *, workers: int, preview: bool, spare: int, harness: str | None = None
+    project: str,
+    *,
+    workers: int,
+    preview: bool,
+    spare: int,
+    harness: str | None = None,
+    model: str | None = None,
 ) -> tuple[list, Cell, Column]:
     """Splits that build one column inside the current pane.
 
@@ -618,7 +636,7 @@ def add_steps(
     direction. Returns the splits, the top-left cell this pane then becomes
     itself, and the resolved column.
     """
-    col = column(project, workers=workers, harness=harness)
+    col = column(project, workers=workers, harness=harness, model=model)
     steps: list[list[str]] = []
     if spare > 1:
         steps.append(
@@ -658,8 +676,7 @@ def become(cell: Cell, *, preview: bool) -> int:
     cwd = cell.cwd if cell.cwd and os.path.isdir(cell.cwd) else None
     if cell.shell:
         return subprocess.call([_shell(), "-NoLogo"], cwd=cwd)
-    executable = shutil.which("ses") or "ses"
-    return subprocess.call([executable, *cell.argv[1:]], cwd=cwd)
+    return subprocess.call([sys.executable, "-m", "ai_sessions", *cell.argv[1:]], cwd=cwd)
 
 
 def _in_terminal(prog: str) -> bool:
@@ -680,10 +697,11 @@ def add_column(
     next_pane: int | None = None,
     then: list[str] = (),
     harness: str | None = None,
+    model: str | None = None,
 ) -> int:
     spare = columns or _spare_columns()
     steps, here, col = add_steps(
-        spec, workers=workers, preview=preview, spare=spare, harness=harness
+        spec, workers=workers, preview=preview, spare=spare, harness=harness, model=model
     )
     if next_pane is not None:
         steps = number_spare(steps, next_pane, then)
@@ -694,7 +712,7 @@ def add_column(
         return 2
     wt = shutil.which("wt") or "wt"
     for step in steps:
-        subprocess.run([wt, "-w", "0", *step])
+        subprocess.run([wt, "-w", "0", *_terminal_step(step)])
         time.sleep(0.5)
     return become(here, preview=preview)
 
@@ -746,6 +764,19 @@ SPEC_HELP = (
 )
 
 
+def _launch_options(parser) -> None:
+    parser.add_argument(
+        "--harness",
+        choices=harnesses(),
+        help="harness for new team sessions (default: the project's most recent harness)",
+    )
+    parser.add_argument(
+        "--model",
+        metavar="MODEL",
+        help="model for new sessions of the selected harness (OpenCode uses PROVIDER/MODEL[#VARIANT])",
+    )
+
+
 def add_main(argv) -> int:
     parser = argparse.ArgumentParser(
         prog="ses layout add",
@@ -768,6 +799,7 @@ def add_main(argv) -> int:
     )
     parser.add_argument("project", help="PROJECT[:PROFILE], such as lego or lego:solo")
     parser.add_argument("--workers", type=int, default=3, help="workers (default 3)")
+    _launch_options(parser)
     parser.add_argument(
         "--preview", action="store_true", help="label the panes without opening any session"
     )
@@ -786,6 +818,8 @@ def add_main(argv) -> int:
             columns=args.columns,
             dry_run=args.dry_run,
             prog="ses layout add",
+            harness=args.harness,
+            model=args.model,
         )
     except ValueError as error:
         print(f"ses layout add: {error}", file=sys.stderr)
@@ -1071,7 +1105,7 @@ def profile_main(argv) -> int:
     return 0
 
 
-def desk_pane(project: str, kind: str) -> int:
+def desk_pane(project: str, kind: str, options: list[str]) -> int:
     """Wait for the supervisor pane to register its session, then open the Desk."""
     from .desk.cli import main as desk_main
     from .desk.cli import resolve_desk_name
@@ -1089,7 +1123,7 @@ def desk_pane(project: str, kind: str) -> int:
             else:
                 if kind == "view":
                     return desk_main(["view", name])
-                return desk_main([supervisor])
+                return desk_main([supervisor, *options])
         time.sleep(1)
     print(f"ses layout: could not open {kind} for {project}: {last_error}", file=sys.stderr)
     return 2
@@ -1097,8 +1131,8 @@ def desk_pane(project: str, kind: str) -> int:
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) == 3 and argv[0] == "_desk-pane":
-        return desk_pane(argv[1], argv[2])
+    if len(argv) >= 3 and argv[0] == "_desk-pane":
+        return desk_pane(argv[1], argv[2], argv[3:])
     if argv and argv[0] == "add":
         return add_main(argv[1:])
     if argv and argv[0] == "spare":
@@ -1157,11 +1191,7 @@ def main(argv=None) -> int:
         action="store_true",
         help="open the layout in a new window instead of a new tab in this one",
     )
-    parser.add_argument(
-        "--harness",
-        help="harness for workers the layout creates (w5 with no PROJECT-wrk-5); default: "
-        "the project's newest session's harness",
-    )
+    _launch_options(parser)
     parser.add_argument(
         "--take-over",
         action="store_true",
@@ -1175,7 +1205,8 @@ def main(argv=None) -> int:
         parser.error("--workers must be at least 1")
     try:
         columns = [
-            column(spec, workers=args.workers, harness=args.harness) for spec in args.projects
+            column(spec, workers=args.workers, harness=args.harness, model=args.model)
+            for spec in args.projects
         ]
     except ValueError as error:
         print(f"ses layout: {error}", file=sys.stderr)
@@ -1184,7 +1215,7 @@ def main(argv=None) -> int:
     if args.take_over:
         steps = take_over(steps)
     if not (args.dry_run or args.new_tab or args.new_window or args.take_over or args.preview):
-        if os.name == "nt" and not args.harness:
+        if os.name == "nt" and not (args.harness or args.model is not None):
             spare = send_to_spare(list(args.projects))
             if spare:
                 names = ", ".join(col.name for col in columns)
@@ -1203,6 +1234,7 @@ def main(argv=None) -> int:
                     dry_run=False,
                     prog="ses layout",
                     harness=args.harness,
+                    model=args.model,
                 )
     if args.dry_run:
         print_plan(columns, steps, spare=max(0, FULL_WIDTH_COLUMNS - len(columns)))
@@ -1214,6 +1246,9 @@ def main(argv=None) -> int:
     return 0
 
 
+_TAKE_OVER = "$env:AI_SESSIONS_TAKE_OVER='1'; "
+
+
 def take_over(steps: list[list[str]]) -> list[list[str]]:
     """Have each pane move its session here from wherever it is open now."""
     changed = []
@@ -1221,9 +1256,21 @@ def take_over(steps: list[list[str]]) -> list[list[str]]:
         step = list(step)
         for index, arg in enumerate(step[:-1]):
             if arg == "-Command" and step[index + 1].startswith("ses open "):
-                step[index + 1] = "$env:AI_SESSIONS_TAKE_OVER='1'; " + step[index + 1]
+                step[index + 1] = _TAKE_OVER + step[index + 1]
         changed.append(step)
     return changed
+
+
+def _terminal_step(step: list[str]) -> list[str]:
+    """Run pane commands with this install, even when terminal PATH differs."""
+    if step[-2:-1] != ["-Command"]:
+        return step
+    command = step[-1]
+    invocation = command.removeprefix(_TAKE_OVER)
+    if not invocation.startswith("ses "):
+        return step
+    prefix = command[: len(command) - len(invocation)]
+    return [*step[:-1], f"{prefix}& '{_quote(sys.executable)}' -m ai_sessions {invocation[4:]}"]
 
 
 def run(steps: list[list[str]], *, new_window: bool = False, pause: float = 0.4) -> None:
@@ -1239,5 +1286,5 @@ def run(steps: list[list[str]], *, new_window: bool = False, pause: float = 0.4)
         argv = [wt, "-w", window]
         if index == 0 and new_window:
             argv.extend(_window_size())
-        subprocess.Popen([*argv, *step])
+        subprocess.Popen([*argv, *_terminal_step(step)])
         time.sleep(pause * (4 if index == 0 else 1))

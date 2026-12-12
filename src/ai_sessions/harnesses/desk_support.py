@@ -78,9 +78,10 @@ def missing_can_start(tool):
     return tool in ("claude", "grok")
 
 
-def create_id(adapter, folder, name):
+def create_id(adapter, folder, name, *, model=None):
     if adapter.name in ("claude", "grok"):
         return str(uuid.uuid4())
     if isinstance(adapter.create_session, Unsupported):
         raise ValueError("This harness cannot create a persistent project conversation")
-    return adapter.create_session(cwd=str(folder), name=f"Project: {name}").session_id
+    options = {"model": model} if model is not None else {}
+    return adapter.create_session(cwd=str(folder), name=f"Project: {name}", **options).session_id

@@ -296,10 +296,53 @@ def test_fresh_project_layout_starts_the_whole_team(monkeypatch):
     empty = dict(desk=None, sup=None, wrk=[], all_wrk=[], newest=None, harness=None)
     monkeypatch.setattr(layout, "team", lambda *args, **kwargs: empty)
     assert cells(layout.column("inference:desk / supervisor view / w1 w2", harness="codex")) == [
-        ["ses layout _desk-pane inference desk"],
+        ["ses layout _desk-pane inference desk --codex"],
         ["ses new codex -p inference --role sup", "ses layout _desk-pane inference view"],
         [
             "ses new codex -p inference --role wrk --number 1",
             "ses new codex -p inference --role wrk --number 2",
         ],
     ]
+
+
+def test_model_applies_to_new_team_panes_only(monkeypatch):
+    model = "openrouter/qwen/qwen4-35b-a3b"
+    monkeypatch.setitem(TEAMS, "fresh", dict(TEAMS["solo"]))
+    assert cells(
+        layout.column("fresh:desk / sup view / w1 claude", harness="opencode", model=model)
+    ) == [
+        [f"ses layout _desk-pane fresh desk --opencode --model {model}"],
+        [
+            f"ses new opencode -p fresh --role sup --model {model}",
+            "ses layout _desk-pane fresh view",
+        ],
+        [
+            f"ses new opencode -p fresh --role wrk --number 1 --model {model}",
+            "ses new claude -p fresh",
+        ],
+    ]
+    assert cells(layout.column("a:desk sup / w1 w5", harness="opencode", model=model)) == [
+        ["ses open a-desk-1", "ses open a-sup-1"],
+        ["ses open a-wrk-1", f"ses new opencode -p a --role wrk --number 5 --model {model}"],
+    ]
+
+
+def test_terminal_uses_same_python_as_layout_and_quotes_model(monkeypatch):
+    monkeypatch.setattr(layout.sys, "executable", "C:/candidate env/python.exe")
+    step = [
+        "new-tab",
+        *pane(
+            "worker",
+            layout.Cell(
+                "worker", ["ses", "new", "opencode", "--model", "openrouter/qwen/qwen4-35b-a3b#low"]
+            ).command,
+        ),
+    ]
+    assert layout._terminal_step(step)[-1] == (
+        "& 'C:/candidate env/python.exe' -m ai_sessions new opencode --model "
+        "'openrouter/qwen/qwen4-35b-a3b#low'"
+    )
+    takeover = layout.take_over([["new-tab", *pane("worker", "ses open a-wrk-1")]])[0]
+    assert layout._terminal_step(takeover)[-1] == (
+        "$env:AI_SESSIONS_TAKE_OVER='1'; & 'C:/candidate env/python.exe' -m ai_sessions open a-wrk-1"
+    )

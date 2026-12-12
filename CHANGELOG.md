@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.7 — 2026-12-12
+
+- Windows Terminal layout panes use the same ai-sessions installation as the layout launcher. Use `ses layout --harness opencode --model PROVIDER/MODEL` to select the model for newly created team conversations.
+
 ## 3.64.6 — 2026-12-12
 
 - OpenCode's `ses new --model` accepts the native `PROVIDER/MODEL#VARIANT` format and verifies that OpenCode saved the variant.

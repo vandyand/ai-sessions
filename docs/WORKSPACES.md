@@ -61,6 +61,9 @@ layout once.
 A `wN` cell for a worker the project doesn't have yet starts one under exactly
 that handle (`ses new HARNESS -p PROJECT --role wrk --number N`). The harness is
 the one used by the project's newest session, or `--harness`.
+Use `--model` to select a model for new workers, supervisors, and Desk
+conversations of that harness. To apply these options in a particular spare
+pane, run `ses layout add SPEC --harness HARNESS --model MODEL` from it.
 Don't test layouts by opening panes in a window you are working in: use
 `--dry-run`, or `--new-window` and close only the window you opened.
 
