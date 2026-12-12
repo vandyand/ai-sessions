@@ -6,10 +6,10 @@ import sqlite3
 from contextlib import closing, nullcontext
 from pathlib import Path
 
-from ..harnesses import messaging_opencode
-from ..harnesses.opencode import _connect_existing
+from ..desk.wake import WakeNotSubmitted, wake_prompt
 from ..references import native_key
-from .wake import WakeNotSubmitted, wake_prompt
+from . import messaging_opencode
+from .opencode import _connect_existing
 
 
 def receiver_for(thread_id, home, storage):

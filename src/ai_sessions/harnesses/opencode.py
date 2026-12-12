@@ -59,6 +59,7 @@ from .opencode_semantics import (
 )
 from .opencode_write import (
     GeneratedExport,
+    _model_identifier,
     build_export,
     choose_model,
     parse_model_ids,
@@ -2281,12 +2282,16 @@ def native_executable() -> str:
     return executable
 
 
-def create_session(*, cwd: str, name: str) -> NativeRef:
+def create_session(*, cwd: str, name: str, model: str | None = None) -> NativeRef:
     from ..config import LaunchConfig
     from ..desk.runtime import serialized
 
     command = tuple(LaunchConfig.load().provider_command("opencode"))
     try:
+        payload: dict[str, Any] = {"title": name} if name else {}
+        if model is not None:
+            provider_id, model_id = _model_identifier(model, "--model").split("/", 1)
+            payload["model"] = {"providerID": provider_id, "id": model_id}
         database = _command_database_path(command, cwd)
         # Concurrent standalone servers otherwise race to apply the first
         # migration when a layout launches into a fresh OpenCode store.
@@ -2300,19 +2305,26 @@ def create_session(*, cwd: str, name: str) -> NativeRef:
                     "POST",
                     "/api/session",
                     "--data",
-                    json.dumps({"title": name} if name else {}),
+                    json.dumps(payload),
                 ),
                 cwd=cwd,
                 timeout=30,
             )
         if result.returncode or result.truncated:
             raise BridgeError("OpenCode could not create a managed session through its v2 API")
-        session_id = json.loads(result.stdout)["data"]["id"]
+        session = json.loads(result.stdout)["data"]
+        session_id = session["id"]
         if (
             not isinstance(session_id, str)
             or re.fullmatch(r"ses_[A-Za-z0-9]{26}", session_id) is None
         ):
             raise BridgeError("OpenCode session creation did not return a usable native ID")
+        if model is not None:
+            selected = session.get("model")
+            if not isinstance(selected, dict) or any(
+                selected.get(key) != value for key, value in payload["model"].items()
+            ):
+                raise BridgeError("OpenCode did not confirm the selected session model")
         ref = NativeRef(session_id, str(database))
         if _availability(ref) is not Availability.AVAILABLE:
             raise BridgeError("OpenCode did not persist the new session in its local database")

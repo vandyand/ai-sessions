@@ -111,7 +111,7 @@ def test_configure_opencode_wake_pins_the_live_launcher_and_baseline(tmp_path, m
 
 @pytest.fixture
 def timeline(tmp_path, monkeypatch):
-    from ai_sessions.desk.wake_opencode import OpenCodeWakeRuntime
+    from ai_sessions.harnesses.desk_wake_opencode import OpenCodeWakeRuntime
 
     path = tmp_path / "opencode.db"
     row = {

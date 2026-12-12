@@ -2,6 +2,7 @@ import json
 import sqlite3
 from contextlib import ExitStack
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +21,7 @@ from ai_sessions.opencode_loop import PromptLoop
 from ai_sessions.team_policy import team_rule
 
 SESSION_ID = "ses_d949fac30ffe9pBjgIKgtLWS65"
+MODEL = "openrouter/qwen/qwen4-35b-a3b"
 
 
 def test_managed_opencode_launch_scopes_team_rules_to_the_assigned_worker(tmp_path, monkeypatch):
@@ -58,7 +60,13 @@ def test_managed_opencode_launch_scopes_team_rules_to_the_assigned_worker(tmp_pa
 
 def test_opencode_v2_launch_keeps_prompt_and_restarts_with_exact_identity(tmp_path, monkeypatch):
     ref = NativeRef(SESSION_ID, str(tmp_path / "opencode.db"))
-    monkeypatch.setattr(opencode, "create_session", lambda **_: ref)
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        return ref
+
+    monkeypatch.setattr(opencode, "create_session", create)
     monkeypatch.setattr(new_session, "_commands", lambda _: frozenset({"run"}))
     spec = new_session.option_specs("""
         --standalone            Run with a private server
@@ -72,12 +80,62 @@ def test_opencode_v2_launch_keeps_prompt_and_restarts_with_exact_identity(tmp_pa
         spec,
         str(tmp_path),
         ["--session", "identity"],
+        model=MODEL,
     )
+    assert calls == [{"cwd": str(tmp_path), "name": "", "model": MODEL}]
     assert command == ["opencode", "--standalone", "--session", SESSION_ID, "--prompt", "Hi there"]
     assert seeded.session_id == SESSION_ID
     assert new_session.restart_options(
         command[1:], spec, opencode.ADAPTER.restart_discard_options
     ) == ["--standalone"]
+    for arguments in (["--session", SESSION_ID], ["run", "Hi there"]):
+        with pytest.raises(ValueError, match="--model"):
+            new_session._prepare_initial(
+                opencode.ADAPTER,
+                "opencode",
+                arguments,
+                spec,
+                str(tmp_path),
+                ["--session", "identity"],
+                model=MODEL,
+            )
+    assert len(calls) == 1
+
+
+def test_new_model_option_reaches_managed_launcher(monkeypatch):
+    def run(tool, native, *, model):
+        assert (tool, native, model) == ("opencode", ["--prompt", "Hi"], MODEL)
+        return 0
+
+    monkeypatch.setattr(new_session, "run", run)
+    assert new_session.main(["opencode", "--model", MODEL, "--", "--prompt", "Hi"]) == 0
+
+
+def test_create_session_sets_and_verifies_native_model(tmp_path, monkeypatch):
+    database = tmp_path / "opencode.db"
+    model = {"providerID": "openrouter", "id": "qwen/qwen4-35b-a3b"}
+    returned = {"id": SESSION_ID, "model": model}
+    monkeypatch.setattr(opencode, "_command_database_path", lambda *_: database)
+    monkeypatch.setattr(opencode, "_availability", lambda _: Availability.AVAILABLE)
+
+    def maintain(_command, args, **kwargs):
+        assert args[:-1] == ("api", "--standalone", "POST", "/api/session", "--data")
+        assert json.loads(args[-1]) == {"title": "Worker", "model": model}
+        return SimpleNamespace(
+            returncode=0,
+            truncated=False,
+            stdout=json.dumps({"data": returned}),
+        )
+
+    monkeypatch.setattr(opencode, "run_maintenance", maintain)
+    assert opencode.create_session(cwd=str(tmp_path), name="Worker", model=MODEL) == NativeRef(
+        SESSION_ID, str(database)
+    )
+    del returned["model"]
+    with pytest.raises(ValueError, match="did not confirm"):
+        opencode.create_session(cwd=str(tmp_path), name="Worker", model=MODEL)
+    with pytest.raises(ValueError, match="provider/model"):
+        opencode.create_session(cwd=str(tmp_path), name="Worker", model="qwen")
 
 
 def _create_v2_schema(db):

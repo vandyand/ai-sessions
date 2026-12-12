@@ -140,18 +140,12 @@ def prompt(snapshot: dict, item: dict, turns: list[dict], question: str) -> str:
 
 def ask(store, desk: str, request_id: str, question: str, runner=None) -> None:
     """Record the question and answer it on a background thread."""
-    use_opencode = False
+    answer_with_context = None
     if runner is None:
-        default = (
-            "opencode" if os.environ.get("AI_SESSIONS_DESK_BACKEND") == "opencode" else "codex"
-        )
-        backend = os.environ.get("AI_SESSIONS_ASK_BACKEND", default)
-        if backend == "opencode":
-            use_opencode = True
-        elif backend == "codex":
-            from ..harnesses.desk_ask import run_model as runner
-        else:
-            raise ValueError("AI_SESSIONS_ASK_BACKEND must be codex or opencode")
+        from ..harnesses import desk_ask
+
+        answer_with_context = desk_ask.context_runner()
+        runner = desk_ask.run_model
     question = question.strip()
     if not question:
         raise ValueError("type or say a question first")
@@ -172,7 +166,7 @@ def ask(store, desk: str, request_id: str, question: str, runner=None) -> None:
             raise ValueError(
                 "this conversation is full; send your answer or start over in the desk"
             )
-        text = "" if use_opencode else prompt(snapshot, item, turns, question)
+        text = "" if answer_with_context else prompt(snapshot, item, turns, question)
         _append(store, desk, request_id, {"role": "human", "text": question, "at": time.time()})
     except BaseException:
         with _lock:
@@ -181,10 +175,8 @@ def ask(store, desk: str, request_id: str, question: str, runner=None) -> None:
 
     def work():
         try:
-            if use_opencode:
-                from .ask_opencode import answer
-
-                reply = answer(snapshot, item, turns, question, _plan(snapshot))
+            if answer_with_context:
+                reply = answer_with_context(snapshot, item, turns, question, _plan(snapshot))
             else:
                 reply = runner(text, snapshot.get("cwd") or "")
             turn = {"role": "assistant", "text": reply, "at": time.time()}

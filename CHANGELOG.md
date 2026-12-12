@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.5 — 2026-12-12
+
+- Select the model for a new OpenCode worker with `ses new opencode --model PROVIDER/MODEL`. The native session retains the selection when reopened.
+
 ## 3.64.4 — 2026-12-12
 
 - Cloudwork waits for the replacement dispatcher's version and PID before reporting readiness during an upgrade.

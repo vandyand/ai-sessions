@@ -301,13 +301,13 @@ def _positionals(arguments, specs):
     return result
 
 
-def _prepare_initial(adapter, executable, arguments, specs, cwd, resume):
+def _prepare_initial(adapter, executable, arguments, specs, cwd, resume, *, model=None):
     """Assign the conversation before launching when the provider supports it."""
     before_separator = arguments[: arguments.index("--")] if "--" in arguments else arguments
     native_client = native_clients.for_tool(getattr(adapter, "name", None))
     if native_client is not None:
         return native_client.prepare_initial(
-            adapter, executable, arguments, before_separator, specs, cwd
+            adapter, executable, arguments, before_separator, specs, cwd, model=model
         )
     for index, arg in enumerate(before_separator):
         remote = (
@@ -514,7 +514,7 @@ def with_launch_mode(adapter, arguments, config=None):
     return [*config.mode_args(adapter.name, adapter=adapter), *arguments]
 
 
-def run(tool, arguments, *, config=None, seeded=None):
+def run(tool, arguments, *, config=None, seeded=None, model=None):
     adapter = REGISTRY.get(tool)
     native_client = native_clients.for_tool(tool)
     if isinstance(adapter.native_executable, Unsupported) or isinstance(
@@ -532,9 +532,18 @@ def run(tool, arguments, *, config=None, seeded=None):
     )
     try:
         specs = _specs(executable, resume[0])
+        if model is not None and native_client is None:
+            if "--model" not in specs:
+                raise ValueError(f"{tool} does not support --model in this launcher.")
+            before = arguments[: arguments.index("--")] if "--" in arguments else arguments
+            if any(key in {"--model", "-m"} for key, _ in _option_groups(before, specs)):
+                raise ValueError("Choose one --model option.")
+            arguments = [f"--model={model}", *arguments]
         reusable = restart_options(arguments, specs, set(adapter.restart_discard_options))
         restart_error = ""
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if model is not None:
+            raise ValueError(f"Could not apply --model: {error}") from error
         reusable = []
         restart_error = (
             "Native options could not be verified for restart; exit and resume manually."
@@ -542,7 +551,9 @@ def run(tool, arguments, *, config=None, seeded=None):
     command = [executable, *arguments]
     cwd = os.getcwd()
     if not restart_error and seeded is None:
-        command, seeded = _prepare_initial(adapter, executable, arguments, specs, cwd, resume)
+        command, seeded = _prepare_initial(
+            adapter, executable, arguments, specs, cwd, resume, model=model
+        )
     if native_client is not None and seeded is not None:
         command[1:1] = [option for option in native_client.LOCAL_ARGS if option not in command]
         if not restart_error:
@@ -669,7 +680,7 @@ examples:
   ses new project inference                register the current folder as a project
   ses new claude --project lego            new Claude session in lego's folder (lego-ses-N)
   ses new codex -p lego --role wrk         new Codex worker (lego-wrk-N)
-  ses new opencode -p inference --role wrk  new OpenCode worker
+  ses new opencode -p inference --role wrk --model openrouter/qwen/qwen4-35b-a3b
   ses new grok -p lego -- --permission-mode bypassPermissions
   ses project add lego --directory C:\\projects\\lego   register a folder first
 
@@ -718,6 +729,11 @@ def main(argv=None):
         metavar="N",
         help="handle number to claim, such as 5 for lego-wrk-5 (default: the next free one)",
     )
+    parser.add_argument(
+        "--model",
+        metavar="MODEL",
+        help="select the model for the new session (OpenCode uses PROVIDER/MODEL)",
+    )
     args = parser.parse_args(raw)
     global _assignment, _number
     try:
@@ -725,6 +741,8 @@ def main(argv=None):
             raise ValueError("--role needs --project.")
         if args.number is not None and (not args.project or args.number < 1):
             raise ValueError("--number needs --project and a number of 1 or more.")
+        if args.model is not None and (not args.model or any(c.isspace() for c in args.model)):
+            raise ValueError("--model needs a model identifier without spaces.")
         _number = args.number
         if args.project:
             from .handles import HandleStore
@@ -753,7 +771,7 @@ def main(argv=None):
                     )
                 os.chdir(directory)
                 print(f"sessions: starting in {project['handle']} ({directory})", file=sys.stderr)
-        return run(args.tool, native)
+        return run(args.tool, native, **({"model": args.model} if args.model is not None else {}))
     except (OSError, ValueError) as error:
         print(f"sessions: {error}", file=sys.stderr)
         return 2

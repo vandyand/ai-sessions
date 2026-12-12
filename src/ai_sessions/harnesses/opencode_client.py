@@ -14,7 +14,7 @@ LOCAL_ARGS = ("--standalone",)
 LOCAL_SERVER_REQUIRED = "Managed OpenCode sessions require the local server and database."
 
 
-def prepare_initial(adapter, executable, arguments, before_separator, specs, cwd):
+def prepare_initial(adapter, executable, arguments, before_separator, specs, cwd, *, model=None):
     from ..new_session import _commands, _from_ref, _option_groups, _positionals
     from . import opencode
 
@@ -23,6 +23,8 @@ def prepare_initial(adapter, executable, arguments, before_separator, specs, cwd
         return [executable, *arguments], None
     positional = _positionals(arguments, specs)
     if positional and positional[0] in _commands(executable):
+        if model is not None:
+            raise ValueError("Use --model after the native subcommand if it accepts a model.")
         return [executable, *arguments], None
     if "--standalone" not in specs:
         raise ValueError("Managed OpenCode sessions require OpenCode 2.")
@@ -45,16 +47,20 @@ def prepare_initial(adapter, executable, arguments, before_separator, specs, cwd
             selectors.append(value)
         elif key in {"--continue", "-c"}:
             selectors.append("")
+        elif key in {"--model", "-m"} and model is not None:
+            raise ValueError("Choose one --model option.")
         elif key != "--standalone":
             options.extend(tokens)
     if len(selectors) > 1:
         raise ValueError("Choose exactly one OpenCode session selector.")
     if selectors:
+        if model is not None:
+            raise ValueError("--model is for new OpenCode sessions. Use /models after resuming.")
         ref = opencode.local_session(selectors[0], directory)
         if selectors[0] and ref is None:
             raise ValueError("OpenCode session was not found in the local database.")
     if ref is None:
-        ref = opencode.create_session(cwd=directory, name="")
+        ref = opencode.create_session(cwd=directory, name="", model=model)
     return [
         executable,
         "--standalone",

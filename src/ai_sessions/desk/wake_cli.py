@@ -6,7 +6,7 @@ import argparse
 import sys
 import time
 
-from ..harnesses.desk_support import WAKE_TOOLS
+from ..harnesses.desk_support import wake_coordinator
 from .store import Store
 from .wake import (
     CuebookHTTP,
@@ -16,33 +16,6 @@ from .wake import (
     coordinator_source,
     runtime_for,
 )
-
-
-def _coordinator(source):
-    tool = source["tool"]
-    if tool not in WAKE_TOOLS:
-        raise ValueError("wake supports Codex and managed OpenCode coordinators")
-    if tool == "opencode":
-        from .wake_opencode import receiver_for
-
-        receiver = receiver_for(source["session_id"], source.get("home"), source["storage"])
-        if not receiver:
-            raise ValueError("open the exact OpenCode coordinator with sessions messaging enabled")
-        return {
-            "tool": tool,
-            "home": receiver["home"],
-            "generation": receiver["generation"],
-            "storage": receiver["storage"],
-        }
-
-    from ..harnesses.messaging_codex import _generation
-    from ..harnesses.messaging_rpc import codex_home
-
-    home = codex_home(source.get("home"))
-    generation = _generation(home)
-    if not generation:
-        raise ValueError("the coordinator runtime is unavailable")
-    return {"tool": tool, "home": str(home), "generation": generation}
 
 
 def main(argv=None, *, store=None, start_observer=None):
@@ -89,7 +62,7 @@ def main(argv=None, *, store=None, start_observer=None):
             if not 1 <= args.minutes <= 1440:
                 raise ValueError("duration must be between 1 and 1440 minutes")
             source = coordinator_source(snapshot)
-            coordinator = _coordinator(source)
+            coordinator = wake_coordinator(source)
             runtime = runtime_for(coordinator)
             if runtime.observe(source["session_id"])["state"] == "unavailable":
                 raise ValueError("the coordinator session is not loaded")

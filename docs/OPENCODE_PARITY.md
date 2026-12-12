@@ -4,24 +4,15 @@ The live checks used OpenCode 2.4.1 and 2.5.1 on Windows with OpenRouter's Qwen 
 
 From the project folder, run `ses new opencode -p PROJECT --role wrk`. Use `ses open PROJECT-wrk-1` to resume that exact project worker. Run `ses messaging install` to enable managed peer messaging and recurring prompts.
 
-In OpenCode 2.4.1, select the interactive model with `/models` or set the
-`model` field in `OPENCODE_CONFIG_CONTENT` for the launching process.
-Queued tasks accept `cloudwork start --where local --harness opencode --model PROVIDER/MODEL --task ...`.
-
-This PowerShell command selects the model for the interactive launch and restores
-the previous inline configuration on exit.
+Pass `--model` to select the model for a new conversation. OpenCode saves the
+selection in that session, so reopening the same worker uses the saved model.
 
 ```powershell
-$previous = $env:OPENCODE_CONFIG_CONTENT
-$config = if ($previous) { $previous | ConvertFrom-Json -AsHashtable } else { @{} }
-$config['model'] = 'openrouter/qwen/qwen4-35b-a3b'
-try {
-    $env:OPENCODE_CONFIG_CONTENT = $config | ConvertTo-Json -Compress -Depth 50
-    ses new opencode --project inference --role wrk
-} finally {
-    $env:OPENCODE_CONFIG_CONTENT = $previous
-}
+ses new opencode --project inference --role wrk --model openrouter/qwen/qwen4-35b-a3b
 ```
+
+Use `/models` within an existing OpenCode session. Queued tasks accept
+`cloudwork start --where local --harness opencode --model PROVIDER/MODEL --task ...`.
 
 | Operation | Implementation and verification |
 | --- | --- |

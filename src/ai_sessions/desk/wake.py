@@ -15,6 +15,9 @@ from urllib.error import URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from ..harnesses.desk_support import DEFAULT_WAKE_TOOL, WAKE_TOOLS, wake_requires_storage
+from ..harnesses.desk_support import wake_runtime as runtime_for
+
 
 def _encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -32,7 +35,9 @@ def _same_coordinator(source, tool, thread_id, home, storage):
         tool, thread_id, home
     ):
         return False
-    return tool != "opencode" or Path(source["storage"]).resolve() == Path(storage).resolve()
+    return not wake_requires_storage(tool) or (
+        storage and Path(source["storage"]).resolve() == Path(storage).resolve()
+    )
 
 
 def dispatch_guard(store, name):
@@ -77,14 +82,12 @@ class WakeStore:
         tracker=None,
         baseline=None,
         expected_coordinator_epoch=None,
-        tool="codex",
+        tool=DEFAULT_WAKE_TOOL,
         storage=None,
     ):
-        from ..harnesses.desk_support import WAKE_TOOLS
-
         if tool not in WAKE_TOOLS:
             raise ValueError("wake supports Codex and managed OpenCode coordinators")
-        if tool == "opencode" and (not storage or not Path(storage).is_absolute()):
+        if wake_requires_storage(tool) and (not storage or not Path(storage).is_absolute()):
             raise ValueError("OpenCode wake requires the coordinator's native database")
         if not thread_id or not generation or expires_at <= 0:
             raise ValueError("wake requires an exact thread, generation and expiry")
@@ -788,29 +791,18 @@ def _vault_token(name):
     return value
 
 
-def runtime_for(config, **kwargs):
-    tool = config.get("tool", "codex")
-    if tool == "codex":
-        return CodexWakeRuntime(config.get("home"), config["generation"], **kwargs)
-    if tool == "opencode":
-        from .wake_opencode import OpenCodeWakeRuntime
-
-        return OpenCodeWakeRuntime(
-            config["home"], config["generation"], config["storage"], **kwargs
-        )
-    raise ValueError("unsupported coordinator wake runtime")
-
-
 def run_configured(store, name, *, now, stop=None):
     wake = WakeStore(store)
     config = wake.status(name)
     if not config or not config.get("tracker"):
         return "unconfigured"
 
+    tool = config.get("tool", DEFAULT_WAKE_TOOL)
+
     def source_current():
         return _same_coordinator(
             coordinator_source(store.get(name)),
-            config.get("tool", "codex"),
+            tool,
             config["thread_id"],
             config["home"],
             config.get("storage"),
@@ -828,7 +820,7 @@ def run_configured(store, name, *, now, stop=None):
             and not current.get("paused")
             and not current.get("coordinator_changed")
             and current.get("thread_id") == config["thread_id"]
-            and current.get("tool", "codex") == config.get("tool", "codex")
+            and current.get("tool", DEFAULT_WAKE_TOOL) == tool
             and current.get("generation") == config["generation"]
             and source_current()
         )
