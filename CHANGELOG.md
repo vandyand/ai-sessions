@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.63.1 — 2026-12-11
+
+- Queue: a machine call that times out now ends the whole ssh process tree and gives up waiting within seconds. Before, Python waited on the killed process's pipes with no limit, and one stuck ssh to pro froze the dispatcher for 30 minutes (no starts, stale "held" labels).
+
 ## 3.62.1 — 2026-12-11
 
 - Queue: a status read (such as `cloudwork status` or a controller's poll) made while the dispatcher is still starting a job no longer marks it lost because its folder does not exist yet. One SC2 job was marked lost this way and then ran anyway.
