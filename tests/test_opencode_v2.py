@@ -111,10 +111,15 @@ def test_new_model_option_reaches_managed_launcher(monkeypatch):
     assert new_session.main(["opencode", "--model", MODEL, "--", "--prompt", "Hi"]) == 0
 
 
-def test_create_session_sets_and_verifies_native_model(tmp_path, monkeypatch):
+@pytest.mark.parametrize("variant", [None, "low"])
+def test_create_session_sets_and_verifies_native_model(tmp_path, monkeypatch, variant):
     database = tmp_path / "opencode.db"
     model = {"providerID": "openrouter", "id": "qwen/qwen4-35b-a3b"}
-    returned = {"id": SESSION_ID, "model": model}
+    selection = MODEL
+    if variant:
+        model["variant"] = variant
+        selection += f"#{variant}"
+    returned = {"id": SESSION_ID, "model": model.copy()}
     monkeypatch.setattr(opencode, "_command_database_path", lambda *_: database)
     monkeypatch.setattr(opencode, "_availability", lambda _: Availability.AVAILABLE)
 
@@ -128,14 +133,20 @@ def test_create_session_sets_and_verifies_native_model(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(opencode, "run_maintenance", maintain)
-    assert opencode.create_session(cwd=str(tmp_path), name="Worker", model=MODEL) == NativeRef(
+    assert opencode.create_session(cwd=str(tmp_path), name="Worker", model=selection) == NativeRef(
         SESSION_ID, str(database)
     )
-    del returned["model"]
+    if variant:
+        returned["model"]["variant"] = "default"
+    else:
+        del returned["model"]
     with pytest.raises(ValueError, match="did not confirm"):
-        opencode.create_session(cwd=str(tmp_path), name="Worker", model=MODEL)
+        opencode.create_session(cwd=str(tmp_path), name="Worker", model=selection)
     with pytest.raises(ValueError, match="provider/model"):
         opencode.create_session(cwd=str(tmp_path), name="Worker", model="qwen")
+    for invalid in (f"{MODEL}#", f"{MODEL}#low#high"):
+        with pytest.raises(ValueError, match="#variant"):
+            opencode.create_session(cwd=str(tmp_path), name="Worker", model=invalid)
 
 
 def _create_v2_schema(db):

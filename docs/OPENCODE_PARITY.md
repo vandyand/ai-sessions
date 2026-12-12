@@ -6,6 +6,7 @@ From the project folder, run `ses new opencode -p PROJECT --role wrk`. Use `ses 
 
 Pass `--model` to select the model for a new conversation. OpenCode saves the
 selection in that session, so reopening the same worker uses the saved model.
+Append `#VARIANT` to select one of that model's native variants.
 
 ```powershell
 ses new opencode --project inference --role wrk --model openrouter/qwen/qwen4-35b-a3b
@@ -28,7 +29,7 @@ Use `/models` within an existing OpenCode session. Queued tasks accept
 | Desk wake | Opt-in tracker events can wake a managed OpenCode coordinator through `ses desk wake configure`. Wake binds to one launcher generation and uses the native prompt ID to recover delivery and verify a finished acknowledgment. A live Qwen run acknowledged a synthetic tracker event once, ignored its replay, and paused. [Configure and operate Desk wake](DESK_REQUESTS_DRAFT.md#coordinator-wake). |
 | Decision Inbox Ask | A live Qwen answer used a project-file excerpt, the exact native supervisor transcript, and an official site returned by public web search. The inbox saved its citations and kept the request open. Reverted and neighboring transcript messages were excluded. [Configure Ask](PROJECT_DESK.md#observation-and-costs). |
 | Recurring prompts | Use `/loop 5m PROMPT`, `/loop status`, or `/loop stop` inside the managed OpenCode TUI. From another terminal use `ses loop start 5m --message PROMPT --session HANDLE`, `ses loop status --session HANDLE`, or `ses loop stop --session HANDLE`. One schedule per launcher skips busy ticks and ends when the launcher closes. Live Qwen runs verified repeated delivery and the stop and restart behavior. |
-| Supervisor | An OpenCode supervisor can watch a session and load its brief before each prompt. The live Qwen response repeated a marker available only in the watched conversation's brief. |
+| Supervisor | An OpenCode supervisor can watch a session and load its brief before each prompt. A live Qwen supervisor repeated a marker from the target's brief, then used its native edit tool to update its ledger outside the project. The target transcript rows were identical before and after. Ledger access follows the OpenCode session's permissions. |
 | Compression and restore | `ses --compress ID` and idle retention compress eligible closed OpenCode sessions. `ses --decompress ID` restores the native rows. The SQLite file retains freed pages for reuse. A live Qwen archive and restore round trip matched every scoped row and preserved all other conversations. |
 | Cuebook | `ses cuebook install` registers the stdio proxy in OpenCode v2's user configuration. Queued tasks use OpenCode v2's `mcp.servers` configuration and pass the project token through the process environment. Live Qwen turns in both paths called the real proxy against an isolated test endpoint and returned the marker from its tool response. |
 | Cloudwork | `--needs opencode` filters by host capability. A live queued OpenCode task used Qwen to write a fixture, recorded its reply in the native database, and pushed its job branch to a disposable local Git remote. The base branch retained its original commit. |

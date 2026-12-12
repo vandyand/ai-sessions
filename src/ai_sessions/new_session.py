@@ -733,7 +733,7 @@ def main(argv=None):
     parser.add_argument(
         "--model",
         metavar="MODEL",
-        help="select the model for the new session (OpenCode uses PROVIDER/MODEL)",
+        help="select the model for the new session (OpenCode uses PROVIDER/MODEL[#VARIANT])",
     )
     args = parser.parse_args(raw)
     global _assignment, _number

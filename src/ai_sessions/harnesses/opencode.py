@@ -2290,8 +2290,14 @@ def create_session(*, cwd: str, name: str, model: str | None = None) -> NativeRe
     try:
         payload: dict[str, Any] = {"title": name} if name else {}
         if model is not None:
-            provider_id, model_id = _model_identifier(model, "--model").split("/", 1)
-            payload["model"] = {"providerID": provider_id, "id": model_id}
+            selection, separator, variant = model.partition("#")
+            provider_id, model_id = _model_identifier(selection, "--model").split("/", 1)
+            selected_model = {"providerID": provider_id, "id": model_id}
+            if separator:
+                if not variant or re.search(r"[\s#\x00-\x1f]", variant):
+                    raise ValueError("--model needs one nonempty #variant without spaces.")
+                selected_model["variant"] = variant
+            payload["model"] = selected_model
         database = _command_database_path(command, cwd)
         # Concurrent standalone servers otherwise race to apply the first
         # migration when a layout launches into a fresh OpenCode store.

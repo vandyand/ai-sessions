@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.6 — 2026-12-12
+
+- OpenCode's `ses new --model` accepts the native `PROVIDER/MODEL#VARIANT` format and verifies that OpenCode saved the variant.
+
 ## 3.64.5 — 2026-12-12
 
 - Select the model for a new OpenCode worker with `ses new opencode --model PROVIDER/MODEL`. The native session retains the selection when reopened.
