@@ -914,9 +914,16 @@ def ensure() -> dict:
         if current.get("version") == __version__:
             return current
         (folder() / "dispatcher.stop").write_text(current.get("generation", ""), encoding="utf-8")
-        deadline = time.time() + 40
-        while time.time() < deadline and status().get("state") == "running":
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            current = status()
+            if current.get("state") != "running":
+                break
+            if current.get("version") == __version__:
+                return current
             time.sleep(0.25)
+        else:
+            return current
     generation = uuid.uuid4().hex
     command = [sys.executable, "-m", __name__, "--loop", "--generation", generation]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -937,10 +944,10 @@ def ensure() -> dict:
         except OSError:
             if not extra:
                 raise
-    deadline = time.time() + 10
-    while time.time() < deadline:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
         current = status()
-        if current.get("state") == "running":
+        if current.get("state") == "running" and current.get("version") == __version__:
             return current
         time.sleep(0.1)
     return status()

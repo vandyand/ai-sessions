@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.4 — 2026-12-12
+
+- Cloudwork waits for the replacement dispatcher's version and PID before reporting readiness during an upgrade.
+
 ## 3.64.3 — 2026-12-12
 
 - Decision Inbox Ask supports native OpenCode and Qwen with citations to exact Desk transcripts, bounded project file excerpts, and public search results. OpenCode decision evidence excludes staged reverts.
