@@ -1,4 +1,4 @@
-"""Use OpenCode's tool-free generation endpoint for Desk synthesis."""
+"""Use OpenCode's tool-free generation endpoint for Desk synthesis and Ask."""
 
 from __future__ import annotations
 
@@ -235,8 +235,7 @@ def run(prompt, stop, *, model, schema, system, timeout, max_output_bytes, proje
         prompt = (
             system
             + "\nThe supplied code excerpts are the results of the read-only project lookup. "
-            "Use their citation IDs when relevant. No further tool calls are available. "
-            "Set question_for_agent to null when the supplied excerpts answer the question.\n"
+            "Use their citation IDs when relevant. No further tool calls are available.\n"
             + json.dumps(payload, ensure_ascii=False)
         )
     elif system and not prompt.startswith(system + "\n"):

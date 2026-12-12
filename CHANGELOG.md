@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.3 — 2026-12-12
+
+- Decision Inbox Ask supports native OpenCode and Qwen with citations to exact Desk transcripts, bounded project file excerpts, and public search results. OpenCode decision evidence excludes staged reverts.
+
 ## 3.64.2 — 2026-12-12
 
 - Desk wake can notify an opted-in managed OpenCode coordinator. It verifies acknowledgment in the exact native turn and preserves uncertain submissions for reconciliation.

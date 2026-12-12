@@ -34,6 +34,7 @@ SYSTEM = (
     "If readiness is ready, missing_information MUST be empty; if needs_context it MUST list specific missing facts. "
     "If existing evidence and code cannot answer, set question_for_agent to the precise missing "
     "intent/history/context question; the app will consult the bound Desk conversation. "
+    "Set question_for_agent to null when the supplied evidence answers the question. "
     "Do not request another agent round if agent_reply is already supplied; explain remaining "
     "unknowns instead. Keep Overview/Review intact. Use plain words and Eastern Time."
 )

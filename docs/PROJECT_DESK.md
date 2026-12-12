@@ -196,6 +196,14 @@ clarification, the model plans bounded reads, the Desk's read-only project
 reader gathers the excerpts, and a second call answers from that evidence.
 The Desk's existing citation and decision-status checks apply to both backends.
 
+Start the Decision Inbox with the same environment to use OpenCode for **Ask**.
+`AI_SESSIONS_ASK_BACKEND=codex` selects Codex for Ask independently of the Desk
+observer. `AI_SESSIONS_ASK_MODEL` overrides the Ask model. With OpenCode, Ask
+uses bounded project file excerpts and exact Desk transcripts for citations.
+For public research, include a line such as `Web: Python pathlib documentation`.
+Only that query is sent to the search provider. The saved answer links to the
+sources it used and leaves the decision awaiting your response.
+
 The observer uses up to 12,000 characters of user and assistant text per source
 for a regular update, plus the previous synthesis. Claude and Codex use bounded
 JSONL windows. OpenCode 2 uses native SQLite message sequences and semantic

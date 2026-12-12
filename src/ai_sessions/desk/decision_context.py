@@ -201,9 +201,21 @@ def _scan_opencode(source, terms, dates, allowance, stop, counter):
         if not contains(db, sid):
             raise ValueError("OpenCode 2 session unavailable")
         recent = db.execute(
-            "SELECT id,type,seq,substr(data,1,?) FROM session_message WHERE session_id=? "
-            "AND type IN ('user','assistant') ORDER BY seq DESC LIMIT 501",
-            (MAX_RECORD_BYTES, sid),
+            """
+            WITH source AS (
+                SELECT json_extract(revert, '$.messageID') AS reverted_id
+                FROM session_v2 WHERE id=?
+            )
+            SELECT message.id, message.type, message.seq, substr(message.data, 1, ?)
+            FROM session_message AS message CROSS JOIN source
+            WHERE message.session_id=? AND message.type IN ('user', 'assistant')
+              AND (source.reverted_id IS NULL OR message.seq < (
+                  SELECT seq FROM session_message WHERE session_id=message.session_id
+                    AND id=source.reverted_id
+              ))
+            ORDER BY message.seq DESC LIMIT 501
+            """,
+            (sid, MAX_RECORD_BYTES, sid),
         )
         for index, (ident, role, sequence, raw) in enumerate(recent):
             _check_stop(stop)

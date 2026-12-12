@@ -452,8 +452,6 @@ def _doc(title: str, body: str, script: str) -> str:
 def make_handler(store: Store, token: str, port: int, stop: threading.Event, runner=None):
     from . import ask
 
-    if runner is None:
-        from ..harnesses.desk_ask import run_model as runner
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
