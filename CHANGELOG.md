@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.64.2 — 2026-12-12
+
+- Desk wake can notify an opted-in managed OpenCode coordinator. It verifies acknowledgment in the exact native turn and preserves uncertain submissions for reconciliation.
+- Cloudwork applies the SSH timeout while writing the runner to the child's input. A stuck Pro load probe no longer holds the queue indefinitely.
+
 ## 3.64.1 — 2026-12-12
 
 - Desk answer hints read typed replies from OpenCode supervisor and Desk sessions. Peer messages, recurring prompts, and reverted turns are excluded.

@@ -8,7 +8,7 @@ from ..capabilities import Unsupported
 
 TOOLS = ("claude", "codex", "grok", "opencode")
 DEFAULT_TOOL = "claude"
-WAKE_TOOL = "codex"
+WAKE_TOOLS = ("codex", "opencode")
 
 
 def arguments(tool, session_id, *, fresh, prompt):

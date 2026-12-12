@@ -11,6 +11,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import Future
 from pathlib import Path
 
 from ..cloudwork import store as cloud_store
@@ -65,35 +67,53 @@ def _payload(host: Host, payload: dict) -> dict:
     return payload
 
 
-def bounded_run(argv, *, input=None, timeout=None, **kwargs):
-    """subprocess.run(capture_output=True) that returns or raises within about timeout+15 s.
+def _communicate(process, data, timeout):
+    if timeout is None:
+        return process.communicate(data, timeout=timeout)
 
-    subprocess.run kills the child on timeout and then waits for its pipes with no limit;
-    on Windows a stuck ssh (or anything holding its pipes) can make that wait forever, which
-    once froze the dispatcher for 30 minutes. Here the whole process tree is ended and the
-    final wait is bounded."""
+    # Windows Popen writes stdin synchronously before checking its timeout.
+    # A child or descendant retaining a pipe can also block its readers.
+    result = Future()
+
+    def exchange():
+        try:
+            result.set_result(process.communicate(data))
+        except Exception as exc:
+            result.set_exception(exc)
+
+    threading.Thread(target=exchange, daemon=True).start()
+    return result.result(timeout=timeout)
+
+
+def bounded_run(argv, *, input=None, timeout=None, **kwargs):
+    """Capture a runner's reply with a deadline covering all redirected I/O."""
+    if os.name != "nt":
+        if input is None:
+            kwargs["stdin"] = subprocess.PIPE
+        return subprocess.run(argv, input=input, timeout=timeout, capture_output=True, **kwargs)
     process = subprocess.Popen(
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs
     )
     try:
-        out, err = process.communicate(input, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                capture_output=True,
-                timeout=15,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-        process.kill()
+        out, err = _communicate(process, input, timeout)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        if process.poll() is None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         try:
-            process.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            for pipe in (process.stdin, process.stdout, process.stderr):
-                try:
-                    pipe and pipe.close()
-                except OSError:
-                    pass
+            process.kill()
+            process.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
         raise subprocess.TimeoutExpired(argv, timeout) from None
     return subprocess.CompletedProcess(argv, process.returncode, out, err)
 

@@ -32,6 +32,7 @@ INTERVAL = 30.0
 HINT_PROBE_SECONDS = 300.0  # how often a pinned job's other machines are measured, for hints
 IDLE_EXIT = 15 * 60
 CLIENT_LAUNCH_TIMEOUT = 120.0
+SSH_PROBE_TIMEOUT = 30.0
 
 
 def folder() -> Path:
@@ -374,7 +375,8 @@ def measure(hosts, call=remote.call, running=None) -> tuple[dict, dict]:
     running = running or {}
     for name, host in hosts.items():
         try:
-            probe = call(host, "probe", {}, timeout=60)
+            timeout = 60 if host.local or host.paid else SSH_PROBE_TIMEOUT
+            probe = call(host, "probe", {}, timeout=timeout)
             measured[name] = headroom(host.spec, probe, queue_use(running.get(name, [])))
             probes[name] = probe
         except Exception as exc:

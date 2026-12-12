@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,6 +25,11 @@ from ..messaging import store
 from ..opencode_loop import PromptLoop
 
 PAYLOAD_LIMIT = 128 * 1024
+WAKE_REQUEST_SECONDS = 18
+
+
+def prompt_id(message_id):
+    return "msg_" + hashlib.sha256(message_id.encode()).hexdigest()[:26]
 
 
 class Owner:
@@ -63,7 +69,7 @@ class Owner:
     def submit(self, text, message_id):
         if not isinstance(text, str) or not text.strip() or not isinstance(message_id, str):
             return {"status": "rejected", "reason": "Invalid OpenCode prompt"}
-        native_id = "msg_" + hashlib.sha256(message_id.encode()).hexdigest()[:26]
+        native_id = prompt_id(message_id)
         try:
             status, _ = self._request(
                 "/prompt", {"id": native_id, "text": text, "delivery": "queue"}
@@ -73,6 +79,30 @@ class Owner:
         if not 200 <= status < 300:
             return {"status": "rejected", "reason": f"OpenCode rejected the prompt ({status})"}
         return {"status": "accepted", "transport": "opencode-v2", "turn_id": native_id}
+
+    def wake_request(self, action, text, message_id, deadline=None):
+        if action not in {"observe", "start"}:
+            return {"status": "unavailable"}
+        try:
+            status, body = self._request("")
+            if status != 200:
+                return {"status": "unavailable"}
+            session = json.loads(body)["data"]
+            times = session["time"]
+            if session.get("revert") or (times.get("busy") or 0) > (times.get("idle") or 0):
+                return {"status": "busy"}
+            status, body = self._request("/inbox")
+            if status != 200:
+                return {"status": "unavailable"}
+            if json.loads(body)["data"] != []:
+                return {"status": "busy"}
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            return {"status": "unavailable"}
+        if action == "observe":
+            return {"status": "idle"}
+        if type(deadline) not in (float, int) or not time.monotonic() < deadline:
+            return {"status": "unavailable"}
+        return self.submit(text, message_id)
 
     def serve(self):
         while True:
@@ -92,6 +122,13 @@ class Owner:
                                     )
                                 except ValueError as error:
                                     result = {"reason": str(error)}
+                            elif "wake" in data:
+                                result = self.wake_request(
+                                    data["wake"],
+                                    data.get("text"),
+                                    data.get("message_id"),
+                                    data.get("deadline"),
+                                )
                             else:
                                 result = self.submit(data.get("text"), data.get("message_id"))
                             connection.send_bytes(json.dumps(result).encode())
@@ -109,6 +146,7 @@ class Owner:
             "pid": pid,
             "started": started,
             "home": native_key("opencode", ref.session_id).home,
+            "storage": ref.storage,
             "generation": f"{pid}:{started}",
             "address": self.listener.address,
             "owner_pid": self.process.pid,
@@ -127,11 +165,20 @@ def loop_command(receiver, action, interval=None, message=None):
     return _exchange(receiver, {"loop": action, "interval": interval, "text": message})
 
 
+def wake_request(receiver, action, text=None, message_id=None):
+    deadline = time.monotonic() + WAKE_REQUEST_SECONDS
+    return _exchange(
+        receiver,
+        {"wake": action, "text": text, "message_id": message_id, "deadline": deadline},
+        deadline=deadline,
+    )
+
+
 def supports_loop(receiver):
     return receiver.get("tool") == "opencode"
 
 
-def _exchange(receiver, content):
+def _exchange(receiver, content, *, deadline=None):
     address = receiver.get("address", "")
     if os.name == "nt":
         valid = isinstance(address, str) and re.fullmatch(
@@ -150,7 +197,8 @@ def _exchange(receiver, content):
     try:
         with Client(address) as connection:
             connection.send_bytes(payload)
-            if connection.poll(8):
+            wait = 8 if deadline is None else max(0, deadline - time.monotonic())
+            if connection.poll(wait):
                 return json.loads(connection.recv_bytes(4096))
     except (EOFError, OSError, ValueError):
         pass

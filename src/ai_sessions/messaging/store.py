@@ -13,7 +13,7 @@ from ..paths import APP_CONFIG_DIR, env_path
 
 ROOT = env_path("AI_SESSIONS_MESSAGING_DIR", APP_CONFIG_DIR / "messaging")
 RECEIVER_FIELDS = frozenset(
-    "tool session_id name cwd pid started home address vault_name generation registered owner_pid owner_started".split()
+    "tool session_id name cwd pid started home storage address vault_name generation registered owner_pid owner_started".split()
 )
 RECEIPT_FIELDS = frozenset(
     "message_id status reason sender recipient created transport turn_id reply_to acknowledged_by".split()

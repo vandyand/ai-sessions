@@ -432,7 +432,7 @@ def test_review_command_refuses_a_live_turn_and_records_only_a_terminal_one(
         def terminal_status(self, thread_id, turn_id):
             return self.status
 
-    monkeypatch.setattr(wake_cli, "CodexWakeRuntime", Runtime)
+    monkeypatch.setattr("ai_sessions.desk.wake.CodexWakeRuntime", Runtime)
     args = ["review", "demo", "--turn", "turn-1", "--reason", "Verified no action occurred"]
     assert wake_cli.main(args, store=wake.store) == 2
     assert wake.status("demo")["claim"]["state"] == "submitted"
@@ -1301,7 +1301,7 @@ def test_cli_configures_exact_coordinator_and_uses_latest_baseline(wake, monkeyp
             return {"state": "idle"}
 
     monkeypatch.setattr(wake_cli, "CuebookHTTP", HTTP)
-    monkeypatch.setattr(wake_cli, "CodexWakeRuntime", Runtime)
+    monkeypatch.setattr("ai_sessions.desk.wake.CodexWakeRuntime", Runtime)
     monkeypatch.setattr(messaging_codex, "_generation", lambda home: "generation-1")
     started = []
     result = wake_cli.main(
@@ -1360,7 +1360,7 @@ def test_cli_rejects_coordinator_change_during_tracker_preflight(wake, monkeypat
             return {"state": "idle"}
 
     monkeypatch.setattr(wake_cli, "CuebookHTTP", HTTP)
-    monkeypatch.setattr(wake_cli, "CodexWakeRuntime", Runtime)
+    monkeypatch.setattr("ai_sessions.desk.wake.CodexWakeRuntime", Runtime)
     monkeypatch.setattr(messaging_codex, "_generation", lambda home: "generation-1")
     started = []
     result = wake_cli.main(
