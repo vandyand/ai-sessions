@@ -65,12 +65,45 @@ def _payload(host: Host, payload: dict) -> dict:
     return payload
 
 
+def bounded_run(argv, *, input=None, timeout=None, **kwargs):
+    """subprocess.run(capture_output=True) that returns or raises within about timeout+15 s.
+
+    subprocess.run kills the child on timeout and then waits for its pipes with no limit;
+    on Windows a stuck ssh (or anything holding its pipes) can make that wait forever, which
+    once froze the dispatcher for 30 minutes. Here the whole process tree is ended and the
+    final wait is bounded."""
+    process = subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs
+    )
+    try:
+        out, err = process.communicate(input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        process.kill()
+        try:
+            process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            for pipe in (process.stdin, process.stdout, process.stderr):
+                try:
+                    pipe and pipe.close()
+                except OSError:
+                    pass
+        raise subprocess.TimeoutExpired(argv, timeout) from None
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+
 def call(
     host: Host,
     op: str,
     payload: dict,
     timeout: float = 120,
-    run=subprocess.run,
+    run=bounded_run,
     source: str | None = None,
 ) -> dict:
     """Run one operation of the runner (or of ``source``, e.g. the watchdog) on a machine.
@@ -89,7 +122,6 @@ def call(
         result = run(
             argv_for(host),
             input=script(op, payload, source).encode("utf-8"),
-            capture_output=True,
             timeout=timeout,
             **kwargs,
         )
