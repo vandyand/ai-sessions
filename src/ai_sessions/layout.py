@@ -356,13 +356,11 @@ def _cells(token, label, handle, home, folder, members, model, harness_override)
     sup = members["sup"]
     harness = members["harness"]
     model_args = ["--model", model] if model is not None else []
+    team_command = ["ses", "layout", "_team-pane", handle, token, "--harness", harness]
     if token == "sup":
         if sup:
             return [Cell(sup, ["ses", "open", sup])]
-        command = (
-            ["ses", "new", harness, "-p", handle, "--role", "sup", *model_args] if handle else None
-        )
-        return [Cell(f"{label} supervisor", command)]
+        return [Cell(f"{label} supervisor", [*team_command, *model_args] if handle else None)]
     if token in ("desk", "view"):
         desk = members["desk"]
         if token == "desk" and desk:
@@ -383,9 +381,7 @@ def _cells(token, label, handle, home, folder, members, model, harness_override)
             return [Cell(found, ["ses", "open", found])]
         if not handle:
             return [Cell(f"{label}{suffix}", None)]
-        # A worker the project does not have yet: start it under that exact handle.
-        new = ["ses", "new", harness, "-p", handle, "--role", "wrk"]
-        return [Cell(f"{label}{suffix} (new)", [*new, "--number", token[1:], *model_args])]
+        return [Cell(f"{label}{suffix} (new)", [*team_command, *model_args])]
     if token == "ses":
         newest = members["newest"]
         return [Cell(newest or f"{label} session", newest and ["ses", "open", newest])]
@@ -1185,8 +1181,57 @@ def desk_pane(project: str, kind: str, options: list[str]) -> int:
     return 2
 
 
+def team_pane(argv) -> int:
+    """Create a missing team member, or resume it when Terminal replays the pane."""
+    from .desk.runtime import serialized
+    from .handles import HandleStore
+    from .handles_cli import main as handles_main
+
+    parser = argparse.ArgumentParser(prog="ses layout team pane")
+    parser.add_argument("project")
+    parser.add_argument("cell")
+    _launch_options(parser)
+    args = parser.parse_args(argv)
+    if args.cell != "sup" and not re.fullmatch(r"w[1-9][0-9]?", args.cell):
+        parser.error("expected sup or a numbered worker")
+    if args.harness is None:
+        parser.error("--harness is required")
+
+    store = HandleStore()
+    role = "sup" if args.cell == "sup" else "wrk"
+    handle = f"{args.project}-wrk-{args.cell[1:]}"
+
+    def existing():
+        if role == "sup":
+            return team(args.project)["sup"]
+        return handle if store.claimed(handle) else None
+
+    slot = hashlib.sha256(f"{args.project.casefold()}:{args.cell}".encode()).hexdigest()
+    lock = _registry().parent / "layout-panes" / (slot + ".lock")
+    try:
+        with serialized(lock, timeout=90, busy="the other pane is still starting this session"):
+            current = existing()
+            if not current:
+                launch = ["new", args.harness, "-p", args.project, "--role", role]
+                if role == "wrk":
+                    launch += ["--number", args.cell[1:]]
+                if args.model is not None:
+                    launch += ["--model", args.model]
+                process = subprocess.Popen([sys.executable, "-m", "ai_sessions", *launch])
+                # Keep another pane from starting a duplicate while the launcher
+                # obtains the native ID. The running agent does not hold this lock.
+                while process.poll() is None and not existing():
+                    time.sleep(0.2)
+        return handles_main(["open", current]) if current else process.wait()
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"ses layout: {error}", file=sys.stderr)
+        return 2
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "_team-pane":
+        return team_pane(argv[1:])
     if len(argv) >= 3 and argv[0] == "_desk-pane":
         return desk_pane(argv[1], argv[2], argv[3:])
     if argv and argv[0] == "add":
@@ -1323,7 +1368,9 @@ def take_over(steps: list[list[str]]) -> list[list[str]]:
     for step in steps:
         step = list(step)
         for index, arg in enumerate(step[:-1]):
-            if arg == "-Command" and step[index + 1].startswith("ses open "):
+            if arg == "-Command" and step[index + 1].startswith(
+                ("ses open ", "ses layout _team-pane ")
+            ):
                 step[index + 1] = _TAKE_OVER + step[index + 1]
         changed.append(step)
     return changed

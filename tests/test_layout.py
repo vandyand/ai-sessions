@@ -140,7 +140,7 @@ def test_builtin_profiles_resolve():
     assert layout.column("a:shell").rows[0][0].cwd == "C:\\p\\a"
     assert cells(layout.column("a:new")) == [["ses new claude -p a"]]
     assert cells(layout.column("a:w2 w9 w5")) == [
-        ["ses open a-wrk-2", "ses open a-wrk-9", "ses new claude -p a --role wrk --number 5"]
+        ["ses open a-wrk-2", "ses open a-wrk-9", "ses layout _team-pane a w5 --harness claude"]
     ]
 
 
@@ -297,10 +297,13 @@ def test_fresh_project_layout_starts_the_whole_team(monkeypatch):
     monkeypatch.setattr(layout, "team", lambda *args, **kwargs: empty)
     assert cells(layout.column("inference:desk / supervisor view / w1 w2", harness="codex")) == [
         ["ses layout _desk-pane inference desk --codex"],
-        ["ses new codex -p inference --role sup", "ses layout _desk-pane inference view"],
         [
-            "ses new codex -p inference --role wrk --number 1",
-            "ses new codex -p inference --role wrk --number 2",
+            "ses layout _team-pane inference sup --harness codex",
+            "ses layout _desk-pane inference view",
+        ],
+        [
+            "ses layout _team-pane inference w1 --harness codex",
+            "ses layout _team-pane inference w2 --harness codex",
         ],
     ]
 
@@ -313,17 +316,17 @@ def test_model_applies_to_new_team_panes_only(monkeypatch):
     ) == [
         [f"ses layout _desk-pane fresh desk --opencode --model {model}"],
         [
-            f"ses new opencode -p fresh --role sup --model {model}",
+            f"ses layout _team-pane fresh sup --harness opencode --model {model}",
             "ses layout _desk-pane fresh view",
         ],
         [
-            f"ses new opencode -p fresh --role wrk --number 1 --model {model}",
+            f"ses layout _team-pane fresh w1 --harness opencode --model {model}",
             "ses new claude -p fresh",
         ],
     ]
     assert cells(layout.column("a:desk sup / w1 w5", harness="opencode", model=model)) == [
         ["ses open a-desk-1", "ses open a-sup-1"],
-        ["ses open a-wrk-1", f"ses new opencode -p a --role wrk --number 5 --model {model}"],
+        ["ses open a-wrk-1", f"ses layout _team-pane a w5 --harness opencode --model {model}"],
     ]
 
 
@@ -346,3 +349,41 @@ def test_terminal_uses_same_python_as_layout_and_quotes_model(monkeypatch):
     assert layout._terminal_step(takeover)[-1] == (
         "$env:AI_SESSIONS_TAKE_OVER='1'; & 'C:/candidate env/python.exe' -m ai_sessions open a-wrk-1"
     )
+
+
+@pytest.mark.parametrize(("cell", "handle"), [("w5", "a-wrk-5"), ("sup", "a-sup-1")])
+def test_saved_team_pane_creates_once_then_resumes(monkeypatch, tmp_path, cell, handle):
+    from types import SimpleNamespace
+
+    from ai_sessions import handles, handles_cli
+
+    class Created:
+        def poll(self):
+            return None
+
+        def wait(self):
+            return 0
+
+    created = []
+    opened = []
+
+    def team(project):
+        return {"sup": handle if cell == "sup" and created else None}
+
+    def reserved(reference):
+        return bool(created) and reference == handle
+
+    monkeypatch.setattr(layout, "team", team)
+    monkeypatch.setattr(handles, "HandleStore", lambda: SimpleNamespace(claimed=reserved))
+    monkeypatch.setattr(layout, "_registry", lambda: tmp_path / "state.sqlite3")
+    monkeypatch.setattr(layout.subprocess, "Popen", lambda argv: created.append(argv) or Created())
+    monkeypatch.setattr(handles_cli, "main", lambda argv: opened.append(argv) or 0)
+    model = "openrouter/qwen/qwen4-35b-a3b"
+    replay = ["_team-pane", "a", cell, "--harness", "opencode", "--model", model]
+    assert layout.main(replay) == 0
+    assert layout.main(replay) == 0
+    native_args = ["new", "opencode", "-p", "a", "--role", "sup" if cell == "sup" else "wrk"]
+    if cell == "w5":
+        native_args += ["--number", "5"]
+    assert len(created) == 1 and created[0][3:] == [*native_args, "--model", model]
+    assert opened == [["open", handle]]

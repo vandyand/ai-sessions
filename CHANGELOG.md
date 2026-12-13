@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.11 — 2026-12-13
+
+- A layout pane that creates a numbered worker or supervisor resumes the same team session when Windows Terminal restores the pane.
+
 ## 3.64.10 — 2026-12-13
 
 - Managed OpenCode supervisors can reach their own ledger folder using native tools. OpenCode still checks read and edit permissions and honors explicit denials.

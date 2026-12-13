@@ -32,7 +32,7 @@ ses layout tran --dry-run                     print who goes where and every wt 
   workers) are dropped.
 - Cells: `sup` supervisor, `wrk` one cell per recently active worker (up to
   `--workers`), `w1`, `w2`... a specific worker, `view` the Desk view, `desk` the
-  Desk conversation, `claude`/`codex`/`grok` a new session through
+  Desk conversation, `claude`/`codex`/`grok`/`opencode` a new session through
   `ses new` (folder trust and session rules as usual), `ses` the project's most
   recent session, `sh` a plain shell in the project folder.
 - Built-in profiles: `team` = `desk / sup view / wrk` (the default for projects
