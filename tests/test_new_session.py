@@ -19,6 +19,38 @@ HELP = """Options:
 
 
 class NewSessionTests(unittest.TestCase):
+    def test_cross_harness_restart_pins_the_verified_native_session(self):
+        from pathlib import Path
+
+        from ai_sessions.config import LaunchConfig
+        from ai_sessions.model import Session
+
+        current = Session("opencode", "ses_current", "Current", str(Path.cwd()), 0, 0, "", True, "")
+        child = Mock(pid=123, wait=Mock(return_value=0))
+        with (
+            patch("ai_sessions.new_session.native_clients.for_tool", return_value=None),
+            patch("ai_sessions.new_session._interactive_executable", return_value="opencode.exe"),
+            patch("ai_sessions.new_session._specs", return_value={"--auto": (False, False, False)}),
+            patch("ai_sessions.new_session.subprocess.Popen", return_value=child),
+            patch("ai_sessions.new_session._started", return_value=10),
+            patch("ai_sessions.new_session._workspace_context"),
+            patch("ai_sessions.new_session._remember"),
+            patch("ai_sessions.new_session._closed", return_value="codex"),
+            patch("ai_sessions.new_session._latest_registered", return_value=current),
+            patch("ai_sessions.app.main", return_value=7) as reopen,
+        ):
+            self.assertEqual(run("opencode", ["--auto"], config=LaunchConfig(), seeded=current), 7)
+        reopen.assert_called_once_with(
+            [
+                "--resume",
+                "opencode:ses_current",
+                "--launch-tool",
+                "codex",
+                "--launch-mode",
+                "dangerous",
+            ]
+        )
+
     def test_resume_last_uses_native_cd_for_selection_before_launch(self):
         from pathlib import Path
 

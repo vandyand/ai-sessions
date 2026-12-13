@@ -665,7 +665,9 @@ def run(tool, arguments, *, config=None, seeded=None, model=None, supervisor_dir
             from .capabilities import launches_dangerous
 
             mode = "dangerous" if launches_dangerous(adapter, arguments) else "safe"
-            return sessions_main(["--reopen", "--launch-tool", wanted, "--launch-mode", mode])
+            return sessions_main(
+                ["--resume", current.key, "--launch-tool", wanted, "--launch-mode", mode]
+            )
         print(f"sessions: restarting {current.title!r}…", file=sys.stderr)
         resume = adapter.resume_args(
             session_id=current.session_id,

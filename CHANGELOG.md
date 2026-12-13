@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.13 — 2026-12-13
+
+- Switching harnesses with `sesres` resumes the conversation verified by the launcher, including in terminals without a saved pane identity.
+
 ## 3.64.12 — 2026-12-13
 
 - Restored team panes wait for native launch registration before another pane can open the same session. Saved worker panes follow later handle renames.
