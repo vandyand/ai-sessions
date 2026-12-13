@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.64.10 — 2026-12-13
+
+- Managed OpenCode supervisors can reach their own ledger folder using native tools. OpenCode still checks read and edit permissions and honors explicit denials.
+- The OpenCode 2.5.1 source patch adds expandable peer-message previews in the terminal.
+
 ## 3.64.9 — 2026-12-12
 
 - Cloudwork routes managed OpenCode jobs to compatible hosts and checks for `opencode run --standalone` before probing the Git remote.

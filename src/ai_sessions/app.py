@@ -6831,7 +6831,11 @@ def launch_supervisor(
                 from .new_session import run as run_managed
 
                 return run_managed(
-                    tool, argv[len(config.provider_command(tool)) :], config=config, seeded=session
+                    tool,
+                    argv[len(config.provider_command(tool)) :],
+                    config=config,
+                    seeded=session,
+                    supervisor_directory=Path(folder),
                 )
             if IS_WINDOWS:
                 return run_harness(session, [executable, *argv[1:]])

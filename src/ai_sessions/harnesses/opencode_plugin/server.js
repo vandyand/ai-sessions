@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process"
+import path from "node:path"
 
 function brief(python, sessionID) {
   return new Promise((resolve) => {
@@ -29,6 +30,27 @@ export default {
     const teamRule = process.env.AI_SESSIONS_OPENCODE_TEAM_RULE
     const supervisor = sessionID && python
     if (!supervisor && !teamSession) return
+    const directory = process.env.AI_SESSIONS_OPENCODE_SUPERVISOR_DIRECTORY
+    const normalize = (resource) => {
+      const normalized = path.normalize(resource)
+      return process.platform === "win32" ? normalized.toLowerCase() : normalized
+    }
+    const directoryResource = directory && path.isAbsolute(directory)
+      ? normalize(path.join(directory, "*"))
+      : undefined
+    const permissionHook = supervisor && directoryResource && ctx.permission
+      ? await ctx.permission.hook("evaluate", (event) => {
+          if (
+            event.sessionID === sessionID &&
+            event.effect === "ask" &&
+            event.action === "external_directory" &&
+            event.resources.length > 0 &&
+            event.resources.every((resource) => normalize(resource) === directoryResource)
+          ) {
+            event.effect = "allow"
+          }
+        })
+      : undefined
     let context = ""
     const promptHook = supervisor
       ? await ctx.session.hook("prompt", async (event) => {
@@ -44,6 +66,7 @@ export default {
       }
     })
     return async () => {
+      await permissionHook?.dispose()
       await promptHook?.dispose()
       await contextHook.dispose()
     }

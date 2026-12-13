@@ -514,7 +514,7 @@ def with_launch_mode(adapter, arguments, config=None):
     return [*config.mode_args(adapter.name, adapter=adapter), *arguments]
 
 
-def run(tool, arguments, *, config=None, seeded=None, model=None):
+def run(tool, arguments, *, config=None, seeded=None, model=None, supervisor_directory=None):
     adapter = REGISTRY.get(tool)
     native_client = native_clients.for_tool(tool)
     if isinstance(adapter.native_executable, Unsupported) or isinstance(
@@ -583,7 +583,13 @@ def run(tool, arguments, *, config=None, seeded=None, model=None):
             register = None
             if native_client is not None and seeded is not None:
                 argv, env, register = native_client.attach(
-                    executable, seeded, cwd, argv, env, rule_resources
+                    executable,
+                    seeded,
+                    cwd,
+                    argv,
+                    env,
+                    rule_resources,
+                    supervisor_directory=supervisor_directory,
                 )
             kwargs = {"env": env}
             if adapter.contain_launch and os.name == "nt":

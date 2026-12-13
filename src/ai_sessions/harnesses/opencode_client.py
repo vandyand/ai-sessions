@@ -94,7 +94,7 @@ def _standalone_index(executable, argv):
     return standalone
 
 
-def attach(executable, session, cwd, argv, env, resources):
+def attach(executable, session, cwd, argv, env, resources, *, supervisor_directory=None):
     from ..handles import HandleStore
     from ..messaging import install
     from ..references import native_key
@@ -113,6 +113,9 @@ def attach(executable, session, cwd, argv, env, resources):
     env = env.copy()
     env.pop("AI_SESSIONS_OPENCODE_TEAM_SESSION", None)
     env.pop("AI_SESSIONS_OPENCODE_TEAM_RULE", None)
+    env.pop("AI_SESSIONS_OPENCODE_SUPERVISOR_DIRECTORY", None)
+    if supervisor and supervisor_directory is not None:
+        env["AI_SESSIONS_OPENCODE_SUPERVISOR_DIRECTORY"] = str(supervisor_directory.resolve())
     if team:
         env["AI_SESSIONS_OPENCODE_TEAM_SESSION"] = session.session_id
         env["AI_SESSIONS_OPENCODE_TEAM_RULE"] = team_rule()
