@@ -26,6 +26,25 @@ try {
 Use `/models` within an existing OpenCode session. Queued tasks accept
 `cloudwork start --where local --harness opencode --model PROVIDER/MODEL --task ...`.
 
+For a scripted model change in OpenCode 2.5.1, close the managed worker
+and run the native OpenCode executable used by ai-sessions from its project
+folder. Set `$native` to that executable, `$sid` to the existing session ID,
+and `$provider` and `$model` to the new model's IDs.
+
+```powershell
+$body = @{ model = @{ providerID = $provider; id = $model } } | ConvertTo-Json -Compress
+& $native api --standalone POST "/api/session/$sid/model" --data $body
+if ($LASTEXITCODE) { throw 'OpenCode model change failed.' }
+(& $native api --standalone GET "/api/session/$sid" | ConvertFrom-Json).data | Select-Object id,model
+ses new opencode -- --session $sid
+```
+
+The POST updates one conversation without submitting a prompt. For a local
+gateway, supply its provider configuration in `OPENCODE_CONFIG_CONTENT` for
+both commands and the managed relaunch. Before prompting, verify that the
+gateway is ready and the intended provider is the only one available. The API
+can save a model selection before the provider is ready.
+
 For a new team, select the model for the workers, supervisor, and Desk conversation in one layout.
 
 ```powershell

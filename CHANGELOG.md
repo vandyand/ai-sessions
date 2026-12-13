@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.15 — 2026-12-13
+
+- Workspace capture binds managed OpenCode panes by their verified launcher identity. `ses --reopen` and `ses --reattach` use that pane's Windows Terminal ID when it identifies one launch.
+
 ## 3.64.14 — 2026-12-13
 
 - Managed Claude resumes check recorded transcript ownership before launching, preventing account-switch copies when reopening a saved session.
