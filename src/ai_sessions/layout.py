@@ -1184,8 +1184,8 @@ def desk_pane(project: str, kind: str, options: list[str]) -> int:
 def team_pane(argv) -> int:
     """Create a missing team member, or resume it when Terminal replays the pane."""
     from .desk.runtime import serialized
+    from .detached import live_entry
     from .handles import HandleStore
-    from .handles_cli import main as handles_main
 
     parser = argparse.ArgumentParser(prog="ses layout team pane")
     parser.add_argument("project")
@@ -1204,25 +1204,48 @@ def team_pane(argv) -> int:
     def existing():
         if role == "sup":
             return team(args.project)["sup"]
-        return handle if store.claimed(handle) else None
+        members = store.lookup_members(handle)
+        if not members:
+            return None
+        names = {row["handle"] for row in store.metadata_for(members).values()}
+        if len(names) != 1:
+            raise ValueError(f"could not resolve the saved worker {handle!r}")
+        return names.pop()
+
+    def running(reference):
+        if reference:
+            key = store.current_key(reference)
+            if key:
+                entry = live_entry(key.tool, key.session_id)
+                if entry:
+                    return entry[1]["pid"], entry[1]["started"]
+        return None
 
     slot = hashlib.sha256(f"{args.project.casefold()}:{args.cell}".encode()).hexdigest()
     lock = _registry().parent / "layout-panes" / (slot + ".lock")
     try:
         with serialized(lock, timeout=90, busy="the other pane is still starting this session"):
             current = existing()
-            if not current:
+            previous = running(current)
+            if current:
+                if previous and os.environ.get("AI_SESSIONS_TAKE_OVER") != "1":
+                    print(f"sessions: {current!r} is already open.")
+                    return 0
+                launch = ["open", current]
+            else:
                 launch = ["new", args.harness, "-p", args.project, "--role", role]
                 if role == "wrk":
                     launch += ["--number", args.cell[1:]]
                 if args.model is not None:
                     launch += ["--model", args.model]
-                process = subprocess.Popen([sys.executable, "-m", "ai_sessions", *launch])
-                # Keep another pane from starting a duplicate while the launcher
-                # obtains the native ID. The running agent does not hold this lock.
-                while process.poll() is None and not existing():
-                    time.sleep(0.2)
-        return handles_main(["open", current]) if current else process.wait()
+            process = subprocess.Popen([sys.executable, "-m", "ai_sessions", *launch])
+            # Publishing a handle can precede starting the native process.
+            while process.poll() is None:
+                active = running(current or existing())
+                if active and active != previous:
+                    break
+                time.sleep(0.2)
+        return process.wait()
     except (OSError, ValueError, RuntimeError) as error:
         print(f"ses layout: {error}", file=sys.stderr)
         return 2

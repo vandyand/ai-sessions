@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process"
+import { realpathSync } from "node:fs"
 import path from "node:path"
 
 function brief(python, sessionID) {
@@ -38,6 +39,18 @@ export default {
     const directoryResource = directory && path.isAbsolute(directory)
       ? normalize(path.join(directory, "*"))
       : undefined
+    const realDirectory = (folder) => {
+      try {
+        return realpathSync.native(folder)
+      } catch {
+        return undefined
+      }
+    }
+    const matchesDirectory = (resource) => {
+      if (normalize(resource) !== directoryResource) return false
+      const approved = realDirectory(directory)
+      return !!approved && approved === realDirectory(path.dirname(resource))
+    }
     const permissionHook = supervisor && directoryResource && ctx.permission
       ? await ctx.permission.hook("evaluate", (event) => {
           if (
@@ -45,7 +58,7 @@ export default {
             event.effect === "ask" &&
             event.action === "external_directory" &&
             event.resources.length > 0 &&
-            event.resources.every((resource) => normalize(resource) === directoryResource)
+            event.resources.every(matchesDirectory)
           ) {
             event.effect = "allow"
           }

@@ -355,35 +355,85 @@ def test_terminal_uses_same_python_as_layout_and_quotes_model(monkeypatch):
 def test_saved_team_pane_creates_once_then_resumes(monkeypatch, tmp_path, cell, handle):
     from types import SimpleNamespace
 
-    from ai_sessions import handles, handles_cli
+    from ai_sessions import detached, handles
 
-    class Created:
+    class Process:
         def poll(self):
             return None
 
         def wait(self):
+            registered.clear()
             return 0
 
-    created = []
-    opened = []
+    commands = []
+    registered = set()
+    polls = []
+    key = SimpleNamespace(tool="opencode", session_id="ses_fixture")
 
     def team(project):
-        return {"sup": handle if cell == "sup" and created else None}
+        return {"sup": handle if cell == "sup" and commands else None}
 
-    def reserved(reference):
-        return bool(created) and reference == handle
+    def launch(argv):
+        commands.append(argv[3:])
+        return Process()
+
+    def find_live(tool, session_id):
+        polls.append(bool(registered))
+        if commands and len(polls) % 2 == 0:
+            registered.add(session_id)
+        return ("fixture", {"pid": 10, "started": 1.0}) if session_id in registered else None
 
     monkeypatch.setattr(layout, "team", team)
-    monkeypatch.setattr(handles, "HandleStore", lambda: SimpleNamespace(claimed=reserved))
+    monkeypatch.setattr(
+        handles,
+        "HandleStore",
+        lambda: SimpleNamespace(
+            lookup_members=lambda _: [key] if commands else [],
+            metadata_for=lambda _: {"fixture": {"handle": handle}},
+            current_key=lambda _: key,
+        ),
+    )
+    monkeypatch.setattr(detached, "live_entry", find_live)
     monkeypatch.setattr(layout, "_registry", lambda: tmp_path / "state.sqlite3")
-    monkeypatch.setattr(layout.subprocess, "Popen", lambda argv: created.append(argv) or Created())
-    monkeypatch.setattr(handles_cli, "main", lambda argv: opened.append(argv) or 0)
+    monkeypatch.setattr(layout.subprocess, "Popen", launch)
+    monkeypatch.setattr(layout.time, "sleep", lambda _: None)
+
     model = "openrouter/qwen/qwen4-35b-a3b"
     replay = ["_team-pane", "a", cell, "--harness", "opencode", "--model", model]
     assert layout.main(replay) == 0
+    assert not registered
     assert layout.main(replay) == 0
     native_args = ["new", "opencode", "-p", "a", "--role", "sup" if cell == "sup" else "wrk"]
     if cell == "w5":
         native_args += ["--number", "5"]
-    assert len(created) == 1 and created[0][3:] == [*native_args, "--model", model]
-    assert opened == [["open", handle]]
+    assert commands == [[*native_args, "--model", model], ["open", handle]]
+    assert len(polls) >= 4
+
+
+def test_replaying_an_old_worker_slot_resolves_the_current_handle(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from ai_sessions import detached, handles
+
+    canonical = "a-reviewer"
+    key = SimpleNamespace(tool="opencode", session_id="ses_fixture")
+    monkeypatch.setattr(layout, "_registry", lambda: tmp_path / "state.sqlite3")
+    monkeypatch.setattr(
+        handles,
+        "HandleStore",
+        lambda: SimpleNamespace(
+            lookup_members=lambda _: [key],
+            metadata_for=lambda _: {"fixture": {"handle": canonical}},
+            current_key=lambda reference: key if reference == canonical else pytest.fail(reference),
+        ),
+    )
+    monkeypatch.setattr(detached, "live_entry", lambda *args: None)
+    commands = []
+
+    def launch(argv):
+        commands.append(argv[3:])
+        return SimpleNamespace(poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(layout.subprocess, "Popen", launch)
+    assert layout.main(["_team-pane", "a", "w5", "--harness", "opencode"]) == 0
+    assert commands == [["open", canonical]]

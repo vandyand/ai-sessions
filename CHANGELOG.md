@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.64.12 — 2026-12-13
+
+- Restored team panes wait for native launch registration before another pane can open the same session. Saved worker panes follow later handle renames.
+- An OpenCode supervisor's folder prompt is resolved only for the same filesystem directory.
+
 ## 3.64.11 — 2026-12-13
 
 - A layout pane that creates a numbered worker or supervisor resumes the same team session when Windows Terminal restores the pane.
