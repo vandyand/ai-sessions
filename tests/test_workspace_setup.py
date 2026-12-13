@@ -151,6 +151,37 @@ class SetupTests(unittest.TestCase):
         self.assertIn("sessions workspace restore demo", output)
         self.assertEqual(store.save_snapshot.call_count, 1)
 
+    def test_managed_panes_bind_exact_launches_without_mapping_a_shared_terminal_id(self):
+        items = [session(), session("two", "Beta")]
+        shared = "11111111-1111-4111-8111-111111111111"
+        first = "launch-22222222222242228222222222222222"
+        second = "launch-33333333333343338333333333333333"
+        snapshot = {
+            "layout": [
+                {"action": "newTab", "slot": "left"},
+                {"action": "splitPane", "slot": "right"},
+            ],
+            "panes": {
+                "left": dict(terminal=first, x=0, y=0, width=50, height=100),
+                "right": dict(terminal=second, x=50, y=0, width=50, height=100),
+            },
+        }
+        remembered = {
+            key: dict(
+                tool="sample", session_id=item.session_id, home="/home/sample", wt_session=shared
+            )
+            for key, item in zip((first, second), items)
+        }
+        store = Mock()
+        with (
+            patch.object(setup.REGISTRY, "get", return_value=SimpleNamespace(home="/home/sample")),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            setup.configure("demo", snapshot, items, remembered, None, store, auto_confirm=True)
+        args = store.save_snapshot.call_args.args
+        self.assertEqual([row["session_id"] for row in args[2].values()], ["one", "two"])
+        self.assertEqual(args[3], {})
+
     def test_wrong_home_or_title_does_not_auto_assign(self):
         for entry in [
             dict(tool="sample", session_id="one"),

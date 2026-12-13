@@ -37,6 +37,15 @@ def session(
 
 
 class TerminalMemoryTests(unittest.TestCase):
+    def test_new_launcher_keeps_terminal_identity_as_metadata(self):
+        with patch.object(detached, "terminal_id", return_value="actual-terminal"):
+            detached.remember(
+                session(), "claude", 41, 5, "launch-key", path=self.path, new_launcher=True
+            )
+        rows = detached.remembered(path=self.path)
+        self.assertEqual(set(rows), {"launch-key"})
+        self.assertEqual(rows["launch-key"]["wt_session"], "actual-terminal")
+
     def test_new_launcher_keeps_both_live_attachments_so_restart_is_ambiguous(self):
         with patch.object(detached, "_live_remembered", return_value=True, create=True):
             detached.remember(session(), "claude", 41, 5, "one", path=self.path, new_launcher=True)
@@ -370,7 +379,28 @@ class ChooseReopenTests(unittest.TestCase):
         mine, other = session("mine"), session("other")
         self.run_in_tab(41, "mine", "tab")
         self.run_in_tab(42, "other", "tab-2")
+        self.assertIs(self.choose([mine, other], answer="wrong"), mine)
+
+    def test_terminal_reopens_its_known_managed_launch(self) -> None:
+        mine, other = session("mine", tool="opencode"), session("other")
+        with patch.object(detached, "terminal_id", return_value="tab"):
+            detached.remember(
+                mine, "opencode", 41, 5, "launch-one", path=self.path, new_launcher=True
+            )
+        detached.mark_closed(41, path=self.path)
+        self.run_in_tab(42, "other", "elsewhere")
         self.assertIs(self.choose([mine, other]), mine)
+
+    def test_shared_terminal_identity_requires_a_reopen_choice(self) -> None:
+        first, second = session("first", tool="opencode"), session("second", tool="opencode")
+        with patch.object(detached, "terminal_id", return_value="tab"):
+            for pid, item in ((41, first), (42, second)):
+                detached.remember(
+                    item, "opencode", pid, 5, f"launch-{pid}", path=self.path, new_launcher=True
+                )
+                detached.mark_closed(pid, path=self.path)
+                time.sleep(0.01)
+        self.assertIs(self.choose([first, second], answer="2"), first)
 
     def test_this_tab_also_reopens_a_session_it_lost(self) -> None:
         mine = session("mine")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from collections import Counter
 
 from ..model import Session
 from ..references import native_key, resolve_session
@@ -176,9 +177,13 @@ def configure(
     remembered = {terminal_key(key): value for key, value in remembered.items()}
     for slot, pane in panes.items():
         terminal = terminal_key(pane.get("terminal", ""))
-        if terminal:
-            terminals[slot] = terminal
         entry = remembered.get(terminal) if terminal else None
+        if terminal.startswith("launch-"):
+            live_terminal = entry.get("wt_session", "") if isinstance(entry, dict) else ""
+        else:
+            live_terminal = terminal
+        if live_terminal:
+            terminals[slot] = terminal_key(live_terminal)
         bindings[slot] = None
         if not isinstance(entry, dict) or not all(
             entry.get(k) for k in ("tool", "session_id", "home")
@@ -233,6 +238,12 @@ def configure(
         and _ask("Save this workspace? [yes/no]: ").casefold() not in {"y", "yes"}
     ):
         raise ValueError("Workspace setup cancelled; nothing saved.")
-    result = store.save_snapshot(name, snapshot["layout"], bindings, terminals, replace=replace)
+    counts = Counter(terminals.values())
+    unique_terminals = {
+        slot: terminal for slot, terminal in terminals.items() if counts[terminal] == 1
+    }
+    result = store.save_snapshot(
+        name, snapshot["layout"], bindings, unique_terminals, replace=replace
+    )
     print(f"Saved {name}. Next: sessions workspace restore {name}")
     return result

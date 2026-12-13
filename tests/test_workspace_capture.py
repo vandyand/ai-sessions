@@ -8,6 +8,34 @@ from ai_sessions.workspaces.capture import _marked, layout_from_panes
 
 
 class CaptureGeometryTests(unittest.TestCase):
+    def test_managed_launches_with_shared_terminal_id_keep_distinct_pane_identities(self):
+        from ai_sessions.workspaces import capture
+
+        terminal = "11111111-1111-4111-8111-111111111111"
+        left = "launch-22222222222242228222222222222222"
+        right = "launch-33333333333343338333333333333333"
+        entries = {
+            left: dict(pid=120, started=10, new_launcher=True, wt_session=terminal),
+            right: dict(pid=121, started=11, new_launcher=True, wt_session=terminal),
+        }
+        fake_os = SimpleNamespace(name="nt", environ={"WT_SESSION": terminal}, getpid=lambda: 999)
+        with (
+            patch.object(capture, "os", fake_os),
+            patch("ai_sessions.detached._read", return_value=entries),
+            patch("ai_sessions.detached.running_here", return_value=(right, entries[right])),
+            patch("ai_sessions.detached._live_remembered", return_value=True),
+            patch.object(capture, "_marked", return_value=nullcontext()) as marked,
+            patch.object(capture, "_read_controls") as read,
+        ):
+            read.side_effect = lambda prefix, caller: [
+                dict(marker=f"{prefix}-0", x=0, y=0, width=100, height=100),
+                dict(marker=caller, x=100, y=0, width=100, height=100),
+            ]
+            snapshot = capture.current_tab()
+        self.assertEqual([target["pid"] for target in marked.call_args.args[0]], [120, 121])
+        self.assertEqual([pane["terminal"] for pane in snapshot["panes"].values()], [left, right])
+        self.assertEqual(snapshot["layout"][-1], {"action": "focusPane", "id": 1})
+
     def test_redirected_agent_tool_uses_registered_client_console_not_tool_process(self):
         from ai_sessions.workspaces import capture
 

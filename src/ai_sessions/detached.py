@@ -47,6 +47,20 @@ def terminal_id() -> str:
     return os.environ.get("WT_SESSION", "").strip()
 
 
+def unique_pane_key(terminal: str, records: dict[str, dict[str, Any]]) -> str:
+    """Return a remembered launch only when the Terminal ID identifies one pane."""
+    terminal = terminal.strip().strip("{}").casefold()
+    if not terminal:
+        return ""
+    matches = [
+        key
+        for key, entry in records.items()
+        if terminal
+        in (key.strip("{}").casefold(), str(entry.get("wt_session", "")).strip("{}").casefold())
+    ]
+    return matches[0] if len(matches) == 1 else ""
+
+
 def _read(path: Path) -> dict[str, dict[str, Any]]:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
@@ -194,7 +208,8 @@ def remember(
     from .workspaces.launch import remember_launch
 
     remember_launch(session, tool)
-    terminal = terminal_id() if terminal is None else terminal
+    wt_session = terminal_id()
+    terminal = wt_session if terminal is None else terminal
     native_id = session.launch_target(tool) or session.session_id
     home = str(REGISTRY.get(tool).home) if tool in REGISTRY else ""
 
@@ -227,6 +242,7 @@ def remember(
             "at": time.time(),
             **pending,
             **({"new_launcher": True} if new_launcher else {}),
+            **({"wt_session": wt_session} if new_launcher and wt_session else {}),
             **({"restart_error": restart_error} if restart_error else {}),
         }
         prior.clear()

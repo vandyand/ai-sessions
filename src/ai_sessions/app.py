@@ -3655,12 +3655,12 @@ def reopen_from_catalog(state: UserState) -> tuple[Session, list[Session]] | Non
     None when the tab ran nothing, the session is not in the list (one started
     since it was saved), or the list cannot vouch for it; the caller then scans.
     """
-    from .detached import closed, interrupted, terminal_id
+    from .detached import closed, interrupted, remembered, terminal_id, unique_pane_key
 
-    terminal = terminal_id()
-    if not terminal:
+    pane_key = unique_pane_key(terminal_id(), remembered())
+    if not pane_key:
         return None
-    entry = closed().get(terminal) or interrupted().get(terminal)
+    entry = closed().get(pane_key) or interrupted().get(pane_key)
     if entry is None:
         return None
     sessions = load_session_catalog(state)
@@ -6958,12 +6958,14 @@ def choose_reopen(sessions: list[Session]) -> Session | None:
     In a tab that ran a session, that session, whether it was closed or lost;
     elsewhere the sessions closed most recently in any tab, newest first.
     """
-    from .detached import closed, interrupted, remembered, terminal_id
+    from .detached import closed, interrupted, remembered, terminal_id, unique_pane_key
 
     recent = closed()
     terminal = terminal_id()
     if terminal:
-        entry = recent.get(terminal) or interrupted().get(terminal)
+        lost = interrupted()
+        pane_key = unique_pane_key(terminal, {**remembered(), **recent, **lost})
+        entry = recent.get(pane_key) or lost.get(pane_key)
         if entry is not None:
             item = remembered_session(entry, sessions)
             if item is None:
@@ -6973,7 +6975,7 @@ def choose_reopen(sessions: list[Session]) -> Session | None:
                     file=sys.stderr,
                 )
             return item
-        if terminal in remembered():
+        if pane_key:
             print("sessions: the session in this tab is still running.", file=sys.stderr)
             return None
     choices: list[Session] = []
@@ -7013,7 +7015,7 @@ def choose_reattach(sessions: list[Session]) -> Session | None:
     tab last ran, if its harness has since gone; otherwise every session
     that lost its terminal, newest first.
     """
-    from .detached import detached_sessions, interrupted, terminal_id
+    from .detached import detached_sessions, interrupted, remembered, terminal_id, unique_pane_key
     from .platforms.windows import console_pids
 
     detached = detached_sessions(sessions)
@@ -7033,7 +7035,8 @@ def choose_reattach(sessions: list[Session]) -> Session | None:
 
     lost = interrupted()
     terminal = terminal_id()
-    if terminal and terminal in lost and (item := available(lost[terminal]["session_id"])):
+    pane_key = unique_pane_key(terminal, {**remembered(), **lost}) if terminal else ""
+    if pane_key in lost and (item := available(lost[pane_key]["session_id"])):
         return item
     choices: list[Session] = list(detached)
     for entry in sorted(lost.values(), key=lambda entry: -float(entry.get("at", 0) or 0)):
