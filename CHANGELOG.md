@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.64.14 — 2026-12-13
+
+- Managed Claude resumes check recorded transcript ownership before launching, preventing account-switch copies when reopening a saved session.
+- Layout panes retain their assigned terminal titles, and supervisor launches use their short handles as session names.
+
 ## 3.64.13 — 2026-12-13
 
 - Switching harnesses with `sesres` resumes the conversation verified by the launcher, including in terminals without a saved pane identity.

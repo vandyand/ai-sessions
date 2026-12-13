@@ -345,6 +345,7 @@ def test_terminal_uses_same_python_as_layout_and_quotes_model(monkeypatch):
         "& 'C:/candidate env/python.exe' -m ai_sessions new opencode --model "
         "'openrouter/qwen/qwen4-35b-a3b#low'"
     )
+    assert "--suppressApplicationTitle" in layout._terminal_step(step)
     takeover = layout.take_over([["new-tab", *pane("worker", "ses open a-wrk-1")]])[0]
     assert layout._terminal_step(takeover)[-1] == (
         "$env:AI_SESSIONS_TAKE_OVER='1'; & 'C:/candidate env/python.exe' -m ai_sessions open a-wrk-1"

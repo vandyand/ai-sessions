@@ -1408,7 +1408,13 @@ def _terminal_step(step: list[str]) -> list[str]:
     if not invocation.startswith("ses "):
         return step
     prefix = command[: len(command) - len(invocation)]
-    return [*step[:-1], f"{prefix}& '{_quote(sys.executable)}' -m ai_sessions {invocation[4:]}"]
+    pinned_title = ["--suppressApplicationTitle"] if _creates_pane(step) and "--title" in step else []
+    return [
+        *step[:1],
+        *pinned_title,
+        *step[1:-1],
+        f"{prefix}& '{_quote(sys.executable)}' -m ai_sessions {invocation[4:]}",
+    ]
 
 
 def run(steps: list[list[str]], *, new_window: bool = False, pause: float = 0.4) -> None:

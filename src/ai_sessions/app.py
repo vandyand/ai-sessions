@@ -6534,8 +6534,7 @@ def launch(
     *,
     exact_native: bool = False,
 ) -> int:
-    if IS_WINDOWS and not dry_run and not make_room(session, others):
-        return 1
+    requested = session
     # A dry run still bridges, because the point of printing the command is
     # that it can be pasted and run, and it cannot name a copy that does not
     # exist yet.  Writing the copy is inert until something resumes it.
@@ -6551,6 +6550,12 @@ def launch(
     except BridgeError as error:
         print(f"sessions: {error}", file=sys.stderr)
         return 2
+    tool = active_launch_tool(session)
+    env = config.rules_environment(tool)
+    if not dry_run and not _resume_preflight(session, tool, env):
+        return 2
+    if IS_WINDOWS and not dry_run and not make_room(requested, others):
+        return 1
     if note:
         print(f"sessions: {note}", file=sys.stderr)
     if not dry_run:
@@ -6564,8 +6569,6 @@ def launch(
         print(f"sessions: {error}", file=sys.stderr)
         return 2
     cwd = strip_extended_prefix(session.cwd) or str(HOME)
-    tool = active_launch_tool(session)
-    env = config.rules_environment(tool)
     if config.custom_args_missing(tool):
         print(custom_mode_notice(config, tool), file=sys.stderr)
     if dry_run:
@@ -6616,6 +6619,18 @@ def launch(
         print(f"sessions: could not launch {argv[0]!r}: {error}", file=sys.stderr)
         return 127
     return 127
+
+
+def _resume_preflight(session: Session, tool: str, env=None) -> bool:
+    guard = REGISTRY.get(tool).guard_resume
+    if isinstance(guard, Unsupported) or not session.storage:
+        return True
+    try:
+        guard(NativeRef(session.launch_target(tool), session.storage), env)
+    except (OSError, ValueError) as error:
+        print(f"sessions: {error}", file=sys.stderr)
+        return False
+    return True
 
 
 def supervisor_hook_files() -> tuple[Path, Path, Path]:
@@ -6691,7 +6706,9 @@ def launch_supervisor(
     root: Path | None = None,
 ) -> int:
     """Start a new supervisor session, or resume an existing one by its native id."""
+    from .handle_titles import enabled as handle_titles_enabled
     from .harnesses import native_clients
+    from .references import native_key
     from .supervisor.context import supervisor_dir as supervisor_folder
     from .supervisor.create import ENV_VAR, supervisor_title
     from .supervisor.store import load_hook_state, save_hook_state
@@ -6708,6 +6725,9 @@ def launch_supervisor(
     adapter = REGISTRY.get(tool)
     cwd = strip_extended_prefix(str(record.get("cwd", ""))) or str(HOME)
     title = supervisor_title(record)
+    if hook_state.native_session_id and handle_titles_enabled():
+        key = native_key(tool, hook_state.native_session_id)
+        title = state.handles.metadata_for([key]).get(key, {}).get("handle") or title
     if not dry_run and not _restore_native_session(adapter, tool, hook_state.native_session_id):
         return 2
     # Resume only a native session the harness actually stored; one that was started and quit
@@ -6751,6 +6771,8 @@ def launch_supervisor(
         storage=stored.storage if stored is not None else "",
         origin="supervisor",
     )
+    if not fresh and not dry_run and not _resume_preflight(session, tool):
+        return 2
     if not dry_run and hook_state.native_session_id:
         from .references import assign_sessions
 
@@ -6877,9 +6899,11 @@ def open_again(
             others=others,
             exact_native=exact_native,
         )
+    tool = active_launch_tool(item)
+    if not dry_run and tool == item.tool and not _resume_preflight(item, tool):
+        return 2
     if IS_WINDOWS and not dry_run and not make_room(item, others):
         return 1
-    tool = active_launch_tool(item)
     if tool != item.tool:
         if dry_run:
             print(f"sessions: the supervisor would be copied to {tool_label(tool, short=False)}")
