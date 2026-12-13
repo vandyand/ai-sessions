@@ -8,8 +8,19 @@ Pass `--model` to select the model for a new conversation. OpenCode saves the
 selection in that session, so reopening the same worker uses the saved model.
 Append `#VARIANT` to select one of that model's native variants.
 
+OpenRouter reads `OPENROUTER_API_KEY` from the launch process. When the key is
+in Windows DevSecrets, start a worker from PowerShell with the key scoped to
+that invocation:
+
 ```powershell
-ses new opencode --project inference --role wrk --model openrouter/qwen/qwen4-35b-a3b
+Unlock-DevSecrets
+$previousKey = $env:OPENROUTER_API_KEY
+try {
+    $env:OPENROUTER_API_KEY = Get-Secret -Name OPENROUTER_API_KEY -Vault DevSecrets -AsPlainText -ErrorAction Stop
+    ses new opencode --project inference --role wrk --model openrouter/qwen/qwen4-35b-a3b
+} finally {
+    $env:OPENROUTER_API_KEY = $previousKey
+}
 ```
 
 Use `/models` within an existing OpenCode session. Queued tasks accept
