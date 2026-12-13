@@ -98,6 +98,11 @@ class HandleCliTests(unittest.TestCase):
 
         self.assertEqual(build_parser().parse_args(["-o", "codex:id2"]).resume, "codex:id2")
 
+    def test_open_can_select_a_different_harness(self):
+        with patch("ai_sessions.app.main", return_value=0) as launch:
+            self.assertEqual(handles_cli.main(["open", "ninj-wrk-1", "--codex"]), 0)
+        launch.assert_called_once_with(["--resume", "ninj-wrk-1", "--launch-tool", "codex"])
+
     def test_short_open_forwards_exact_resolver_reference(self):
         with patch("ai_sessions.app.main", return_value=0) as run:
             self.assertEqual(handles_cli.main(["open", "elev-wrk-11"]), 0)

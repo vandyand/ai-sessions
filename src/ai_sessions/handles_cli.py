@@ -280,6 +280,18 @@ def main(argv=None):
     )
     opening.add_argument("session")
     opening.add_argument("--dry-run", action="store_true")
+    from .registry import REGISTRY
+
+    harnesses = opening.add_mutually_exclusive_group()
+    harnesses.add_argument("--launch-tool", choices=REGISTRY.names(), help="open in this harness")
+    for name in REGISTRY.names():
+        harnesses.add_argument(
+            f"--{name}",
+            dest="launch_tool",
+            action="store_const",
+            const=name,
+            help=f"same as --launch-tool {name}",
+        )
     projects = commands.add_parser("project", help="List, add, move and rename projects")
     actions = projects.add_subparsers(dest="operation", required=True)
     project_listing = actions.add_parser(
@@ -426,7 +438,12 @@ def main(argv=None):
     if args.action == "open":
         from .app import main as app_main
 
-        return app_main(["--resume", args.session, *(["--dry-run"] if args.dry_run else [])])
+        launch = ["--resume", args.session]
+        if args.launch_tool:
+            launch += ["--launch-tool", args.launch_tool]
+        if args.dry_run:
+            launch.append("--dry-run")
+        return app_main(launch)
     try:
         from .handles import HandleStore
         from .references import native_key, resolve_session

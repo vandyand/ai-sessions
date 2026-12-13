@@ -288,6 +288,35 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(app.restart_here(), 2)
         self.assertIn("opened in Windows Terminal", errors.getvalue())
 
+    def test_restart_from_closed_pane_preserves_destination(self) -> None:
+        saved = {"pane": {"wt_session": "tab", "session_id": "original"}}
+        with (
+            patch.object(detached, "running_here", return_value=None),
+            patch.object(detached, "terminal_id", return_value="tab"),
+            patch.object(detached, "remembered", return_value=saved),
+            patch.object(detached, "closed", return_value=saved),
+            patch.object(app, "main", return_value=7) as reopen,
+        ):
+            self.assertEqual(app.restart_here("codex"), 7)
+        reopen.assert_called_once_with(["--reopen", "--launch-tool", "codex"])
+
+    def test_restart_refuses_to_guess_which_closed_pane(self) -> None:
+        saved = {
+            "left": {"wt_session": "tab", "session_id": "original"},
+            "right": {"wt_session": "tab", "session_id": "other"},
+        }
+        with (
+            patch.object(detached, "running_here", return_value=None),
+            patch.object(detached, "terminal_id", return_value="tab"),
+            patch.object(detached, "remembered", return_value=saved),
+            patch.object(detached, "closed", return_value=saved),
+            patch.object(app, "main") as reopen,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(app.restart_here("codex"), 2)
+        reopen.assert_not_called()
+        self.assertIn("ses open HANDLE", errors.getvalue())
+
     def test_a_restart_reopens_with_the_same_launch_mode(self) -> None:
         calls: list[list[str] | None] = []
 

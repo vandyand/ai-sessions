@@ -6284,13 +6284,28 @@ def restart_here(launch_tool: str = "") -> int:
     login read afresh.  ``launch_tool`` names another harness to reopen it
     in, copying the conversation across first.
     """
-    from .detached import request_restart, running_here, stop_for_restart
+    from .detached import (
+        closed,
+        remembered,
+        request_restart,
+        running_here,
+        stop_for_restart,
+        terminal_id,
+        unique_pane_key,
+    )
 
     found = running_here()
     if found is None:
+        terminal = terminal_id()
+        if terminal:
+            recent = closed()
+            pane = unique_pane_key(terminal, {**remembered(), **recent})
+            if pane in recent:
+                return main(["--reopen", *(["--launch-tool", launch_tool] if launch_tool else [])])
         print(
             "sessions: --restart works inside a session that `sessions` opened in Windows "
-            "Terminal; this one was started some other way. Quit it and run `sessions` instead.",
+            "Terminal or in a pane with one saved closed session. Use `ses open HANDLE` "
+            "to choose a specific session.",
             file=sys.stderr,
         )
         return 2
@@ -7295,9 +7310,8 @@ def build_parser() -> argparse.ArgumentParser:
         dest="restart",
         action="store_true",
         help=(
-            "Windows, typed inside a session as `! sessions --restart`: close it and reopen it "
-            "in the same tab, picking up new settings, names or a new login; add one of the "
-            "harness flags below to carry it into that harness instead"
+            "Windows: restart the running managed session or reopen the recorded closed one "
+            "in this pane. Add a harness flag to continue it in that harness."
         ),
     )
     parser.add_argument(
