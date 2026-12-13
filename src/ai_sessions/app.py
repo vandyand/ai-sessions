@@ -3657,10 +3657,17 @@ def reopen_from_catalog(state: UserState) -> tuple[Session, list[Session]] | Non
     """
     from .detached import closed, interrupted, remembered, terminal_id, unique_pane_key
 
-    pane_key = unique_pane_key(terminal_id(), remembered())
-    if not pane_key:
+    terminal = terminal_id()
+    if not terminal:
         return None
-    entry = closed().get(pane_key) or interrupted().get(pane_key)
+    recent = closed()
+    records = {**remembered(), **recent}
+    pane_key = unique_pane_key(terminal, records)
+    entry = recent.get(pane_key)
+    if entry is None:
+        lost = interrupted()
+        pane_key = unique_pane_key(terminal, {**records, **lost})
+        entry = lost.get(pane_key)
     if entry is None:
         return None
     sessions = load_session_catalog(state)
