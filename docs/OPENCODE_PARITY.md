@@ -41,9 +41,12 @@ ses new opencode -- --session $sid
 
 The POST updates one conversation without submitting a prompt. For a local
 gateway, supply its provider configuration in `OPENCODE_CONFIG_CONTENT` for
-both commands and the managed relaunch. Before prompting, verify that the
-gateway is ready and the intended provider is the only one available. The API
-can save a model selection before the provider is ready.
+both commands and the managed relaunch. Set `enabled_providers` to a list
+containing only the gateway provider ID. Poll the same OpenCode server's
+`GET /api/model` response until it lists the intended model and only that
+provider. The initial catalog can still list hosted defaults while OpenCode
+loads its configuration. The model change can succeed before the provider is
+ready.
 
 For a new team, select the model for the workers, supervisor, and Desk conversation in one layout.
 
