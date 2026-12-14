@@ -896,3 +896,13 @@ def test_unforked_claude_session_takes_its_own_handle(store, tmp_path):
     plain = Session("claude", "plain", "Worker 4", ELEVATOR["cwd"], 1, 1, "", True, str(transcript))
     store.ensure([plain])
     assert plain.handle == "elev-wrk-4"
+
+
+def test_explicit_description_outranks_later_retitles(store):
+    from ai_sessions.handles import EXPLICIT_DESCRIPTION
+
+    s = item("described", "Worker 7")
+    store.ensure([s])
+    store.record_title(s, "pricing research", EXPLICIT_DESCRIPTION)
+    store.record_title(s, "Codex generated title", s.handle)
+    assert store.descriptions()[("test", "described")] == "pricing research"
