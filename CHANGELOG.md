@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.24 — 2026-12-14
+
+- The queue dispatcher is never downgraded: `cloudwork` run from an older install (a leftover candidate environment or a session started before an upgrade) leaves a newer running dispatcher alone instead of stopping it and starting its own. On December 14 a 3.64.15 candidate replaced 3.64.23 this way, and queue jobs started under it could not complete WMI/CIM queries.
+
 ## 3.64.23 — 2026-12-14
 
 - `ses new claude --cheap` starts a Claude Code worker with every model tier on DeepSeek V4.1 Flash 1017 through OpenRouter; `--backend glm` uses the Z.ai GLM Coding Plan and `--model` picks another model there. The provider key comes from DevSecrets into that process only. The backend is remembered per session so resumes and restarts keep it. A retired pinned model refuses the launch instead of switching builds, a low balance warns, and client repositories need `--allow-client-repo`. Lists tag these sessions, for example `[deepseek-1017]`.
