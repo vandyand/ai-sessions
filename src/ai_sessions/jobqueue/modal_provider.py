@@ -277,10 +277,11 @@ def _read(path: Path, default=None):
 
 
 def _write(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    # A per-thread temporary name and a retried replace: several processes (status calls,
+    # the dispatcher, controllers that read usage) write these files at once on Windows.
+    from ..fastjson import write_atomic
+
+    write_atomic(path, data, indent=True)
 
 
 def _month(ts: float | None = None) -> str:

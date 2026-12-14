@@ -2,6 +2,7 @@
 
 ## 3.64.21 — 2026-12-14
 
+- Usage, balance and other Colab/Modal state files now use the retrying atomic writer, so a controller reading usage no longer crashes with WinError 32 while another process writes the same file.
 - Cloudwork status checks preserve Colab allocation retries, and concurrent ledger updates preserve each job's CU record.
 - Cloudwork help lists `colab-a` for the default profile and `colab-b` for profile b.
 
