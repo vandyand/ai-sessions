@@ -53,10 +53,12 @@ TOKEN_HELP = {
 
 def harnesses() -> tuple[str, ...]:
     """Harnesses ses new can start, such as the ones TOKEN_HELP names."""
+    from .launch_backends import variants
     from .registry import REGISTRY
 
-    return tuple(
-        adapter.name for adapter in REGISTRY.adapters() if callable(adapter.current_session)
+    return (
+        *(adapter.name for adapter in REGISTRY.adapters() if callable(adapter.current_session)),
+        *variants(),
     )
 
 

@@ -110,7 +110,7 @@ _number: int | None = None
 # Set by `sessions new --description`: shown beside the handle in session lists.
 _description: str | None = None
 _described: set[str] = set()
-# Set by `sessions new --backend/--cheap`: {"backend", "model"} remembered per session.
+# Set by `sessions new HARNESS-BACKEND` (claude-deepseek): {"backend", "model"} remembered per session.
 _backend: dict | None = None
 
 
@@ -732,8 +732,8 @@ examples:
   ses project list                         see project handles and their folders
   ses new project inference                register the current folder as a project
   ses new claude --project lego            new Claude session in lego's folder (lego-ses-N)
-  ses new claude -p lego --role wrk --cheap   Claude Code worker on DeepSeek via OpenRouter
-  ses new claude -p lego --role wrk --backend glm   on the Z.ai GLM Coding Plan
+  ses new claude-deepseek -p lego --role wrk   Claude Code worker on DeepSeek via OpenRouter
+  ses new claude-glm -p lego --role wrk        Claude Code worker on the Z.ai GLM Coding Plan
   ses new codex -p lego --role wrk         new Codex worker (lego-wrk-N)
   ses new claude -p lego -d "pricing research"   with a description shown in lists
   ses new opencode -p inference --role wrk --model openrouter/qwen/qwen4-35b-a3b
@@ -745,6 +745,15 @@ project that owns it (a new Git repository gets its own); otherwise it is
 Unfiled. A project with several folders starts in the one holding the current
 folder, else its first. Native options go after --.
 """
+
+
+def _variant_names():
+    try:
+        from .launch_backends import variants
+
+        return list(variants())
+    except Exception:
+        return []
 
 
 def main(argv=None):
@@ -765,8 +774,11 @@ def main(argv=None):
     parser.add_argument(
         "tool",
         choices=[
-            adapter.name for adapter in REGISTRY.adapters() if callable(adapter.current_session)
+            *(adapter.name for adapter in REGISTRY.adapters() if callable(adapter.current_session)),
+            *_variant_names(),
         ],
+        help="harness to start; HARNESS-BACKEND (such as claude-deepseek) runs it on another "
+        "model provider with that provider's key from DevSecrets",
     )
     parser.add_argument(
         "--project",
@@ -797,18 +809,6 @@ def main(argv=None):
         help="select the model for the new session (OpenCode uses PROVIDER/MODEL[#VARIANT])",
     )
     parser.add_argument(
-        "--backend",
-        metavar="NAME",
-        help="run on another model provider with the provider's key from DevSecrets "
-        "(claude: deepseek via OpenRouter, glm via the Z.ai GLM Coding Plan); "
-        "--model then picks that provider's model",
-    )
-    parser.add_argument(
-        "--cheap",
-        action="store_true",
-        help="an inexpensive worker: the same as --backend deepseek",
-    )
-    parser.add_argument(
         "--allow-client-repo",
         action="store_true",
         help="allow a backend in a client repository (contracting); only with Andrew's approval",
@@ -826,9 +826,9 @@ def main(argv=None):
         if args.description is not None and not args.description.strip():
             raise ValueError("--description needs some text.")
         _description = args.description.strip() if args.description else None
-        if args.cheap and args.backend:
-            raise ValueError("Choose --cheap or --backend, not both.")
-        backend_name = "deepseek" if args.cheap else args.backend
+        from .launch_backends import split
+
+        args.tool, backend_name = split(args.tool)
         if args.project:
             from .handles import HandleStore
             from .handles_cli import find_project, project_folder_for
@@ -863,7 +863,9 @@ def main(argv=None):
             if args.model is None and any(
                 arg in ("--model", "-m") or arg.startswith("--model=") for arg in native
             ):
-                raise ValueError("With --backend, choose the model with --model before --.")
+                raise ValueError(
+                    f"With {args.tool}-{backend_name}, choose the model with --model before --."
+                )
             _backend = launch_backends.prepare(
                 args.tool,
                 backend_name,

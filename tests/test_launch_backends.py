@@ -83,3 +83,16 @@ class LaunchBackendTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VariantNameTests(unittest.TestCase):
+    def test_variant_names_split_into_harness_and_backend(self):
+        self.assertEqual(lb.split("claude-deepseek"), ("claude", "deepseek"))
+        self.assertEqual(lb.split("claude-glm"), ("claude", "glm"))
+        self.assertEqual(lb.split("codex"), ("codex", None))
+
+    def test_layouts_offer_the_variants(self):
+        from ai_sessions.layout import harnesses
+
+        self.assertIn("claude-deepseek", harnesses())
+        self.assertIn("claude", harnesses())
