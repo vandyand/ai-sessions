@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.25 — 2026-12-14
+
+- Cheap workers are chosen by harness name: `claude-deepseek` and `claude-glm` replace `ses new claude --cheap` / `--backend`, and work wherever a harness is chosen (`ses new`, `ses team up --harness`, `ses layout --harness`, layout tokens). The sessions are still Claude sessions, tagged with their backend.
+
 ## 3.64.24 — 2026-12-14
 
 - The queue dispatcher is never downgraded: `cloudwork` run from an older install (a leftover candidate environment or a session started before an upgrade) leaves a newer running dispatcher alone instead of stopping it and starting its own. On December 14 a 3.64.15 candidate replaced 3.64.23 this way, and queue jobs started under it could not complete WMI/CIM queries.

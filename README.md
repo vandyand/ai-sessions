@@ -43,8 +43,8 @@ ses new claude --project lego                      # new Claude session: lego-se
 ses new codex -p lego --role wrk                   # new Codex worker: lego-wrk-N
 ses new opencode -p lego --role wrk --model openrouter/qwen/qwen4-35b-a3b
 ses new grok -p lego -- --permission-mode bypassPermissions   # native options after --
-ses new claude -p lego --role wrk --cheap         # Claude Code worker on DeepSeek (OpenRouter)
-ses new claude -p lego --role wrk --backend glm   # Claude Code worker on the Z.ai GLM plan
+ses new claude-deepseek -p lego --role wrk        # Claude Code worker on DeepSeek (OpenRouter)
+ses new claude-glm -p lego --role wrk             # Claude Code worker on the Z.ai GLM plan
 ses list lego                                      # the project's sessions
 ses project find starcraft                         # which project is that session in?
 ses project add sc2 --directory \\wsl.localhost\Ubuntu-24.04\home\me\sc2   # WSL folders work
@@ -61,14 +61,16 @@ folder with no project, the session is **Unfiled** (handle `unf`, such as `unf-s
 `ses project move SESSION --to HANDLE` files it. A Git repository nobody owns still gets
 a project of its own. `--role` is `sup`, `mgr`, `wrk` or `ses` (the default).
 
-### Cheap workers (`--cheap`, `--backend`)
+### Cheap workers (`claude-deepseek`, `claude-glm`)
 
-`ses new claude --cheap` starts Claude Code with every model tier (main, Haiku, Sonnet,
+`ses new claude-deepseek` starts Claude Code with every model tier (main, Haiku, Sonnet,
 Opus, subagents) on `deepseek/deepseek-v4.1-flash-1017` through OpenRouter. It tied for
 the top score in the December 14, 2026 agentic-coding benchmark at about $0.0035 a task.
-`--backend glm` uses the Z.ai GLM Coding Plan (`glm-5.3-flash`); `--model` picks another
+`claude-glm` uses the Z.ai GLM Coding Plan (`glm-5.3-flash`); `--model` picks another
 model on the chosen backend. Use these for workers and helpers; main sessions stay on the
-subscriptions.
+subscriptions. The names work wherever a harness is chosen:
+`ses team up --harness claude-deepseek`, `ses layout lego:wrk --harness claude-deepseek`.
+The sessions themselves are Claude sessions and list as such, with the tag below.
 
 - The key (`OPENROUTER_API_KEY` or `ZAI_GLM_API_KEY`) is read from DevSecrets into the
   launched process's environment only. The subscription login is bypassed for that

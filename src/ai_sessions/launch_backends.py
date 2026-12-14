@@ -45,6 +45,22 @@ def backends(tool) -> dict:
     return dict(found) if isinstance(found, dict) else {}
 
 
+def variants() -> dict[str, tuple[str, str]]:
+    """Harness names that pick a backend, such as claude-deepseek: name -> (tool, backend)."""
+    from .registry import REGISTRY
+
+    found = {}
+    for adapter in REGISTRY.adapters():
+        for backend in backends(adapter.name):
+            found[f"{adapter.name}-{backend}"] = (adapter.name, backend)
+    return found
+
+
+def split(name) -> tuple[str, str | None]:
+    """``claude-deepseek`` -> (``claude``, ``deepseek``); a plain harness -> (name, None)."""
+    return variants().get(name, (name, None))
+
+
 def spec_for(tool, name) -> dict:
     found = backends(tool)
     if name not in found:
@@ -128,7 +144,7 @@ def environment(tool, record, *, check=True) -> dict[str, str]:
         if listed is not None and model not in listed:
             raise BackendError(
                 f"{spec['title']} no longer lists {model}. Choose another backend "
-                "(--backend glm) or name a model with --model; nothing was started."
+                "(such as claude-glm) or name a model with --model; nothing was started."
             )
     token = _secret(spec["secret"])
     if check and spec.get("credits_url"):
