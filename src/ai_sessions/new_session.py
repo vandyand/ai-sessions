@@ -110,6 +110,8 @@ _number: int | None = None
 # Set by `sessions new --description`: shown beside the handle in session lists.
 _description: str | None = None
 _described: set[str] = set()
+# Set by `sessions new --backend/--cheap`: {"backend", "model"} remembered per session.
+_backend: dict | None = None
 
 
 # Sessions started with their handle as the native name: session ID -> handle.
@@ -121,6 +123,13 @@ def _remember(item, tool, pid, started, restart_error, launch_key=None):
 
     _assign(item)
     _describe(item)
+    if _backend is not None:
+        from .launch_backends import remember as remember_backend
+
+        try:
+            remember_backend(tool, item.session_id, _backend)
+        except OSError as error:
+            print(f"sessions: could not record the backend: {error}", file=sys.stderr)
     handle = _prenamed.get(item.session_id)
     if handle and not item.named:
         # The harness has the name before its transcript exists to show it.
@@ -533,8 +542,23 @@ def with_launch_mode(adapter, arguments, config=None):
     return [*config.mode_args(adapter.name, adapter=adapter), *arguments]
 
 
-def run(tool, arguments, *, config=None, seeded=None, model=None, supervisor_directory=None):
+def run(
+    tool,
+    arguments,
+    *,
+    config=None,
+    seeded=None,
+    model=None,
+    supervisor_directory=None,
+    backend=None,
+):
     adapter = REGISTRY.get(tool)
+    from . import launch_backends
+
+    if backend is None and seeded is not None:
+        backend = launch_backends.recorded(tool, seeded.session_id)
+    # Checked and loaded once, before anything starts; reapplied on each restart.
+    backend_env = launch_backends.environment(tool, backend) if backend else {}
     native_client = native_clients.for_tool(tool)
     if isinstance(adapter.native_executable, Unsupported) or isinstance(
         adapter.current_session, Unsupported
@@ -594,6 +618,7 @@ def run(tool, arguments, *, config=None, seeded=None, model=None, supervisor_dir
         env = dict(
             os.environ if rules_env is None else rules_env, AI_SESSIONS_LAUNCH_KEY=launch_key
         )
+        env.update(backend_env)
         with ExitStack() as rule_resources, ExitStack() as resources:
             attach_rules(adapter, argv, seeded, rule_resources)
             from .folder_trust import trust_launch
@@ -707,6 +732,8 @@ examples:
   ses project list                         see project handles and their folders
   ses new project inference                register the current folder as a project
   ses new claude --project lego            new Claude session in lego's folder (lego-ses-N)
+  ses new claude -p lego --role wrk --cheap   Claude Code worker on DeepSeek via OpenRouter
+  ses new claude -p lego --role wrk --backend glm   on the Z.ai GLM Coding Plan
   ses new codex -p lego --role wrk         new Codex worker (lego-wrk-N)
   ses new claude -p lego -d "pricing research"   with a description shown in lists
   ses new opencode -p inference --role wrk --model openrouter/qwen/qwen4-35b-a3b
@@ -769,8 +796,25 @@ def main(argv=None):
         metavar="MODEL",
         help="select the model for the new session (OpenCode uses PROVIDER/MODEL[#VARIANT])",
     )
+    parser.add_argument(
+        "--backend",
+        metavar="NAME",
+        help="run on another model provider with the provider's key from DevSecrets "
+        "(claude: deepseek via OpenRouter, glm via the Z.ai GLM Coding Plan); "
+        "--model then picks that provider's model",
+    )
+    parser.add_argument(
+        "--cheap",
+        action="store_true",
+        help="an inexpensive worker: the same as --backend deepseek",
+    )
+    parser.add_argument(
+        "--allow-client-repo",
+        action="store_true",
+        help="allow a backend in a client repository (contracting); only with Andrew's approval",
+    )
     args = parser.parse_args(raw)
-    global _assignment, _number, _description
+    global _assignment, _number, _description, _backend
     try:
         if args.role and not args.project:
             raise ValueError("--role needs --project.")
@@ -782,6 +826,9 @@ def main(argv=None):
         if args.description is not None and not args.description.strip():
             raise ValueError("--description needs some text.")
         _description = args.description.strip() if args.description else None
+        if args.cheap and args.backend:
+            raise ValueError("Choose --cheap or --backend, not both.")
+        backend_name = "deepseek" if args.cheap else args.backend
         if args.project:
             from .handles import HandleStore
             from .handles_cli import find_project, project_folder_for
@@ -809,7 +856,26 @@ def main(argv=None):
                     )
                 os.chdir(directory)
                 print(f"sessions: starting in {project['handle']} ({directory})", file=sys.stderr)
-        return run(args.tool, native, **({"model": args.model} if args.model is not None else {}))
+        options = {"model": args.model} if args.model is not None else {}
+        if backend_name:
+            from . import launch_backends
+
+            if args.model is None and any(
+                arg in ("--model", "-m") or arg.startswith("--model=") for arg in native
+            ):
+                raise ValueError("With --backend, choose the model with --model before --.")
+            _backend = launch_backends.prepare(
+                args.tool,
+                backend_name,
+                model=args.model,
+                cwd=os.getcwd(),
+                allow_client=args.allow_client_repo,
+            )
+            title = launch_backends.spec_for(args.tool, backend_name)["title"]
+            _description = f"[{launch_backends.tag(_backend)}] {_description or title}"
+            options = {"backend": _backend}
+            print(f"sessions: running on {title} ({_backend['model']})", file=sys.stderr)
+        return run(args.tool, native, **options)
     except (OSError, ValueError) as error:
         print(f"sessions: {error}", file=sys.stderr)
         return 2

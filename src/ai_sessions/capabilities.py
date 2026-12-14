@@ -306,6 +306,10 @@ class HarnessAdapter:
     trust_folders: object = None
     # Reads the session a transcript was forked from (an account copy keeps its handle).
     forked_from: object = None
+    # Other model providers the harness can run on ({name: spec}), and the
+    # environment that points one launch at a provider (see launch_backends).
+    launch_backends: object = None
+    backend_environment: object = None
     publish_name: PublishNameHook | Unsupported = Unsupported("rename is not supported")
     inspect_liveness: LivenessHook | Unsupported = Unsupported("liveness is not installed")
     prepare_target: PrepareTargetHook | Unsupported = Unsupported(

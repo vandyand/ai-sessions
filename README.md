@@ -43,6 +43,8 @@ ses new claude --project lego                      # new Claude session: lego-se
 ses new codex -p lego --role wrk                   # new Codex worker: lego-wrk-N
 ses new opencode -p lego --role wrk --model openrouter/qwen/qwen4-35b-a3b
 ses new grok -p lego -- --permission-mode bypassPermissions   # native options after --
+ses new claude -p lego --role wrk --cheap         # Claude Code worker on DeepSeek (OpenRouter)
+ses new claude -p lego --role wrk --backend glm   # Claude Code worker on the Z.ai GLM plan
 ses list lego                                      # the project's sessions
 ses project find starcraft                         # which project is that session in?
 ses project add sc2 --directory \\wsl.localhost\Ubuntu-24.04\home\me\sc2   # WSL folders work
@@ -58,6 +60,29 @@ projects own the folder, or none does and it is not a Git repository, or it is y
 folder with no project, the session is **Unfiled** (handle `unf`, such as `unf-ses-3`);
 `ses project move SESSION --to HANDLE` files it. A Git repository nobody owns still gets
 a project of its own. `--role` is `sup`, `mgr`, `wrk` or `ses` (the default).
+
+### Cheap workers (`--cheap`, `--backend`)
+
+`ses new claude --cheap` starts Claude Code with every model tier (main, Haiku, Sonnet,
+Opus, subagents) on `deepseek/deepseek-v4.1-flash-1017` through OpenRouter. It tied for
+the top score in the December 14, 2026 agentic-coding benchmark at about $0.0035 a task.
+`--backend glm` uses the Z.ai GLM Coding Plan (`glm-5.3-flash`); `--model` picks another
+model on the chosen backend. Use these for workers and helpers; main sessions stay on the
+subscriptions.
+
+- The key (`OPENROUTER_API_KEY` or `ZAI_GLM_API_KEY`) is read from DevSecrets into the
+  launched process's environment only. The subscription login is bypassed for that
+  process alone.
+- The backend is remembered per session (no secret stored), so `ses open`, `sesres` and
+  workspace restores reopen it on the same backend.
+- Before launch, the pinned model must still be listed by OpenRouter; if it was retired,
+  the launch is refused rather than switched to another build. A balance under $5 prints
+  a warning.
+- Client repositories (any folder under `contracting`) are refused unless you pass
+  `--allow-client-repo`.
+- Lists show a `[deepseek-1017]` or `[glm-5.3-flash]` tag in the description.
+- Claude Code's own cost figures price these runs as Anthropic models and are wrong; use
+  OpenRouter's activity page.
 
 Managed OpenCode sessions require OpenCode 2. The `--model` selection is saved
 on the new conversation. See [OpenCode in ai-sessions](docs/OPENCODE_PARITY.md).
