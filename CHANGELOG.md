@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.64.22 — 2026-12-14
+
+- `ses team up [SESSION]` makes a session its project's supervisor and opens its team. Typed inside the session (`! ses team up`), the session keeps its pane and the Desk, Desk view and workers open beside it; named from a shell, the team opens as a layout column. `--workers N`, `--no-desk`, `--harness`, `--project` and `--dry-run` adjust it.
+- `ses new --description TEXT` (`-d`) records what a session is for; lists show it beside the handle, and later retitles do not replace it.
+- A Claude account copy ("copy to … and continue") keeps the original session's handle instead of taking a new one, and Desks follow each watched handle to its newest session on every refresh, so a Desk no longer watches a transcript that stopped changing.
+
 ## 3.64.21 — 2026-12-14
 
 - Usage, balance and other Colab/Modal state files now use the retrying atomic writer, so a controller reading usage no longer crashes with WinError 32 while another process writes the same file.
