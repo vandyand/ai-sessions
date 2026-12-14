@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -248,6 +249,37 @@ class ColabCase(unittest.TestCase):
         self.assertFalse(_pid_alive(status["pid"]))
 
 
+class LedgerTests(ColabCase):
+    def test_ledger_update_retries_transient_file_sharing_error(self):
+        colab_provider.ledger_update("first", pool="colab")
+        replace = os.replace
+        replaced = False
+
+        def replace_once_blocked(source, target):
+            nonlocal replaced
+            if Path(target).name == "colab_ledger.json" and not replaced:
+                replaced = True
+                raise PermissionError(13, "Another process has the ledger open")
+            return replace(source, target)
+
+        with patch("os.replace", side_effect=replace_once_blocked):
+            colab_provider.ledger_update("second", pool="colab-b")
+
+        self.assertTrue(replaced)
+        self.assertEqual(
+            colab_provider.ledger(), {"first": {"pool": "colab"}, "second": {"pool": "colab-b"}}
+        )
+
+    def test_concurrent_ledger_updates_keep_every_row(self):
+        job_ids = [f"job-{index}" for index in range(12)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(
+                pool.map(lambda job_id: colab_provider.ledger_update(job_id, pool="colab"), job_ids)
+            )
+
+        self.assertEqual(colab_provider.ledger(), {job_id: {"pool": "colab"} for job_id in job_ids})
+
+
 class AllocationRetryTests(ColabCase):
     def fail(self, gpu, pool_dir=""):
         folder = self.fake_dir / pool_dir if pool_dir else self.fake_dir
@@ -280,6 +312,27 @@ class AllocationRetryTests(ColabCase):
         log = (self.work("r1") / "output.log").read_text(encoding="utf-8")
         self.assertIn("HTTP 503", log)  # both attempts' output kept
         self.assertIn("hello from fake colab", log)
+
+    def test_status_poll_preserves_fallback_from_profile_b(self):
+        self.fail("L4", "sessions-b")
+        (self.fake_dir / "sessions-b" / "balance.json").write_text("620", encoding="utf-8")
+        code, out = self.run_cli(
+            "start", "--where", "colab", "--gpu-type", "L4", "--minutes", "2",
+            "--mem", "1G", "--command", "nvidia-smi", "--name", "status-retry",
+        )  # fmt: skip
+        self.assertEqual(code, 0, out)
+        self.tick()
+        self.assertEqual(store.load()["status-retry"].machine, "colab-b")
+        self.wait_exit("status-retry")
+
+        code, out = self.run_cli("status", "status-retry", "--json")
+        self.assertEqual(code, 0, out)
+        report = json.loads(out)[0]
+        assert report["state"] == "running", report
+
+        job = self.drive("status-retry")
+        assert (job.state, job.machine, job.alloc_retries) == ("done", "colab", 1), job.reason
+        self.assertEqual(job.avoid, ["colab-b"])
 
     def test_pinned_pool_stays_and_tries_next_gpu_type(self):
         self.fail("T4")

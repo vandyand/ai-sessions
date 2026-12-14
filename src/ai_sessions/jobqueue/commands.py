@@ -751,6 +751,10 @@ def refresh_job(job: store.Job, call=remote.call) -> store.Job:
     if host is None:
         return job
     status = call(host, "status", {"ids": [job.id]}).get(job.id, {})
+    if status.get("retry") == "allocation":
+        # The dispatcher or foreground run owns allocation retries. Recording the
+        # provider's attempt as a final job state here would prevent the retry.
+        return store.load().get(job.id, job)
     with store.transaction() as jobs:
         dispatcher.apply_status(jobs[job.id], status)
         if jobs[job.id].state == "running":

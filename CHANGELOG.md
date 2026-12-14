@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.64.21 — 2026-12-14
+
+- Cloudwork status checks preserve Colab allocation retries, and concurrent ledger updates preserve each job's CU record.
+- Cloudwork help lists `colab-a` for the default profile and `colab-b` for profile b.
+
 ## 3.64.20 — 2026-12-13
 
 - Projects can assign the researcher role (`rch`). Researcher handles have their own numbering, onboarding guidance, and Desk team coverage.

@@ -799,7 +799,7 @@ def build_parser() -> argparse.ArgumentParser:
         "free machine has); or a machine name from `cloudwork machines`: local, elite, pro, "
         "hetzner-1, hetzner-2, colab-b or modal (paid). A paid provider kind (colab, modal) "
         "means any of its pools: --where colab takes the Colab pool with the most units above "
-        "its floor; --where colab-b pins that account",
+        "its floor. Use --where colab-a for the default profile or colab-b for profile b.",
     )
     q.add_argument(
         "--command",
@@ -928,7 +928,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WHERE",
         help="local = this PC (default), auto = wherever it can start soonest, or a machine "
         "name from `cloudwork machines` (colab, modal = paid GPUs; --where colab means any "
-        "Colab pool, --where colab-b pins one). Elsewhere than local it runs in "
+        "Colab pool, colab-a pins the default profile, and colab-b pins profile b). "
+        "Elsewhere than local it runs in "
         "that machine's own "
         "environment, in its job folder",
     )
