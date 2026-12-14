@@ -41,6 +41,19 @@ def test_project_starts_in_its_folder_and_files_the_session(tmp_path, monkeypatc
     new_session._assignment = None
 
 
+def test_researcher_long_role_is_accepted_and_normalized(tmp_path, monkeypatch):
+    store = Store([{"handle": "lego", "directory": str(tmp_path), "session_count": 0}])
+    monkeypatch.setattr("ai_sessions.handles.HandleStore", lambda *a, **k: store)
+    def fake_run(tool, native):
+        new_session._assign(SimpleNamespace(session_id="researcher"))
+        return 0
+
+    with patch.object(new_session, "run", side_effect=fake_run):
+        assert new_session.main(["codex", "-p", "lego", "--role", "researcher"]) == 0
+    assert store.assign.call_args.kwargs == {"role": "researcher"}
+    new_session._assignment = None
+
+
 def test_unknown_project_and_role_without_project_are_refused(monkeypatch, capsys):
     monkeypatch.setattr("ai_sessions.handles.HandleStore", lambda *a, **k: Store([]))
     with patch.object(new_session, "run") as run:

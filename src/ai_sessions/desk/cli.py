@@ -55,7 +55,7 @@ QUIET_SECONDS = 6 * 3600
 
 
 def team_references(store, name) -> list[str]:
-    """Workers and managers in the supervisor's project, as native session IDs."""
+    """Team-role sessions in the supervisor's project, as native session IDs."""
     from ..handles import HandleStore
 
     snapshot = store.get(name)
@@ -70,7 +70,7 @@ def team_references(store, name) -> list[str]:
         {
             handle
             for handle in labels.values()
-            if handle.startswith(project + "-") and handle.split("-")[-2] in ("wrk", "mgr")
+            if handle.startswith(project + "-") and handle.split("-")[-2] in ("wrk", "rch", "mgr")
         }
     )
     found = []

@@ -84,6 +84,8 @@ _ROLES = {
     "worker": "wrk",
     "helper": "wrk",
     "wrk": "wrk",
+    "researcher": "rch",
+    "rch": "rch",
     "session": "session",
     "ses": "session",
     "desk": "desk",
@@ -113,7 +115,9 @@ def _role(item):
         return "sup", 1
     match = (
         re.search(
-            r"\b(supervisor|manager|worker|helper|sup|mgr|wrk)\b[\s_#:-]*(\d+)?", item.title, re.I
+            r"\b(supervisor|manager|worker|helper|researcher|sup|mgr|wrk|rch)\b[\s_#:-]*(\d+)?",
+            item.title,
+            re.I,
         )
         if item.named
         else None

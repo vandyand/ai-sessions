@@ -279,6 +279,13 @@ def test_n_starts_a_new_session_with_harness_and_role(folders, tmp_path):
     assert tool == "claude"
 
 
+def test_project_view_exposes_researcher_role():
+    from ai_sessions.projects_view import ROLE_LABELS, ROLES
+
+    assert "rch" in ROLES
+    assert ROLE_LABELS["rch"] == "rch — a researcher"
+
+
 def test_new_session_runs_ses_new_with_the_launch_mode(capsys):
     config = SimpleNamespace(mode_args=lambda tool: ["--danger"])
     assert start_project_session("grok", "sc2", "wrk", config, True) == 0

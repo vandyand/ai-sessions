@@ -69,6 +69,25 @@ def test_team_sources_can_be_added_and_removed(tmp_path, monkeypatch):
     assert {s["role"] for s in snapshot["sources"][1:]} == {"team"}
     snapshot = cli.edit_sources(store, "demo", remove=["wrk-1"])
     assert [s["session_id"] for s in snapshot["sources"]] == ["sup", "wrk-2"]
+
+
+def test_team_references_include_researchers_by_exact_role(monkeypatch):
+    class FakeHandles:
+        def display_handles(self):
+            return {
+                "codex:sup": "lego-sup-1",
+                "codex:worker": "lego-wrk-1",
+                "codex:researcher": "lego-rch-1",
+                "codex:manager": "lego-mgr-1",
+                "codex:session": "lego-session-1",
+            }
+
+        def current_key(self, handle):
+            return type("Key", (), {"tool": "codex", "session_id": handle.split("-")[-2]})()
+
+    monkeypatch.setattr("ai_sessions.handles.HandleStore", FakeHandles)
+    store = type("Store", (), {"get": lambda self, name: {"sources": [{"tool": "codex", "session_id": "sup"}]}})()
+    assert cli.team_references(store, "demo") == ["codex:mgr", "codex:rch", "codex:wrk"]
     with pytest.raises(ValueError):
         cli.edit_sources(store, "demo", remove=["nobody"])
 

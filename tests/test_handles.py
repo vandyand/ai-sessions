@@ -40,6 +40,25 @@ def test_defaults_stable_and_aliases(store):
     assert store.lookup_members(c.handle) == store.lookup_members("elev-ses")
 
 
+def test_researcher_role_allocates_and_survives_reopen(store):
+    researcher = item("researcher", "Researcher")
+    store.add_project("q", str(store.path.parent / "research"))
+    store.assign(researcher, "q", role="researcher", number=3)
+
+    reopened = HandleStore(store.path)
+    key = NativeKey("test", "researcher", store.path.parent)
+    assert researcher.handle == "q-rch-3"
+    assert researcher.session_role == "rch"
+    assert reopened.metadata_for([key])[key]["handle"] == "q-rch-3"
+
+
+def test_researcher_title_is_inferred_as_rch(store):
+    researcher = item("researcher-title", "Researcher 2")
+    store.ensure([researcher])
+    assert researcher.handle == "elev-rch-2"
+    assert researcher.session_role == "rch"
+
+
 def test_rename_edits_and_reservations(store):
     a = item("a")
     store.ensure([a])

@@ -34,11 +34,12 @@ TOPICS = (
     "types",
     "commands",
 )
-ROLES = ("wrk", "mgr", "sup", "desk", "ses")
+ROLES = ("wrk", "rch", "mgr", "sup", "desk", "ses")
 TYPES = ("build", "research", "explore")
 ROLE_NAMES = {
     "worker": "wrk",
     "helper": "wrk",
+    "researcher": "rch",
     "manager": "mgr",
     "supervisor": "sup",
     "session": "ses",
@@ -231,10 +232,10 @@ def _labels() -> dict[str, str]:
 
 
 def team_handles(project: str, labels: dict[str, str] | None = None) -> list[str]:
-    """The project's team handles (desk, sup, mgr, wrk), lowest numbers first."""
+    """The project's team handles (desk, sup, mgr, wrk, rch), lowest numbers first."""
     labels = _labels() if labels is None else labels
     prefix = project.casefold() + "-"
-    rank = {"desk": 0, "sup": 1, "mgr": 2, "wrk": 3}
+    rank = {"desk": 0, "sup": 1, "mgr": 2, "wrk": 3, "rch": 4}
     rows = []
     for label in set(labels.values()):
         parts = str(label).rsplit("-", 2)
@@ -379,7 +380,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--role",
         "-r",
         metavar="R",
-        help="your role: wrk, mgr, sup, desk or ses; adds that role's loop",
+        help="your role: wrk, rch, mgr, sup, desk or ses; adds that role's loop",
     )
     parser.add_argument(
         "--type",
