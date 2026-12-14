@@ -304,6 +304,8 @@ class HarnessAdapter:
     no_question_args: tuple[str, ...] = ()
     # Records "trusted" for folders in the harness's own trust file before a launch.
     trust_folders: object = None
+    # Reads the session a transcript was forked from (an account copy keeps its handle).
+    forked_from: object = None
     publish_name: PublishNameHook | Unsupported = Unsupported("rename is not supported")
     inspect_liveness: LivenessHook | Unsupported = Unsupported("liveness is not installed")
     prepare_target: PrepareTargetHook | Unsupported = Unsupported(

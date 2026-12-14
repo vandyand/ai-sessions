@@ -127,26 +127,22 @@ def _role(item):
 
 # Title-history marker for a description the person chose (ses new --description).
 EXPLICIT_DESCRIPTION = "\x00description"
-_FORK_MARK = '"forkedFrom":{"sessionId":"'
-_FORK_SCAN = 256 * 1024
 
 
 def _forked_from(item) -> str:
-    """The session a Claude transcript was forked from, read from its first records."""
-    if item.tool != "claude" or not getattr(item, "storage", ""):
+    """The session ``item`` was forked from, when its harness records one."""
+    if not getattr(item, "storage", ""):
         return ""
+    from .registry import REGISTRY
+
     try:
-        with open(item.storage, "rb") as handle:
-            head = handle.read(_FORK_SCAN).decode("utf-8", "replace")
-    except OSError:
+        reader = getattr(REGISTRY.get(item.tool), "forked_from", None)
+    except (KeyError, ValueError):
         return ""
-    start = head.find(_FORK_MARK)
-    if start < 0:
+    if not callable(reader):
         return ""
-    start += len(_FORK_MARK)
-    end = head.find('"', start)
-    parent = head[start:end] if end > start else ""
-    return parent if parent and parent != item.session_id else ""
+    parent = reader(item.storage) or ""
+    return parent if parent != item.session_id else ""
 
 
 def _default_handle(project, role, number):
