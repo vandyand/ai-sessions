@@ -125,6 +125,26 @@ def _role(item):
     return (_ROLES[match[1].lower()], max(1, int(match[2] or 1))) if match else ("session", 1)
 
 
+# Title-history marker for a description the person chose (ses new --description).
+EXPLICIT_DESCRIPTION = "\x00description"
+
+
+def _forked_from(item) -> str:
+    """The session ``item`` was forked from, when its harness records one."""
+    if not getattr(item, "storage", ""):
+        return ""
+    from .registry import REGISTRY
+
+    try:
+        reader = getattr(REGISTRY.get(item.tool), "forked_from", None)
+    except (KeyError, ValueError):
+        return ""
+    if not callable(reader):
+        return ""
+    parent = reader(item.storage) or ""
+    return parent if parent != item.session_id else ""
+
+
 def _default_handle(project, role, number):
     component = "ses" if role == "session" else role
     return f"{project}-{component}-{number}"
@@ -586,6 +606,12 @@ class HandleStore:
                     ).fetchall()
                     if len(rows) == 1:
                         owner = rows[0][0]
+                if not owner:
+                    # A Claude account copy ("copy to <account> and continue") is a fork with a
+                    # new ID; it continues the same handle instead of taking a new one.
+                    parent = _forked_from(item)
+                    if parent:
+                        owner = self._owner(connection, native_key(item.tool, parent))
                 fresh = not owner
                 if fresh:
                     owner = uuid.uuid4().hex
@@ -944,7 +970,12 @@ class HandleStore:
                 "WHERE logical_id=? ORDER BY at,rowid",
                 (owner,),
             ).fetchall()
-        return [{"at": row[0], "from": row[1], "to": row[2]} for row in rows]
+        return [
+            {"at": row[0], "from": row[1], "to": row[2]}
+            if row[2] != EXPLICIT_DESCRIPTION
+            else {"at": row[0], "description": row[1]}
+            for row in rows
+        ]
 
     def descriptions(self):
         """(tool, session_id) -> the latest title each session had before a handle replaced it.
@@ -969,10 +1000,16 @@ class HandleStore:
             ).fetchall()
         set_titles: dict[str, set[str]] = {}
         described: dict[str, str] = {}
+        chosen: dict[str, str] = {}
         for owner, old, new in rows:
+            if new == EXPLICIT_DESCRIPTION:
+                # `ses new --description` (or a later explicit one) outranks retitles.
+                chosen[owner] = old
+                continue
             if old and old not in set_titles.get(owner, ()):
                 described[owner] = old
             set_titles.setdefault(owner, set()).add(new)
+        described.update(chosen)
         return {
             (tool, session_id): described[owner]
             for tool, session_id, owner in members

@@ -7480,6 +7480,10 @@ def _main(argv: list[str] | None = None) -> int:
         return identify(raw[1:])
     if raw and raw[0] == "detach":
         return detach_main(raw[1:])
+    if raw and raw[0] == "team":
+        from .team_up import dispatch as team_main
+
+        return team_main(raw[1:])
     if raw and raw[0] == "layout":
         from .layout import main as layout_main
 

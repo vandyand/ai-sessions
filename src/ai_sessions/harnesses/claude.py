@@ -1219,6 +1219,25 @@ def _session_owner(ref: NativeRef) -> tuple[str, str] | None:
     return None
 
 
+_FORK_MARK = '"forkedFrom":{"sessionId":"'
+_FORK_SCAN = 256 * 1024
+
+
+def forked_from(storage: str) -> str:
+    """The session a transcript was forked from (account copy, /branch), from its first records."""
+    try:
+        with open(storage, "rb") as handle:
+            head = handle.read(_FORK_SCAN).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    start = head.find(_FORK_MARK)
+    if start < 0:
+        return ""
+    start += len(_FORK_MARK)
+    end = head.find('"', start)
+    return head[start:end] if end > start else ""
+
+
 def guard_resume_account(ref: NativeRef, environment: Mapping[str, str] | None = None) -> None:
     """Keep Claude from silently copying a saved session into a different login."""
     owner = _session_owner(ref)
@@ -1330,6 +1349,7 @@ ADAPTER = HarnessAdapter(
     native_executable=native_executable,
     current_session=current_session,
     guard_resume=guard_resume_account,
+    forked_from=forked_from,
     restart_discard_options=(
         "--resume",
         "-r",

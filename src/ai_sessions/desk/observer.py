@@ -835,6 +835,65 @@ def _refresh(store, name, *, runner=None, stop=None):
         return _export_snapshot(store, name, failed)
 
 
+def follow_handles(store, name, *, handles=None, catalog=None):
+    """Point each watched source at the newest session behind its handle.
+
+    A session that continues under a new native ID (a Claude account copy, a restart in
+    another harness) joins the same handle; the desk follows it instead of watching a
+    transcript that no longer changes. Returns the sources that moved.
+    """
+    from ..handles import HandleStore
+    from ..references import NativeKey
+
+    snapshot = store.get(name)
+    handles = handles or HandleStore()
+    keys = {
+        i: NativeKey(s["tool"], s["session_id"], s.get("home", ""))
+        for i, s in enumerate(snapshot["sources"])
+        if s.get("home")
+    }
+    meta = handles.metadata_for(keys.values())
+    moved = {}
+    for i, key in keys.items():
+        row = meta.get(key)
+        if not row:
+            continue
+        try:
+            current = handles.current_key(row["handle"])
+        except ValueError:
+            continue
+        if current is None or (current.tool, current.session_id) == (key.tool, key.session_id):
+            continue
+        moved[i] = current
+    if not moved:
+        return {}
+    if catalog is None:
+        from ..app import load_session_catalog, load_sessions
+
+        catalog = load_session_catalog() or load_sessions()
+    by_key = {(item.tool, item.session_id): item for item in catalog}
+    sources = [dict(s) for s in snapshot["sources"]]
+    for i, current in list(moved.items()):
+        item = by_key.get((current.tool, current.session_id))
+        if item is None or not item.storage or getattr(item, "compressed", False):
+            del moved[i]
+            continue
+        sources[i] = dict(
+            sources[i],
+            tool=item.tool,
+            session_id=item.session_id,
+            storage=str(Path(item.storage).resolve()),
+            home=current.home,
+            title=item.title,
+        )
+    if 0 in moved:
+        primary = {k: v for k, v in sources[0].items() if k != "role"}
+        snapshot = store.update_primary_source(name, snapshot["revision"], primary)
+    if any(i > 0 for i in moved):
+        store.set_team_sources(name, sources[1:])
+    return moved
+
+
 def refresh(
     store,
     name,
@@ -845,6 +904,11 @@ def refresh(
     context_runner=None,
     force_details=False,
 ):
+    try:
+        follow_handles(store, name)
+    except Exception:
+        # Following moved sessions is best effort; the briefing still runs on what it has.
+        pass
     result = _refresh(store, name, runner=runner, stop=stop)
     # Only explicit refresh requests or injected runners prepare background details;
     # a failed core synthesis skips unrelated enrichment.

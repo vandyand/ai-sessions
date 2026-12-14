@@ -870,3 +870,39 @@ def test_desk_conversation_joins_its_supervisors_project(store, tmp_path, monkey
     (desks / "unknown-desk").mkdir()
     store.ensure([other])
     assert other.project_handle != "elev"
+
+
+def test_claude_account_copy_keeps_the_parent_handle(store, tmp_path):
+    parent = Session("claude", "old-sup", "Supervisor", ELEVATOR["cwd"], 1, 1, "", True, "")
+    store.ensure([parent])
+    transcript = tmp_path / "new-sup.jsonl"
+    transcript.write_text(
+        '{"type":"session-owner","sessionId":"new-sup"}\n'
+        '{"parentUuid":null,"forkedFrom":{"sessionId":"old-sup","messageUuid":"m1"},'
+        '"sessionId":"new-sup"}\n',
+        encoding="utf-8",
+    )
+    copy = Session(
+        "claude", "new-sup", "Supervisor", ELEVATOR["cwd"], 2, 2, "", True, str(transcript)
+    )
+    store.ensure([copy])
+    assert copy.handle == parent.handle
+    assert store.current_key(parent.handle).session_id == "new-sup"
+
+
+def test_unforked_claude_session_takes_its_own_handle(store, tmp_path):
+    transcript = tmp_path / "plain.jsonl"
+    transcript.write_text('{"sessionId":"plain"}\n', encoding="utf-8")
+    plain = Session("claude", "plain", "Worker 4", ELEVATOR["cwd"], 1, 1, "", True, str(transcript))
+    store.ensure([plain])
+    assert plain.handle == "elev-wrk-4"
+
+
+def test_explicit_description_outranks_later_retitles(store):
+    from ai_sessions.handles import EXPLICIT_DESCRIPTION
+
+    s = item("described", "Worker 7")
+    store.ensure([s])
+    store.record_title(s, "pricing research", EXPLICIT_DESCRIPTION)
+    store.record_title(s, "Codex generated title", s.handle)
+    assert store.descriptions()[("test", "described")] == "pricing research"

@@ -69,6 +69,23 @@ worker count for the requested columns.
 Don't test layouts by opening panes in a window you are working in: use
 `--dry-run`, or `--new-window` and close only the window you opened.
 
+## Turn a session into a supervisor with a team (`ses team up`)
+
+Inside a running session, type `! ses team up`. The session becomes its project's
+supervisor (PROJECT-sup-N) and keeps its pane; the pane is split and the right half gets
+the Desk conversation and Desk view on top and two workers below. Missing workers are
+created (PROJECT-wrk-1, -2), existing ones reopen. From a plain shell,
+`ses team up HANDLE` does the same but opens the whole team, supervisor included, as a
+layout column.
+
+    ! ses team up                         supervise this session's project
+    ! ses team up --project aise --workers 3
+    ses team up lego-ses-4                from a shell
+    ses team up --dry-run                 show the plan, change nothing
+
+Workers use the session's own harness unless `--harness` says otherwise; `--no-desk`
+opens workers only.
+
 ## Reopen from Terminal's workspace menu
 
 Windows Terminal 1.26 or newer can remember named windows. ai-sessions supplies

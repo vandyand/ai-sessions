@@ -107,6 +107,9 @@ def _started(pid):
 _assignment: tuple[str, str | None, set[str]] | None = None
 # Set by `sessions new --number`: the handle number to claim (lego-wrk-5).
 _number: int | None = None
+# Set by `sessions new --description`: shown beside the handle in session lists.
+_description: str | None = None
+_described: set[str] = set()
 
 
 # Sessions started with their handle as the native name: session ID -> handle.
@@ -117,6 +120,7 @@ def _remember(item, tool, pid, started, restart_error, launch_key=None):
     from .detached import remember
 
     _assign(item)
+    _describe(item)
     handle = _prenamed.get(item.session_id)
     if handle and not item.named:
         # The harness has the name before its transcript exists to show it.
@@ -130,6 +134,21 @@ def _remember(item, tool, pid, started, restart_error, launch_key=None):
         restart_error=restart_error,
         new_launcher=True,
     )
+
+
+def _describe(item):
+    """Record --description as the session's description (lists show it beside the handle)."""
+    if not _description or item.session_id in _described:
+        return
+    _described.add(item.session_id)
+    from .handles import EXPLICIT_DESCRIPTION, HandleStore
+
+    try:
+        store = HandleStore()
+        store.ensure([item])
+        store.record_title(item, _description, EXPLICIT_DESCRIPTION)
+    except (OSError, ValueError) as error:
+        print(f"sessions: could not save the description: {error}", file=sys.stderr)
 
 
 def _assign(item, *, publish=True):
@@ -689,6 +708,7 @@ examples:
   ses new project inference                register the current folder as a project
   ses new claude --project lego            new Claude session in lego's folder (lego-ses-N)
   ses new codex -p lego --role wrk         new Codex worker (lego-wrk-N)
+  ses new claude -p lego -d "pricing research"   with a description shown in lists
   ses new opencode -p inference --role wrk --model openrouter/qwen/qwen4-35b-a3b
   ses new grok -p lego -- --permission-mode bypassPermissions
   ses project add lego --directory C:\\projects\\lego   register a folder first
@@ -739,12 +759,18 @@ def main(argv=None):
         help="handle number to claim, such as 5 for lego-wrk-5 (default: the next free one)",
     )
     parser.add_argument(
+        "--description",
+        "-d",
+        metavar="TEXT",
+        help="what the session is for; shown beside its handle in session lists",
+    )
+    parser.add_argument(
         "--model",
         metavar="MODEL",
         help="select the model for the new session (OpenCode uses PROVIDER/MODEL[#VARIANT])",
     )
     args = parser.parse_args(raw)
-    global _assignment, _number
+    global _assignment, _number, _description
     try:
         if args.role and not args.project:
             raise ValueError("--role needs --project.")
@@ -753,6 +779,9 @@ def main(argv=None):
         if args.model is not None and (not args.model or any(c.isspace() for c in args.model)):
             raise ValueError("--model needs a model identifier without spaces.")
         _number = args.number
+        if args.description is not None and not args.description.strip():
+            raise ValueError("--description needs some text.")
+        _description = args.description.strip() if args.description else None
         if args.project:
             from .handles import HandleStore
             from .handles_cli import find_project, project_folder_for

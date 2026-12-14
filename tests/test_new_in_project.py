@@ -245,3 +245,28 @@ def test_a_harness_that_ignores_the_name_is_named_after_launch(monkeypatch):
         store.assign.assert_not_called()
     finally:
         new_session._assignment = None
+
+
+def test_description_is_recorded_once_for_the_new_session(monkeypatch):
+    store = Mock()
+    monkeypatch.setattr("ai_sessions.handles.HandleStore", lambda *a, **k: store)
+    new_session._described.clear()
+
+    def fake_run(tool, native):
+        item = SimpleNamespace(session_id="d1", handle="x-ses-1", title="")
+        new_session._describe(item)
+        new_session._describe(item)
+        return 0
+
+    with patch.object(new_session, "run", side_effect=fake_run):
+        assert new_session.main(["claude", "--description", " pricing research "]) == 0
+    store.record_title.assert_called_once()
+    assert store.record_title.call_args.args[1] == "pricing research"
+    new_session._description = None
+
+
+def test_blank_description_is_refused(capsys):
+    with patch.object(new_session, "run") as run:
+        assert new_session.main(["claude", "-d", "  "]) == 2
+    run.assert_not_called()
+    assert "--description needs some text" in capsys.readouterr().err
