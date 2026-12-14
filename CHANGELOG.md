@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.20 — 2026-12-13
+
+- Projects can assign the researcher role (`rch`). Researcher handles have their own numbering, onboarding guidance, and Desk team coverage.
+
 ## 3.64.19 — 2026-12-13
 
 - `ses claude-auth ACCOUNT` opens Claude Code's subscription sign-in with the supplied Gmail name or email address.

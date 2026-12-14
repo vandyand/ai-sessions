@@ -730,7 +730,7 @@ def main(argv=None):
     parser.add_argument(
         "--role",
         choices=("sup", "mgr", "wrk", "rch", "researcher", "ses"),
-        help="team role for the session's handle, such as wrk or researcher for a project handle (default: ses)",
+        help="team role in the session handle, such as rch for lego-rch-2 (default: ses)",
     )
     parser.add_argument(
         "--number",

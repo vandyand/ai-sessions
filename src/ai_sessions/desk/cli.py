@@ -66,12 +66,9 @@ def team_references(store, name) -> list[str]:
     project = supervisor.rsplit("-", 2)[0] if supervisor.count("-") >= 2 else ""
     if not project:
         raise ValueError("the supervisor has no project handle; add team sessions by name")
+    team_prefixes = {f"{project}-{role}" for role in ("wrk", "rch", "mgr")}
     team = sorted(
-        {
-            handle
-            for handle in labels.values()
-            if handle.startswith(project + "-") and handle.split("-")[-2] in ("wrk", "rch", "mgr")
-        }
+        {handle for handle in labels.values() if handle.rpartition("-")[0] in team_prefixes}
     )
     found = []
     for handle in team:

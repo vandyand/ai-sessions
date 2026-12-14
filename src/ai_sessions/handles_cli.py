@@ -341,7 +341,9 @@ def main(argv=None):
     move.add_argument("sessions", nargs="+", metavar="SESSION", help="handle, slug or ID")
     move.add_argument("--to", required=True, metavar="PROJECT", help="project handle")
     move.add_argument(
-        "--role", choices=("sup", "mgr", "wrk", "rch", "researcher", "ses", "desk"), help="keep the role if omitted"
+        "--role",
+        choices=("sup", "mgr", "wrk", "rch", "researcher", "ses", "desk"),
+        help="keep the role if omitted",
     )
     rename = actions.add_parser(
         "rename",

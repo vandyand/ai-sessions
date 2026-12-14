@@ -44,6 +44,7 @@ def test_project_starts_in_its_folder_and_files_the_session(tmp_path, monkeypatc
 def test_researcher_long_role_is_accepted_and_normalized(tmp_path, monkeypatch):
     store = Store([{"handle": "lego", "directory": str(tmp_path), "session_count": 0}])
     monkeypatch.setattr("ai_sessions.handles.HandleStore", lambda *a, **k: store)
+
     def fake_run(tool, native):
         new_session._assign(SimpleNamespace(session_id="researcher"))
         return 0
