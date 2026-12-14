@@ -1,5 +1,95 @@
 # Changelog
 
+## 3.64.21 — 2026-12-14
+
+- Usage, balance and other Colab/Modal state files now use the retrying atomic writer, so a controller reading usage no longer crashes with WinError 32 while another process writes the same file.
+- Cloudwork status checks preserve Colab allocation retries, and concurrent ledger updates preserve each job's CU record.
+- Cloudwork help lists `colab-a` for the default profile and `colab-b` for profile b.
+
+## 3.64.20 — 2026-12-13
+
+- Projects can assign the researcher role (`rch`). Researcher handles have their own numbering, onboarding guidance, and Desk team coverage.
+
+## 3.64.19 — 2026-12-13
+
+- `ses claude-auth ACCOUNT` opens Claude Code's subscription sign-in with the supplied Gmail name or email address.
+- Layout cells such as `sup2` select the exact numbered supervisor and create that slot when it is missing.
+
+## 3.64.18 — 2026-12-13
+
+- From a pane with one recorded closed session, `ses --restart --codex` reopens that conversation in Codex. `ses open HANDLE --codex` selects the session by handle from any pane. Both commands also accept the other harness flags.
+
+## 3.64.15 — 2026-12-13
+
+- Workspace capture binds managed OpenCode panes by their verified launcher identity. `ses --reopen` and `ses --reattach` use that pane's Windows Terminal ID when it identifies one launch.
+
+## 3.64.14 — 2026-12-13
+
+- Managed Claude resumes check recorded transcript ownership before launching, preventing account-switch copies when reopening a saved session.
+- Layout panes retain their assigned terminal titles, and supervisor launches use their short handles as session names.
+
+## 3.64.13 — 2026-12-13
+
+- Switching harnesses with `sesres` resumes the conversation verified by the launcher, including in terminals without a saved pane identity.
+
+## 3.64.12 — 2026-12-13
+
+- Restored team panes wait for native launch registration before another pane can open the same session. Saved worker panes follow later handle renames.
+- An OpenCode supervisor's folder prompt is resolved only for the same filesystem directory.
+
+## 3.64.11 — 2026-12-13
+
+- A layout pane that creates a numbered worker or supervisor resumes the same team session when Windows Terminal restores the pane.
+
+## 3.64.10 — 2026-12-13
+
+- Managed OpenCode supervisors can reach their own ledger folder using native tools. OpenCode still checks read and edit permissions and honors explicit denials.
+- The OpenCode 2.5.1 source patch adds expandable peer-message previews in the terminal.
+
+## 3.64.9 — 2026-12-12
+
+- Cloudwork routes managed OpenCode jobs to compatible hosts and checks for `opencode run --standalone` before probing the Git remote.
+
+## 3.64.8 — 2026-12-12
+
+- Layouts can fill a registered spare pane while carrying `--harness`, `--model`, and `--workers` across all requested columns. Spares accept requests from their own installation.
+
+## 3.64.7 — 2026-12-12
+
+- Windows Terminal layout panes use the same ai-sessions installation as the layout launcher. Use `ses layout --harness opencode --model PROVIDER/MODEL` to select the model for newly created team conversations.
+
+## 3.64.6 — 2026-12-12
+
+- OpenCode's `ses new --model` accepts the native `PROVIDER/MODEL#VARIANT` format and verifies that OpenCode saved the variant.
+
+## 3.64.5 — 2026-12-12
+
+- Select the model for a new OpenCode worker with `ses new opencode --model PROVIDER/MODEL`. The native session retains the selection when reopened.
+
+## 3.64.4 — 2026-12-12
+
+- Cloudwork waits for the replacement dispatcher's version and PID before reporting readiness during an upgrade.
+
+## 3.64.3 — 2026-12-12
+
+- Decision Inbox Ask supports native OpenCode and Qwen with citations to exact Desk transcripts, bounded project file excerpts, and public search results. OpenCode decision evidence excludes staged reverts.
+
+## 3.64.2 — 2026-12-12
+
+- Desk wake can notify an opted-in managed OpenCode coordinator. It verifies acknowledgment in the exact native turn and preserves uncertain submissions for reconciliation.
+- Cloudwork applies the SSH timeout while writing the runner to the child's input. A stuck Pro load probe no longer holds the queue indefinitely.
+
+## 3.64.1 — 2026-12-12
+
+- Desk answer hints read typed replies from OpenCode supervisor and Desk sessions. Peer messages, recurring prompts, and reverted turns are excluded.
+- Desk review synthesis, decision details, answer hints, and clarification can use OpenCode with Qwen through OpenRouter. File-backed clarification uses the Desk's audited read-only project reader.
+
+## 3.64.0 — 2026-12-12
+
+- OpenCode 2 joins managed sessions. Use it for project workers, supervisors, Desk conversations, peer messaging, and recurring prompts. Discovery, bridge imports, and resume use the native session ID.
+- Cloudwork runs tasks with `--harness opencode --model PROVIDER/MODEL` and provisions Cuebook for enabled projects. Machine checks now report OpenCode availability.
+- Closed OpenCode 2 sessions can be compressed and restored. Deletion protects native and archived conversations that depend on the selected session.
+
 ## 3.63.1 — 2026-12-11
 
 - Queue: a machine call that times out now ends the whole ssh process tree and gives up waiting within seconds. Before, Python waited on the killed process's pipes with no limit, and one stuck ssh to pro froze the dispatcher for 30 minutes (no starts, stale "held" labels).

@@ -34,6 +34,7 @@ SYSTEM = (
     "If readiness is ready, missing_information MUST be empty; if needs_context it MUST list specific missing facts. "
     "If existing evidence and code cannot answer, set question_for_agent to the precise missing "
     "intent/history/context question; the app will consult the bound Desk conversation. "
+    "Set question_for_agent to null when the supplied evidence answers the question. "
     "Do not request another agent round if agent_reply is already supplied; explain remaining "
     "unknowns instead. Keep Overview/Review intact. Use plain words and Eastern Time."
 )
@@ -113,10 +114,11 @@ def clarify(store, name, job, stop=None, runner=None):
     with tempfile.TemporaryDirectory(prefix="desk-clarification-") as directory:
         audit = Path(directory) / "excerpts.json"
         config = None
+        project_reader = None
         from .read_context import Reader
 
         try:
-            Reader(snapshot["cwd"])
+            project_reader = Reader(snapshot["cwd"], audit)
             executable = Path(sys.executable)
             if sys.platform == "win32" and executable.with_name("pythonw.exe").exists():
                 executable = executable.with_name("pythonw.exe")
@@ -155,6 +157,7 @@ def clarify(store, name, job, stop=None, runner=None):
                 system=SYSTEM,
                 output_schema=schema,
                 read_context=config,
+                project_reader=project_reader,
             )
         )
         backend._check_stop(stop)

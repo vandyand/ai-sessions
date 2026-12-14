@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 
-TEAM_ROLES = frozenset({"wrk", "mgr", "sup", "desk"})
+TEAM_ROLES = frozenset({"wrk", "mgr", "sup", "desk", "rch"})
 
 STILL_ASK = (
     "spending money; deleting or overwriting data that cannot be recreated; changing live "

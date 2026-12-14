@@ -10,6 +10,8 @@ import time
 from functools import lru_cache, partial
 from pathlib import Path
 
+from ..harnesses.desk_observer import context_unit
+
 SCHEMA_VERSION = 1
 MAX_PER_PASS = 2
 ENRICHMENT_LEASE_SECONDS = 180  # Model timeout is 120s; leave bounded cleanup/validation slack.
@@ -523,7 +525,8 @@ def markdown_details(value):
         lines.append(
             "  "
             + safe(
-                f"{entry['tool']}:{entry['session_id']} bytes {entry['start']}..{entry['end']} "
+                f"{entry['tool']}:{entry['session_id']} "
+                f"{context_unit(entry['tool'])} {entry['start']}..{entry['end']} "
                 f"SHA256 {entry['digest']}"
             )
         )

@@ -148,6 +148,32 @@ class DeskLifetimeTests(unittest.TestCase):
 
 
 class DeskContextTests(unittest.TestCase):
+    def test_opencode_model_is_set_when_creating_the_desk_conversation(self):
+        from ai_sessions.desk.store import Store
+        from ai_sessions.model import NativeRef
+
+        model = "openrouter/qwen/qwen4-35b-a3b#low"
+        session_id = "ses_fixture"
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(root)
+            store.create(
+                "demo", [{"tool": "claude", "session_id": "ops", "storage": "fiction.jsonl"}], root
+            )
+            ref = NativeRef(session_id, str(Path(root) / "opencode.db"))
+            with (
+                patch("ai_sessions.desk.launch.create_id", return_value=session_id) as create,
+                patch("ai_sessions.harnesses.opencode_client.resolve_local", return_value=ref),
+                patch("ai_sessions.new_session.run", return_value=0) as run,
+            ):
+                self.assertEqual(launch.open_agent(store, "demo", "opencode", model=model), 0)
+                self.assertEqual(create.call_args.kwargs, {"model": model})
+                self.assertEqual(run.call_args.args[1][:2], ["--session", session_id])
+                self.assertEqual(run.call_args.kwargs, {})
+                self.assertEqual(launch.open_agent(store, "demo", "opencode", model="other/x"), 0)
+                create.assert_called_once()
+                self.assertEqual(run.call_args.args[1][:2], ["--session", session_id])
+                self.assertEqual(run.call_args.kwargs, {})
+
     def test_new_agent_does_not_inherit_supervisor_or_sender_identity(self):
         import os
 

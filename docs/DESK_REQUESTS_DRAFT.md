@@ -96,6 +96,8 @@ The sender checks the request revision again immediately before submission, but 
 change can still race the network call. The coordinator must check the current Desk
 record before acting on a notification.
 
+## Coordinator wake
+
 The experimental wake is opt-in and time-limited. `ses desk wake status DESK` shows
 its state; `ses desk wake pause DESK` prevents new submissions. An interrupted
 prepared reservation can be canceled with `ses desk wake recover-prepared DESK`
@@ -136,10 +138,13 @@ Use repeatable `--event-prefix` and `--task` arguments to constrain relevant cha
 and eligible tasks. The vault argument is a DevSecrets **name**, not its value.
 The initial cursor begins at the current stream position; existing history does not
 trigger a wake. The observer needs the same Windows user and an unlocked DevSecrets
-vault. The pilot currently supports loaded Codex coordinators only; it does not
-resume a coordinator whose client and daemon have unloaded it. Pausing prevents a
-new submission when recorded before dispatch, but cannot retract a turn already
-being sent or already accepted. Pause and final dispatch are serialized: a pause
+vault. Wake supports loaded Codex coordinators and OpenCode 2 coordinators opened
+through `ses` with messaging enabled. OpenCode binds the wake to the native
+database and launcher generation. Reconfigure after restarting that launcher.
+OpenCode checks that the session and its inbox are idle before sending. If a native
+prompt starts during admission, the wake can wait behind it in the OpenCode inbox.
+Pausing prevents a new submission when recorded before dispatch. A turn already
+being sent or already accepted may still run. Pause and final dispatch are serialized: a pause
 or coordinator change that encounters an in-flight dispatch waits or reports an
 error rather than claiming success first. Inspect wake status and the coordinator after a pause;
 older observers must be replaced to use this safeguard.

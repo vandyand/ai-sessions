@@ -6,9 +6,16 @@ import argparse
 import sys
 import time
 
-from ..harnesses.desk_support import WAKE_TOOL
+from ..harnesses.desk_support import wake_coordinator
 from .store import Store
-from .wake import CodexWakeRuntime, CuebookHTTP, CuebookTracker, WakeStore, _vault_token
+from .wake import (
+    CuebookHTTP,
+    CuebookTracker,
+    WakeStore,
+    _vault_token,
+    coordinator_source,
+    runtime_for,
+)
 
 
 def main(argv=None, *, store=None, start_observer=None):
@@ -54,20 +61,9 @@ def main(argv=None, *, store=None, start_observer=None):
         if args.action == "configure":
             if not 1 <= args.minutes <= 1440:
                 raise ValueError("duration must be between 1 and 1440 minutes")
-            source = next(
-                (item for item in snapshot["sources"] if item.get("role") == "supervisor"),
-                snapshot["sources"][0],
-            )
-            if source["tool"] != WAKE_TOOL:
-                raise ValueError("the wake pilot currently supports Codex coordinators only")
-            from ..harnesses.messaging_codex import _generation
-            from ..harnesses.messaging_rpc import codex_home
-
-            home = codex_home(source.get("home"))
-            generation = _generation(home)
-            if not generation:
-                raise ValueError("the coordinator runtime is unavailable")
-            runtime = CodexWakeRuntime(home, generation)
+            source = coordinator_source(snapshot)
+            coordinator = wake_coordinator(source)
+            runtime = runtime_for(coordinator)
             if runtime.observe(source["session_id"])["state"] == "unavailable":
                 raise ValueError("the coordinator session is not loaded")
             tracker = {
@@ -93,12 +89,11 @@ def main(argv=None, *, store=None, start_observer=None):
             wake.configure(
                 name,
                 source["session_id"],
-                generation,
                 expires_at=time.time() + args.minutes * 60,
-                home=str(home),
                 tracker=tracker,
                 baseline=latest["next"],
                 expected_coordinator_epoch=snapshot["coordinator_epoch"],
+                **coordinator,
             )
             if start_observer is None:
                 from .runtime import ensure_observer
@@ -126,7 +121,7 @@ def main(argv=None, *, store=None, start_observer=None):
                 raise ValueError("submitted turn changed; check status again")
             from ..harnesses.messaging_rpc import RPCError
 
-            runtime = CodexWakeRuntime(config.get("home"), config["generation"])
+            runtime = runtime_for(config)
             try:
                 terminal = runtime.terminal_status(config["thread_id"], args.turn)
             except RPCError:

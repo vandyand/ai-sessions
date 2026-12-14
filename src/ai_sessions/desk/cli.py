@@ -55,7 +55,7 @@ QUIET_SECONDS = 6 * 3600
 
 
 def team_references(store, name) -> list[str]:
-    """Workers and managers in the supervisor's project, as native session IDs."""
+    """Team-role sessions in the supervisor's project, as native session IDs."""
     from ..handles import HandleStore
 
     snapshot = store.get(name)
@@ -66,12 +66,9 @@ def team_references(store, name) -> list[str]:
     project = supervisor.rsplit("-", 2)[0] if supervisor.count("-") >= 2 else ""
     if not project:
         raise ValueError("the supervisor has no project handle; add team sessions by name")
+    team_prefixes = {f"{project}-{role}" for role in ("wrk", "rch", "mgr")}
     team = sorted(
-        {
-            handle
-            for handle in labels.values()
-            if handle.startswith(project + "-") and handle.split("-")[-2] in ("wrk", "mgr")
-        }
+        {handle for handle in labels.values() if handle.rpartition("-")[0] in team_prefixes}
     )
     found = []
     for handle in team:
@@ -522,7 +519,8 @@ def default_desk_tool(record: dict, fallback: str) -> str:
     updates = {tool: desk_conversation_updated(tool, binding) for tool, binding in agents.items()}
     if any(updated is None for updated in updates.values()):
         raise ValueError(
-            "Cannot determine the most recent saved Desk conversation; select --claude, --codex, or --grok"
+            "Cannot determine the most recent Desk conversation. Choose a harness with "
+            + ", ".join(f"--{name}" for name in TOOLS)
         )
     return max(updates, key=lambda tool: (updates[tool], tool == fallback, tool))
 
@@ -535,9 +533,9 @@ def open_target(argv) -> int:
     parser = argparse.ArgumentParser(prog="ses desk")
     parser.add_argument("target", help="Session handle, slug or native ID to observe")
     tool = parser.add_mutually_exclusive_group()
-    tool.add_argument("--claude", dest="tool", action="store_const", const=TOOLS[0])
-    tool.add_argument("--codex", dest="tool", action="store_const", const=TOOLS[1])
-    tool.add_argument("--grok", dest="tool", action="store_const", const="grok")
+    for name in TOOLS:
+        tool.add_argument(f"--{name}", dest="tool", action="store_const", const=name)
+    parser.add_argument("--model", help="model for a new Desk conversation")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -550,6 +548,7 @@ def open_target(argv) -> int:
         existing = next(iter(matches), None)
         name = existing["name"] if existing else item.handle or item.slug or item.session_id
         chosen_tool = args.tool or default_desk_tool(existing or {}, item.tool)
+        model_option = {"model": args.model} if args.model is not None else {}
         if args.dry_run and existing is None:
             print(
                 json.dumps(
@@ -558,6 +557,7 @@ def open_target(argv) -> int:
                         "target": item.key,
                         "tool": chosen_tool,
                         "create": True,
+                        **model_option,
                     },
                     ensure_ascii=False,
                 )
@@ -570,7 +570,7 @@ def open_target(argv) -> int:
                 f"Observer running. Status: ses desk status {args.target}; stop: ses desk stop {args.target}"
             )
         print(f"Briefing pane: ses desk view {args.target}")
-        return open_agent(store, name, chosen_tool, dry_run=args.dry_run)
+        return open_agent(store, name, chosen_tool, dry_run=args.dry_run, **model_option)
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         print(f"ses desk: {error}", file=sys.stderr)
         return 2
@@ -672,6 +672,7 @@ def main(argv=None) -> int:
             )
         if action == "open":
             sub.add_argument("--tool", choices=TOOLS, default=DEFAULT_TOOL)
+            sub.add_argument("--model", help="model for a new Desk conversation")
             sub.add_argument("--dry-run", action="store_true")
     activity_parser = commands.add_parser(
         "activity", help="What each watched session is doing now, and any question waiting on you"
@@ -986,7 +987,8 @@ def main(argv=None) -> int:
 
             if not args.dry_run:
                 ensure_observer(store, args.name)
-            return open_agent(store, args.name, args.tool, dry_run=args.dry_run)
+            model_option = {"model": args.model} if args.model is not None else {}
+            return open_agent(store, args.name, args.tool, dry_run=args.dry_run, **model_option)
         elif args.action == "watch":
             ensure_observer(store, args.name, args.interval)
             print(f"Observer running for {args.name}. Use ses desk stop {args.name} to stop.")

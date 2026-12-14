@@ -118,12 +118,11 @@ class CreateTests(Fixture):
         self.assertEqual(default_supervisor_tool("codex", config), "codex")
         self.assertEqual(default_supervisor_tool("claude", config), "codex")
 
-    def test_create_refuses_opencode_target_with_clear_message(self) -> None:
-        with self.assertRaises(SupervisorError) as caught:
-            create_supervisor(self.state, target("opencode"), "claude", root=self.root)
-        self.assertIn("cannot be supervised", str(caught.exception))
-        self.assertEqual(self.state.supervisors, {})
-        self.assertFalse(self.root.exists())
+    def test_create_can_watch_an_opencode_target(self) -> None:
+        record_id = self.make("opencode", "claude")
+        hook_state = load_hook_state(record_id, self.root)
+        self.assertEqual(hook_state.member, "opencode:target-id")
+        self.assertEqual(hook_state.checkpoint, 7)
 
 
 class LaunchTests(Fixture):
@@ -159,6 +158,21 @@ class LaunchTests(Fixture):
             output = self.dry_run(record_id)
         self.assertIn(f"--session-id {native}", output)
         self.assertNotIn("--resume", output)
+
+    def test_saved_supervisor_uses_its_handle_as_launch_title(self) -> None:
+        record_id = self.make("codex", "claude")
+        native_id = load_hook_state(record_id, self.root).native_session_id
+        with (
+            patch.dict(os.environ, {"AI_SESSIONS_HANDLE_TITLES": "1"}),
+            patch.object(app, "_native_session_stored", return_value=True),
+            patch.object(self.state.handles, "metadata_for") as metadata,
+        ):
+            from ai_sessions.references import native_key
+
+            metadata.return_value = {native_key("claude", native_id): {"handle": "ninj-sup-1"}}
+            output = self.command(record_id)
+        self.assertIn("--name ninj-sup-1", output)
+        self.assertNotIn("Supervisor: Fix the build", output)
 
     def test_supervisor_inherits_launch_mode(self) -> None:
         record_id = self.make("codex", "claude")

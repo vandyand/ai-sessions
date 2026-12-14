@@ -107,7 +107,8 @@ def setup(add: bool = True, home: Path | None = None) -> dict:
     for adapter in adapters:
         hooks = adapter.messaging
         root = ((home if hooks.prepare else None) or adapter.home).resolve()
-        edit_hooks(root / hooks.hook_file, add, adapter.name)
+        if hooks.hook_file:
+            edit_hooks(root / hooks.hook_file, add, adapter.name)
         entries = set(configured.get(adapter.name, []))
         if add:
             entries.add(str(root))

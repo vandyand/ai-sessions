@@ -32,6 +32,7 @@ INTERVAL = 30.0
 HINT_PROBE_SECONDS = 300.0  # how often a pinned job's other machines are measured, for hints
 IDLE_EXIT = 15 * 60
 CLIENT_LAUNCH_TIMEOUT = 120.0
+SSH_PROBE_TIMEOUT = 30.0
 
 
 def folder() -> Path:
@@ -114,6 +115,8 @@ def launch_payload(record: store.Job, host) -> dict:
         command=record.command,
         argv=list(record.argv or []),
         task=record.task,
+        task_harness=record.task_harness,
+        task_model=record.task_model,
         cwd=record.remote_cwd or (record.cwd if host.local and not record.repo else ""),
         repo=record.repo,
         ref=record.ref,
@@ -372,7 +375,8 @@ def measure(hosts, call=remote.call, running=None) -> tuple[dict, dict]:
     running = running or {}
     for name, host in hosts.items():
         try:
-            probe = call(host, "probe", {}, timeout=60)
+            timeout = 60 if host.local or host.paid else SSH_PROBE_TIMEOUT
+            probe = call(host, "probe", {}, timeout=timeout)
             measured[name] = headroom(host.spec, probe, queue_use(running.get(name, [])))
             probes[name] = probe
         except Exception as exc:
@@ -910,9 +914,16 @@ def ensure() -> dict:
         if current.get("version") == __version__:
             return current
         (folder() / "dispatcher.stop").write_text(current.get("generation", ""), encoding="utf-8")
-        deadline = time.time() + 40
-        while time.time() < deadline and status().get("state") == "running":
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            current = status()
+            if current.get("state") != "running":
+                break
+            if current.get("version") == __version__:
+                return current
             time.sleep(0.25)
+        else:
+            return current
     generation = uuid.uuid4().hex
     command = [sys.executable, "-m", __name__, "--loop", "--generation", generation]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -933,10 +944,10 @@ def ensure() -> dict:
         except OSError:
             if not extra:
                 raise
-    deadline = time.time() + 10
-    while time.time() < deadline:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
         current = status()
-        if current.get("state") == "running":
+        if current.get("state") == "running" and current.get("version") == __version__:
             return current
         time.sleep(0.1)
     return status()

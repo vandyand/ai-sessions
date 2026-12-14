@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from ai_sessions.cuebook import binding, client, mcp_proxy, provision, vault
+from ai_sessions.cuebook import binding, cli, client, mcp_proxy, provision, vault
 
 
 def project(handle, *folders, pid=None):
@@ -19,6 +19,22 @@ def project(handle, *folders, pid=None):
         "folders": list(folders),
         "unfiled": False,
     }
+
+
+def test_install_registers_opencode_cuebook_in_user_config():
+    with patch("ai_sessions.harnesses.opencode.native_executable", return_value="native-opencode"):
+        commands = cli.install_commands("sessions-launcher")
+    assert commands[-1] == [
+        "native-opencode",
+        "mcp",
+        "add",
+        "--global",
+        "cuebook",
+        "--",
+        "sessions-launcher",
+        "cuebook",
+        "mcp",
+    ]
 
 
 class Case(unittest.TestCase):

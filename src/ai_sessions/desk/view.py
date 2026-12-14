@@ -242,7 +242,7 @@ def _with_saved_feedback(snapshot, feedback):
 
 def _human_text(value: object) -> str:
     return re.sub(
-        r"[ \t]*\[(claude|codex|opencode):[^\]\n]*\bbytes [^\]\n]*\]",
+        r"[ \t]*\[(claude|codex|opencode):[^\]\n]*\b(?:bytes|messages) [^\]\n]*\]",
         "",
         str(value or ""),
         flags=re.I,

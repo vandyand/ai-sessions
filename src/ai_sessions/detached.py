@@ -47,6 +47,20 @@ def terminal_id() -> str:
     return os.environ.get("WT_SESSION", "").strip()
 
 
+def unique_pane_key(terminal: str, records: dict[str, dict[str, Any]]) -> str:
+    """Return a remembered launch only when the Terminal ID identifies one pane."""
+    terminal = terminal.strip().strip("{}").casefold()
+    if not terminal:
+        return ""
+    matches = [
+        key
+        for key, entry in records.items()
+        if terminal
+        in (key.strip("{}").casefold(), str(entry.get("wt_session", "")).strip("{}").casefold())
+    ]
+    return matches[0] if len(matches) == 1 else ""
+
+
 def _read(path: Path) -> dict[str, dict[str, Any]]:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
@@ -194,7 +208,8 @@ def remember(
     from .workspaces.launch import remember_launch
 
     remember_launch(session, tool)
-    terminal = terminal_id() if terminal is None else terminal
+    wt_session = terminal_id()
+    terminal = wt_session if terminal is None else terminal
     native_id = session.launch_target(tool) or session.session_id
     home = str(REGISTRY.get(tool).home) if tool in REGISTRY else ""
 
@@ -227,6 +242,7 @@ def remember(
             "at": time.time(),
             **pending,
             **({"new_launcher": True} if new_launcher else {}),
+            **({"wt_session": wt_session} if new_launcher and wt_session else {}),
             **({"restart_error": restart_error} if restart_error else {}),
         }
         prior.clear()
@@ -278,7 +294,7 @@ def running_here(*, path: Path = TERMINALS_FILE) -> tuple[str, dict[str, Any]] |
         me = psutil.Process()
         ancestors = {process.pid: process for process in me.parents()}
     except psutil.Error:
-        return None
+        ancestors = {}
     document = _read(path)
     for key, entry in document.items():
         pid = int(entry.get("pid", 0) or 0)
@@ -289,6 +305,13 @@ def running_here(*, path: Path = TERMINALS_FILE) -> tuple[str, dict[str, Any]] |
                 return key, entry
         except psutil.Error:
             continue
+    # Some harness shells do not preserve the UI process in their ancestry.
+    # The launch-specific key is inherited by the shell and cannot collide
+    # when several panes inherit the same Windows Terminal session ID.
+    launch_key = os.environ.get("AI_SESSIONS_LAUNCH_KEY", "")
+    entry = document.get(launch_key)
+    if entry and entry.get("new_launcher") and _live_remembered(entry):
+        return launch_key, entry
     # Shared-server tools are children of the daemon, not of their terminal UI.
     # A native per-thread identity can identify the remembered client, but only
     # from a verified harness daemon and with a matching, live PID generation.

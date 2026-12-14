@@ -21,7 +21,7 @@ ses desk view elev-sup
 Either command can be first: each initializes the Desk and starts or attaches to
 one background observer. An existing Desk resumes its most recently updated saved
 conversation, regardless of the supervisor's harness. A new Desk uses the target's
-harness. Use `--claude`, `--codex`, or `--grok` to choose a different conversation;
+harness. Use `--claude`, `--codex`, `--grok`, or `--opencode` to choose a different conversation;
 if recency cannot be determined, specify one explicitly. The briefing uses Haiku
 independently. The first briefing prepares in parallel, so opening the
 conversation does not wait for a model response. Closing either pane leaves the
@@ -45,7 +45,11 @@ In an adjacent terminal pane:
 sessions desk view my-project
 ```
 
-`open` uses the current pane and preserves a native conversation per harness. Repeat the same command to resume it. Each open supplies the project-agent instructions again, including after an interrupted first startup. Claude and Codex have separate conversation histories; switching `--tool` starts/resumes the other history, while both read the same briefing. This first version does not automatically transpile the human conversation between harnesses. `sesres` uses the existing managed native-launch mechanism.
+`open` uses the current pane and preserves a separate native conversation for
+each harness. Repeat the command to resume it. Each launch supplies the
+project-agent instructions again, including after an interrupted first startup.
+Switching `--tool` starts or resumes that harness's conversation with the same
+Desk briefing. Use `sesres` to restart the managed session.
 
 The project conversation runs in the desk folder so it can read the briefing. Its instructions identify the actual project directory and operational supervisor. Native permission settings remain in force. No bypass flags are added.
 
@@ -184,9 +188,31 @@ there is no required manual observer-stop step.
 
 ## Observation and costs
 
-The default summarizer is `claude -p --model haiku` using the CLI's existing authentication. It has no tools, MCP servers, custom hooks, skills or session persistence. It does not log in, read credentials itself, send operational messages, approve actions or edit source transcripts. It consumes the active Claude account's plan/API allowance; it is not free. Override the model for the current process with `AI_SESSIONS_DESK_MODEL`, for example `sonnet`. This initial implementation does not automatically escalate models or use Luna.
+The default summarizer is Claude Haiku using the CLI's existing authentication.
+Set `AI_SESSIONS_DESK_MODEL` to override it for the current process.
 
-The observer reads bounded windows of plain Claude/Codex JSONL: at most 256 KiB per source, then at most 12,000 characters of user/assistant text, plus previous synthesis. It records cursors and source coverage. Tool output is excluded; compressed/non-JSONL storage is unsupported. Initial/omitted history is marked partial. Thus the review is a useful running synthesis, not a full overnight audit or independent evidence of completion. A large initial replay/backfill is a later improvement.
+Set `AI_SESSIONS_DESK_BACKEND=opencode` with a process-scoped
+`OPENROUTER_API_KEY` before starting a Desk worker to use OpenCode 2 for
+review synthesis, decision details, answer hints, and clarification. Its default
+model is `openrouter/qwen/qwen4-35b-a3b`. It sends the selected excerpts to
+OpenRouter through OpenCode's stateless generation API. For file-backed
+clarification, the model plans bounded reads, the Desk's read-only project
+reader gathers the excerpts, and a second call answers from that evidence.
+The Desk's existing citation and decision-status checks apply to both backends.
+
+Start the Decision Inbox with the same environment to use OpenCode for **Ask**.
+`AI_SESSIONS_ASK_BACKEND=codex` selects Codex for Ask independently of the Desk
+observer. `AI_SESSIONS_ASK_MODEL` overrides the Ask model. With OpenCode, Ask
+uses bounded project file excerpts and exact Desk transcripts for citations.
+For public research, include a line such as `Web: Python pathlib documentation`.
+Only that query is sent to the search provider. The saved answer links to the
+sources it used and leaves the decision awaiting your response.
+
+The observer uses up to 12,000 characters of user and assistant text per source
+for a regular update, plus the previous synthesis. Claude and Codex use bounded
+JSONL windows. OpenCode 2 uses native SQLite message sequences and semantic
+checkpoints. The observer records source coverage and marks initial or omitted
+history as partial. Tool results are excluded.
 
 Observer-inferred questions are preserved if omitted from model output and remain
 background only. Explicit coordinator requests are stored independently; observer

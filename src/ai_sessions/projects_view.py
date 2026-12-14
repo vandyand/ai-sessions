@@ -26,10 +26,11 @@ from .handles_cli import (
 )
 from .model import Session
 
-ROLES = ("ses", "wrk", "mgr", "sup")
+ROLES = ("ses", "wrk", "rch", "mgr", "sup")
 ROLE_LABELS = {
     "ses": "ses — an ordinary session",
     "wrk": "wrk — a worker",
+    "rch": "rch — a researcher",
     "mgr": "mgr — a manager",
     "sup": "sup — a supervisor",
 }

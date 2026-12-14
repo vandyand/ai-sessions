@@ -8,12 +8,14 @@ import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from ai_sessions.cloudwork import cli
 from ai_sessions.jobqueue import (
     capabilities,
     capprobe,
+    commands,
     dispatcher,
     identity,
     machines,
@@ -167,6 +169,13 @@ class ProbeHelperTests(unittest.TestCase):
 
 
 class CapabilityTests(unittest.TestCase):
+    def test_opencode_task_requires_v2_when_the_host_version_is_known(self):
+        legacy = entry(harnesses={"opencode": {"installed": True, "version": "1.18.21"}})
+        current = entry(harnesses={"opencode": {"installed": True, "version": "2.4.1"}})
+        self.assertNotIn("opencode", capabilities.satisfied(legacy))
+        self.assertIn("opencode", capabilities.satisfied(current))
+        self.assertIn("OpenCode 2", capabilities.why_missing("legacy", "opencode", legacy))
+
     def test_satisfied_and_missing(self):
         have = capabilities.satisfied(entry())
         self.assertTrue({"claude", "codex", "ai-sessions", "git", "git-push", "uv"} <= have)
@@ -252,6 +261,42 @@ class CapabilityTests(unittest.TestCase):
 
 
 class SchedulerNeedsTests(unittest.TestCase):
+    def test_pre_upgrade_opencode_cache_does_not_block_pinned_or_auto_jobs(self):
+        args = SimpleNamespace(harness="opencode")
+        needs = ("opencode", "git", "git-push")
+        legacy = entry()
+        missing = entry(harnesses={**legacy["harnesses"], "opencode": {"installed": False}})
+        unreachable = {"ok": False, "at": legacy["at"], "error": "timeout"}
+        machine = Machine("elite", "linux", 6, 15360, budget=0.75)
+        job = scheduler.Job("t", scheduler.Res(1, 512), 10, needs=needs)
+        for cached, allowed in ((legacy, True), (missing, False), (unreachable, True)):
+            with self.subTest(cached=cached):
+                cache = {"elite": cached}
+                with patch.object(capabilities, "load_cache", return_value=cache):
+                    if allowed:
+                        self.assertEqual(commands._needs(args, "task", "elite", {}), list(needs))
+                    else:
+                        with self.assertRaisesRegex(SystemExit, "opencode not installed"):
+                            commands._needs(args, "task", "elite", {})
+                plan = scheduler.plan(
+                    [job],
+                    [],
+                    [machine],
+                    {"elite": machine.usable},
+                    0,
+                    capabilities=capabilities.capability_map(["elite"], cache),
+                )
+                self.assertEqual(plan.starts, [("t", "elite")] if allowed else [])
+
+        legacy["git"]["push"] = "no"
+        self.assertEqual(capabilities.missing_needs(needs, legacy), ["git-push"])
+
+    def test_fresh_pre_upgrade_probe_is_due_for_refresh(self):
+        legacy = entry()
+        missing = entry(at=legacy["at"], harnesses={"opencode": {"installed": False}})
+        cache = {"elite": legacy, "pro": missing}
+        self.assertEqual(capabilities.stale(hosts(), cache, now=legacy["at"]), ["elite"])
+
     def test_auto_skips_machines_missing_a_need(self):
         machines_ = [
             Machine("elite", "linux", 6, 15360, budget=0.75),
@@ -479,6 +524,58 @@ class PreflightTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_opencode_task_uses_native_stdin_and_preserves_mcp_config(self):
+        self.env = {
+            runner.CUEBOOK_ENV: "fixture-token",
+            "OPENCODE_CONFIG_CONTENT": json.dumps(
+                {
+                    "mcp": {
+                        "timeout": 4000,
+                        "servers": {
+                            "existing": {"type": "local", "command": ["existing"]},
+                        },
+                    }
+                }
+            ),
+        }
+        spec = {"task_harness": "opencode", "task_model": "openrouter/qwen/qwen4-35b-a3b"}
+        with (
+            patch.dict(os.environ, self.env),
+            patch.object(runner.shutil, "which", side_effect=lambda name: name),
+            patch.object(runner.subprocess, "run") as run,
+        ):
+            runner._invoke_task(spec, self.folder, "multiline\nprompt")
+        self.assertEqual(
+            run.call_args.args[0],
+            ["opencode", "run", "--standalone", "--model", spec["task_model"]],
+        )
+        kwargs = run.call_args.kwargs
+        self.assertEqual(kwargs["input"], "multiline\nprompt")
+        self.assertEqual(kwargs["env"]["CUEBOOK_TOKEN"], "fixture-token")
+        overlay = json.loads(kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual(overlay["mcp"]["timeout"], 4000)
+        self.assertIn("existing", overlay["mcp"]["servers"])
+        self.assertEqual(overlay["mcp"]["servers"]["cuebook"]["command"], ["ses", "cuebook", "mcp"])
+        self.assertNotIn("fixture-token", kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
+
+    def test_open_code_task_checks_managed_run_support_before_git(self):
+        spec = {"id": "queue-proof", "task_harness": "opencode", "repo": "unused"}
+        with (
+            patch.object(runner, "_task_executable", return_value="opencode"),
+            patch.object(runner.subprocess, "run") as process,
+            patch.object(runner, "_git") as git,
+        ):
+            process.return_value.returncode = 0
+            process.return_value.stdout = "opencode run [message]\n  --model MODEL"
+            self.assertEqual(runner.preflight_read(spec, self.folder), runner.PREFLIGHT_FAILED)
+            self.assertFalse(git.called)
+            result = json.loads((self.folder / "result.json").read_text(encoding="utf-8"))
+            self.assertIn("OpenCode 2", result["reason"])
+            process.return_value.stdout = "opencode run [message]\n  --standalone   private"
+            git.return_value.returncode = 0
+            self.assertEqual(runner.preflight_read(spec, self.folder), 0)
+            self.assertEqual(process.call_args.args[0], ["opencode", "run", "--help"])
 
     def test_unreadable_repo_fails_in_seconds_with_reason(self):
         spec = {"id": "t1", "kind": "task", "repo": str(self.folder / "missing.git"), "task": "x"}

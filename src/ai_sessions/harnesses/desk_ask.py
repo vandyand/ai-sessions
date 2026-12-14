@@ -11,6 +11,18 @@ MODEL = os.environ.get("AI_SESSIONS_ASK_MODEL", "gpt-6.1-terra")
 TIMEOUT = int(os.environ.get("AI_SESSIONS_ASK_TIMEOUT", "600"))
 
 
+def context_runner():
+    default = "opencode" if os.environ.get("AI_SESSIONS_DESK_BACKEND") == "opencode" else "codex"
+    backend = os.environ.get("AI_SESSIONS_ASK_BACKEND", default)
+    if backend == "codex":
+        return None
+    if backend == "opencode":
+        from ..desk.ask_opencode import answer
+
+        return answer
+    raise ValueError("AI_SESSIONS_ASK_BACKEND must be codex or opencode")
+
+
 def _codex() -> str:
     return shutil.which("codex") or "codex"
 

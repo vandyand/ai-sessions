@@ -32,9 +32,14 @@ from . import remote
 MAX_AGE = 24 * 3600.0  # seconds before the dispatcher refreshes a machine's entry
 LATEST_MAX_AGE = 24 * 3600.0
 CHECK_TIMEOUT = 120.0
-NEEDS = ("claude", "codex", "grok", "ai-sessions", "git", "git-push", "gpu", "uv", "node")
-HARNESSES = ("claude", "codex", "grok", "ai-sessions")
-NPM_PACKAGES = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex"}
+DEFAULT_HARNESSES = ("claude", "codex", "grok", "ai-sessions")
+HARNESSES = (*DEFAULT_HARNESSES, "opencode")
+NEEDS = (*HARNESSES, "git", "git-push", "gpu", "uv", "node")
+NPM_PACKAGES = {
+    "claude": "@anthropic-ai/claude-code",
+    "codex": "@openai/codex",
+    "opencode": "@opencode/cli",
+}
 AI_SESSIONS_REPO = "https://github.com/vandyand/ai-sessions.git"
 AI_SESSIONS_SPEC = f"git+{AI_SESSIONS_REPO}"
 AI_SESSIONS_VERSION_URL = (
@@ -126,6 +131,10 @@ def check_machines(hosts: dict, call=remote.call, timeout: float = CHECK_TIMEOUT
     return entries
 
 
+def _opencode_unprobed(entry: dict) -> bool:
+    return bool(entry.get("ok")) and "opencode" not in (entry.get("harnesses") or {})
+
+
 def stale(hosts: dict, cache: dict | None = None, now: float | None = None) -> list[str]:
     cache = load_cache() if cache is None else cache
     now = time.time() if now is None else now
@@ -133,7 +142,10 @@ def stale(hosts: dict, cache: dict | None = None, now: float | None = None) -> l
         n
         for n, h in hosts.items()
         if not getattr(h, "paid", False)
-        and now - float((cache.get(n) or {}).get("at") or 0) > MAX_AGE
+        and (
+            now - float((cache.get(n) or {}).get("at") or 0) > MAX_AGE
+            or _opencode_unprobed(cache.get(n) or {})
+        )
     ]
 
 
@@ -141,8 +153,10 @@ _REFRESH = {"thread": None, "tried": 0.0}
 
 
 def refresh_stale_async(hosts: dict, log=print, call=remote.call) -> bool:
-    """Refresh entries older than 24 h in a daemon thread, at most one run at a time and one
-    attempt per 10 minutes, so the dispatcher's pass never waits for it."""
+    """Refresh stale or pre-OpenCode entries off the dispatcher's hot path.
+
+    Run at most one refresh at a time and one attempt per 10 minutes.
+    """
     thread = _REFRESH["thread"]
     if thread is not None and thread.is_alive():
         return False
@@ -228,6 +242,7 @@ def _grok_latest() -> str:
 FETCHERS = {
     "claude": lambda: _npm_latest(NPM_PACKAGES["claude"]),
     "codex": lambda: _npm_latest(NPM_PACKAGES["codex"]),
+    "opencode": lambda: _npm_latest(NPM_PACKAGES["opencode"]),
     "grok": _grok_latest,
     "ai-sessions": _ai_sessions_latest,
 }
@@ -260,17 +275,27 @@ def latest_for(name: str, info: dict, latest: dict) -> str:
     return (info or {}).get("latest") or latest.get(name, "")
 
 
+def _legacy_opencode(info: dict) -> bool:
+    version = _parts(info.get("version") or "")
+    return bool(version and version[0] < 2)
+
+
 # ---------------------------------------------------------------- what a machine can do
 
 
 def satisfied(entry: dict | None) -> frozenset | None:
-    """Capability names the machine had at its last check; None when never checked or
-    unreachable then (unknown: the scheduler does not hold it back)."""
+    """Capabilities a cached probe allows for routing, or None for an unknown machine.
+
+    A pre-OpenCode probe leaves that harness eligible until a refreshed check or
+    the runner's preflight establishes whether it can run managed tasks.
+    """
     if not entry or not entry.get("ok"):
         return None
-    have = set()
+    have = {"opencode"} if _opencode_unprobed(entry) else set()
     for name in HARNESSES:
         info = (entry.get("harnesses") or {}).get(name) or {}
+        if name == "opencode" and _legacy_opencode(info):
+            continue
         if info.get("installed") and info.get("signed_in") is not False:
             have.add(name)
     git = entry.get("git") or {}
@@ -306,12 +331,14 @@ def parse_needs(text: str | None) -> list[str]:
     return needs
 
 
-def job_needs(declared: list[str], kind: str, clone: bool = False) -> list[str]:
-    """Declared needs plus what the job kind implies: an agent task runs claude in a clone
-    and pushes its branch; a --clone command needs git. (--gpu is matched by the scheduler
+def job_needs(
+    declared: list[str], kind: str, clone: bool = False, *, task_harness: str = "claude"
+) -> list[str]:
+    """An agent task needs its selected harness and git to push its branch.
+    A --clone command needs git. (--gpu is matched by the scheduler
     from machines.json, not from the check.)"""
     needs = list(declared)
-    implied = ["claude", "git", "git-push"] if kind == "task" else ["git"] if clone else []
+    implied = [task_harness, "git", "git-push"] if kind == "task" else ["git"] if clone else []
     for item in implied:
         if item not in needs:
             needs.append(item)
@@ -325,6 +352,11 @@ def why_missing(name: str, need: str, entry: dict | None) -> str:
         info = (entry.get("harnesses") or {}).get(need) or {}
         if not info.get("installed"):
             return f"{need} not installed (`cloudwork machines setup {name} --harness {need}`)"
+        if need == "opencode" and _legacy_opencode(info):
+            return (
+                f"queued tasks require OpenCode 2 (found {info['version']}). "
+                f"Run `cloudwork machines setup {name} --harness opencode`"
+            )
         return f"{need} not signed in ({sign_in_step(name, need, entry)})"
     if need == "git-push":
         return f"git push not configured ({push_fix(name, entry)})"
@@ -349,6 +381,7 @@ def sign_in_step(name: str, harness: str, entry: dict | None = None) -> str:
         "claude": f"run `claude` once {where} and sign in, or `claude auth login`",
         "codex": f"run `codex login` {where}",
         "grok": f"run `grok login` {where}",
+        "opencode": f"configure your model provider in OpenCode {where}",
     }.get(harness, "")
 
 
@@ -373,17 +406,20 @@ def problems(name: str, entry: dict | None, latest: dict) -> list[str]:
     for harness in HARNESSES:
         info = (entry.get("harnesses") or {}).get(harness) or {}
         if not info.get("installed"):
-            missing.append(harness)
+            if harness in DEFAULT_HARNESSES:
+                missing.append(harness)
             continue
         newest = latest_for(harness, info, latest)
-        if behind(info.get("version", ""), newest):
+        if harness == "opencode" and _legacy_opencode(info):
+            out.append(f"{name}: {why_missing(name, harness, entry)}")
+        elif behind(info.get("version", ""), newest):
             out.append(
                 f"{name}: {harness} {info.get('version')} is behind {newest} "
                 f"(`cloudwork machines setup {name} --harness {harness}`)"
             )
         if harness != "ai-sessions" and info.get("signed_in") is False:
             out.append(f"{name}: {harness} not signed in: {sign_in_step(name, harness)}")
-        elif harness not in ("ai-sessions", "grok") and info.get("signed_in") is None:
+        elif harness in ("claude", "codex") and info.get("signed_in") is None:
             # grok has no sign-in check; the table's login? already says so.
             out.append(f"{name}: {harness} sign-in unknown: {sign_in_step(name, harness)}")
     if missing:
@@ -475,6 +511,7 @@ COLUMNS = (
     ("claude", "CLAUDE"),
     ("codex", "CODEX"),
     ("grok", "GROK"),
+    ("opencode", "OPENCODE"),
     ("ai-sessions", "AI-SESSIONS"),
     ("git", "GIT"),
     ("python", "PYTHON"),
@@ -529,7 +566,7 @@ def plan_setup(name: str, entry: dict, latest: dict, wanted: list[str]) -> list[
             step.update(action="update", why=why)
             if harness in NPM_PACKAGES and method == "npm":
                 step["argv"] = ["npm", "install", "-g", f"{NPM_PACKAGES[harness]}@latest"]
-            elif harness in ("claude", "codex", "grok"):
+            elif harness in ("claude", "codex", "grok", "opencode"):
                 step["argv"] = [exe, "update"]
             elif method == "venv" and info.get("venv"):
                 py = _venv_python(info["venv"], os_name)
@@ -558,9 +595,11 @@ def plan_setup(name: str, entry: dict, latest: dict, wanted: list[str]) -> list[
         step["action"] = "install"
         if harness == "claude":
             step.update(why="native installer", argv=CLAUDE_INSTALL[os_name])
-        elif harness == "codex":
+        elif harness in ("codex", "opencode"):
             if npm_present:
-                step.update(why="npm -g", argv=["npm", "install", "-g", "@openai/codex@latest"])
+                step.update(
+                    why="npm -g", argv=["npm", "install", "-g", f"{NPM_PACKAGES[harness]}@latest"]
+                )
             else:
                 step.update(action="manual", why="needs Node.js/npm, which is not installed")
         elif harness == "grok":
@@ -611,7 +650,7 @@ def manual_steps(
     installing = {s["harness"] for s in steps or [] if s.get("action") == "install"}
     for harness in wanted:
         info = harnesses.get(harness) or {}
-        if harness == "ai-sessions":
+        if harness in ("ai-sessions", "opencode"):
             continue
         if info.get("installed") and not info.get("signed_in"):
             out.append(f"{name}: {sign_in_step(name, harness)}")

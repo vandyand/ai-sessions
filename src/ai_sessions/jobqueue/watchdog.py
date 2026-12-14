@@ -105,6 +105,7 @@ SESSION_KEYS = (
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_THREAD_ID",
     "GROK_SESSION_ID",
+    "OPENCODE_SESSION_ID",
 )
 SESSION_HINTS = ("CLAUDECODE", "CLAUDE_PID")
 # Command-line fragments of the queue's own processes and ai-sessions' background loops.
@@ -731,6 +732,7 @@ def address_from_env(env: dict[str, str]) -> str:
         ("CLAUDE_CODE_SESSION_ID", "claude"),
         ("CODEX_THREAD_ID", "codex"),
         ("GROK_SESSION_ID", "grok"),
+        ("OPENCODE_SESSION_ID", "opencode"),
     ):
         if env.get(key):
             return f"{tool}:{env[key]}"

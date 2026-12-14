@@ -828,17 +828,52 @@ def _short(text: str) -> str:
     return " ".join(lines[-2:])[-240:]
 
 
+def _task_executable(harness: str) -> str | None:
+    if harness not in ("claude", "opencode"):
+        return None
+    executable = shutil.which(harness)
+    if executable and harness == "opencode" and IS_WINDOWS:
+        path = Path(executable)
+        if path.name.casefold() == "opencode.cmd":
+            binary = path.parent / "node_modules" / "@opencode" / "cli" / "bin" / "opencode.exe"
+            if binary.is_file():
+                return str(binary)
+    return executable
+
+
 def preflight_read(spec: dict, folder: Path) -> int:
-    """Before cloning: can this machine read the repo at all? Seconds, not an agent run."""
+    """Check that the target can read the repo and run the task before cloning."""
+    harness = spec.get("task_harness") or "claude"
+    executable = _task_executable(harness)
+    if harness == "opencode" and executable:
+        try:
+            help_result = subprocess.run(
+                [executable, "run", "--help"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                **_quiet(),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return _fail_preflight(folder, "could not check the installed OpenCode CLI")
+        if help_result.returncode or not re.search(
+            r"(?m)^[ \t]*--standalone(?:[ \t]|$)", help_result.stdout
+        ):
+            return _fail_preflight(
+                folder, "queued tasks require OpenCode 2 with 'opencode run --standalone'"
+            )
     probe = _git(["ls-remote", spec["repo"], "HEAD"], folder, check=False, timeout=60)
     if probe.returncode != 0:
         return _fail_preflight(
             folder,
             f"repo preflight: cannot read {spec['repo']}: {_short(probe.stderr)}",
         )
-    if not shutil.which("claude"):
+    if not executable:
         return _fail_preflight(
-            folder, "claude is not installed or not on PATH on this machine", code=127
+            folder, f"{harness} is not installed or not on PATH on this machine", code=127
         )
     return 0
 
@@ -870,33 +905,63 @@ def preflight_push(spec: dict, folder: Path, work: Path, branch: str) -> int:
     )
 
 
+def _invoke_task(spec: dict, work: Path, prompt: str):
+    harness = spec.get("task_harness") or "claude"
+    executable = _task_executable(harness)
+    if not executable:
+        raise FileNotFoundError(f"{harness} is not installed or not on PATH on this machine")
+    env = _task_env()
+    if harness == "opencode":
+        argv = [executable, "run", "--standalone"]
+        model = spec.get("task_model")
+        if model:
+            if not re.fullmatch(r"[\w.-]+/[\w.:/\-]+(?:#[\w.-]+)?", model, re.ASCII):
+                raise ValueError("OpenCode --model needs PROVIDER/MODEL or PROVIDER/MODEL#VARIANT")
+            argv += ["--model", model]
+        ses = shutil.which("ses") or shutil.which("sessions")
+        if os.environ.get(CUEBOOK_ENV) and ses:
+            overlay = json.loads(env.get("OPENCODE_CONFIG_CONTENT") or "{}")
+            if not isinstance(overlay, dict) or not isinstance(overlay.get("mcp", {}), dict):
+                raise ValueError("OpenCode's inline config needs a JSON object with an MCP map")
+            servers = overlay.setdefault("mcp", {}).setdefault("servers", {})
+            if not isinstance(servers, dict):
+                raise ValueError("OpenCode's inline config needs an object for mcp.servers")
+            servers.setdefault("cuebook", {"type": "local", "command": [ses, "cuebook", "mcp"]})
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay, ensure_ascii=False)
+        prompt_input = {"input": prompt}
+    else:
+        argv = [executable, "-p", "--dangerously-skip-permissions", *cuebook_mcp_args(), prompt]
+        prompt_input = {"stdin": subprocess.DEVNULL}
+    return subprocess.run(
+        argv,
+        cwd=str(work),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **prompt_input,
+        **_quiet(),
+    )
+
+
 def _run_task(spec: dict, folder: Path, work: Path) -> int:
     branch = f"job/{spec['id']}"
     if spec.get("ref"):
         _git(["checkout", "--quiet", spec["ref"]], work)
     _git(["checkout", "--quiet", "-B", branch], work)
     base = _git(["rev-parse", "HEAD"], work).stdout.strip()
-    claude = shutil.which("claude")
     result = {"branch": branch, "pushed": False, "summary": ""}
-    if not claude:
-        return _fail_preflight(
-            folder, "claude is not installed or not on PATH on this machine", code=127
-        )
     failure = preflight_push(spec, folder, work, branch)
     if failure:
         return failure
     prompt = TASK_BRIEF.format(id=spec["id"], task=spec["task"].strip(), branch=branch)
-    run = subprocess.run(
-        [claude, "-p", "--dangerously-skip-permissions", *cuebook_mcp_args(), prompt],
-        cwd=str(work),
-        env=_task_env(),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **_quiet(),
-    )
+    try:
+        run = _invoke_task(spec, work, prompt)
+    except FileNotFoundError as error:
+        return _fail_preflight(folder, str(error), code=127, branch=branch)
+    except ValueError as error:
+        return _fail_preflight(folder, str(error), branch=branch)
     print(run.stdout, flush=True)
     print(run.stderr, file=sys.stderr, flush=True)
     result["summary"] = " ".join((run.stdout or run.stderr).split())[-1500:]

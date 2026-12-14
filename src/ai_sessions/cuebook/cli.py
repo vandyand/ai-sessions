@@ -120,20 +120,29 @@ def _ses() -> str:
 
 
 def install_commands(ses: str) -> list[list[str]]:
+    from ..harnesses.opencode import native_executable
+
     claude = shutil.which("claude") or "claude"
     codex = shutil.which("codex") or "codex"
-    return [
+    commands = [
         [claude, "mcp", "remove", "--scope", "user", "cuebook"],
         [claude, "mcp", "add", "--scope", "user", "cuebook", "--", ses, "cuebook", "mcp"],
         [codex, "mcp", "remove", "cuebook"],
         [codex, "mcp", "add", "cuebook", "--", ses, "cuebook", "mcp"],
     ]
+    try:
+        opencode = native_executable()
+    except OSError:
+        return commands
+    commands.append([opencode, "mcp", "add", "--global", "cuebook", "--", ses, "cuebook", "mcp"])
+    return commands
 
 
 def cmd_install(args) -> int:
     ses = _ses()
     failed = 0
-    for command in install_commands(ses):
+    commands = install_commands(ses)
+    for command in commands:
         removing = "remove" in command
         result = subprocess.run(
             command, capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW
@@ -142,7 +151,7 @@ def cmd_install(args) -> int:
             failed += 1
             print(f"failed: {' '.join(command[1:])}: {(result.stderr or result.stdout).strip()}")
     if not failed:
-        print(f"Claude Code and Codex start `{ses} cuebook mcp` in every new session.")
+        print(f"Cuebook registered. New sessions start `{ses} cuebook mcp`.")
     return 1 if failed else 0
 
 
@@ -168,7 +177,7 @@ def main(argv: list[str]) -> int:
     unbind = actions.add_parser("unbind", help="Forget the binding (the space is kept)")
     unbind.add_argument("project")
     unbind.set_defaults(func=cmd_unbind)
-    mcp = actions.add_parser("mcp", help="The stdio MCP server Claude Code and Codex start")
+    mcp = actions.add_parser("mcp", help="Run the Cuebook stdio MCP server")
     mcp.add_argument("--project", default="")
     mcp.set_defaults(func=cmd_mcp)
     beads = actions.add_parser(
@@ -183,7 +192,7 @@ def main(argv: list[str]) -> int:
     beads.add_argument("--json", action="store_true")
     beads.set_defaults(func=cmd_import_beads)
     install = actions.add_parser(
-        "install", help="Register the cuebook MCP server for Claude Code and Codex (user scope)"
+        "install", help="Register Cuebook for Claude Code, Codex, and installed OpenCode v2"
     )
     install.set_defaults(func=cmd_install)
     args = parser.parse_args(argv)

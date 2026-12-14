@@ -310,6 +310,12 @@ class ReopenTests(unittest.TestCase):
         self.assertEqual(opened, [("mine", 2)])
         self.assertEqual(scanned, [])
 
+    def test_a_managed_session_in_the_saved_list_reopens_without_a_scan(self) -> None:
+        records = {"launch-managed": {"session_id": "mine", "wt_session": "tab"}}
+        opened, scanned = self.reopen([item("mine"), item("other")], records)
+        self.assertEqual(opened, [("mine", 2)])
+        self.assertEqual(scanned, [])
+
     def test_a_session_started_since_the_list_was_saved_is_found_by_a_scan(self) -> None:
         opened, scanned = self.reopen(
             [item("other")],

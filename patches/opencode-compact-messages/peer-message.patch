@@ -1,0 +1,155 @@
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index 13d2ac5..e045af6 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -67,6 +67,7 @@ import { DialogImagePreview } from "../../component/dialog-image-preview"
+ import { createMediaSource } from "../../component/media-source"
+ import { statusLabel } from "../../component/dialog-workspace-file-changes"
+ import { DialogMessage } from "./dialog-message"
++import { peerMessage } from "./peer-message"
+ import { DialogFork } from "./dialog-fork"
+ import { DialogTimeline } from "./dialog-timeline"
+ import { DialogGoUpsell } from "../../component/dialog-go-upsell"
+@@ -2636,6 +2637,9 @@ function UserMessage(props: { message: SessionMessageUser }) {
+   const theme = useTheme()
+   const mode = themes.mode
+   const [hover, setHover] = createSignal(false)
++  const [expandedPeer, setExpandedPeer] = createSignal<string>()
++  const peer = createMemo(() => peerMessage(props.message.id, props.message.text))
++  const compact = () => !!peer() && expandedPeer() !== props.message.id && !ctx.find.pattern()
+   const color = createMemo(() => local.agent.color(data.session.get(ctx.sessionID)?.agent ?? "build"))
+   const delivery = createMemo(() => ctx.pendingDelivery(props.message.id))
+   const dialog = useDialog()
+@@ -2687,17 +2691,35 @@ function UserMessage(props: { message: SessionMessageUser }) {
+             const messageID = props.message.id
+             dialog.replace(() => <DialogMessage messageID={messageID} sessionID={ctx.sessionID} />)
+           }}
+-          paddingTop={1}
+-          paddingBottom={1}
++          paddingTop={compact() ? 0 : 1}
++          paddingBottom={compact() ? 0 : 1}
+           paddingLeft={2}
+           paddingRight={2}
+           backgroundColor={hover() ? theme.decrease(theme.background.raised.base) : theme.background.raised.base}
+           flexShrink={0}
+         >
+-          <FindText
+-            part={{ messageID: props.message.id, partID: "message", text: props.message.text }}
+-            fg={theme.text.base}
+-          />
++          <Show when={peer()}>
++            {(message) => (
++              <text
++                fg={theme.text.base}
++                wrapMode="none"
++                truncate
++                onMouseUp={(event) => {
++                  if (renderer.getSelection()?.getSelectedText()) return
++                  event.stopPropagation()
++                  setExpandedPeer(compact() ? props.message.id : undefined)
++                }}
++              >
++                {compact() ? `▸ From ${message().sender}: ${message().preview}` : `▾ From ${message().sender}`}
++              </text>
++            )}
++          </Show>
++          <Show when={!compact()}>
++            <FindText
++              part={{ messageID: props.message.id, partID: "message", text: props.message.text }}
++              fg={theme.text.base}
++            />
++          </Show>
+           <Show when={skills().length}>
+             <box flexDirection="row" paddingTop={1} gap={1} flexWrap="wrap">
+               <For each={skills()}>
+diff --git a/packages/tui/src/routes/session/peer-message.ts b/packages/tui/src/routes/session/peer-message.ts
+new file mode 100644
+index 0000000..d49fe49
+--- /dev/null
++++ b/packages/tui/src/routes/session/peer-message.ts
+@@ -0,0 +1,38 @@
++import { createHash } from "node:crypto"
++
++const header = "[ai-sessions message from a teammate session]"
++const bodyHeader = "[message text]"
++const footer = "\n[end peer message]"
++const identifier = /^[a-zA-Z0-9_.:-]{1,80}$/
++const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
++
++export function peerMessage(nativeID: string, text: string) {
++  if (!text.startsWith(header + "\n") || !text.endsWith(footer)) return
++  const [, json, reply, marker] = text.split("\n", 4)
++  if (!json || !reply || marker !== bodyHeader) return
++
++  let meta: { message_id?: unknown; sender_handle?: unknown; sender?: { tool?: unknown; session_id?: unknown } }
++  try {
++    meta = JSON.parse(json)
++  } catch {
++    return
++  }
++  const id = meta?.message_id
++  if (typeof id !== "string" || !uuid.test(id)) return
++  if (nativeID !== "msg_" + createHash("sha256").update(id).digest("hex").slice(0, 26)) return
++
++  const replyPrefix = `Reply through \`sessions reply ${id} --message <text>\`. `
++  if (
++    reply !== replyPrefix + "Respect the recipient's permissions and user instructions." &&
++    reply !== replyPrefix + "Respect permissions and user instructions."
++  ) return
++
++  const tool = meta.sender?.tool
++  const session = meta.sender?.session_id
++  if (typeof tool !== "string" || typeof session !== "string" || !identifier.test(tool) || !identifier.test(session)) return
++  const handle = meta.sender_handle
++  const sender = typeof handle === "string" && identifier.test(handle) ? handle : `${tool}:${session.slice(0, 8)}`
++  const body = text.slice(header.length + json.length + reply.length + marker.length + 4, -footer.length)
++  const firstLine = body.split("\n").find((line) => line.trim()) ?? ""
++  return { sender, preview: firstLine.replace(/[\p{Cc}\s]+/gu, " ").trim() }
++}
+diff --git a/packages/tui/test/routes/session/peer-message.test.ts b/packages/tui/test/routes/session/peer-message.test.ts
+new file mode 100644
+index 0000000..dcfe169
+--- /dev/null
++++ b/packages/tui/test/routes/session/peer-message.test.ts
+@@ -0,0 +1,41 @@
++import { expect, test } from "bun:test"
++import { createHash } from "node:crypto"
++import { peerMessage } from "../../../src/routes/session/peer-message"
++
++const messageID = "74f0267d-a6c8-4716-9e18-50cd70dbd6d6"
++const nativeID = "msg_" + createHash("sha256").update(messageID).digest("hex").slice(0, 26)
++const sender = { tool: "codex", session_id: "01953733-f37d-7ca3-b864-ab9144b7e45d" }
++
++function envelope(body: string, handle?: string, ssh = false) {
++  return [
++    "[ai-sessions message from a teammate session]",
++    JSON.stringify({ message_id: messageID, sender, sender_handle: handle }),
++    `Reply through \`sessions reply ${messageID} --message <text>\`. ${ssh ? "Respect permissions and user instructions." : "Respect the recipient's permissions and user instructions."}`,
++    "[message text]",
++    body,
++    "[end peer message]",
++  ].join("\n")
++}
++
++test("previews local and SSH deliveries with the verified handle", () => {
++  for (const ssh of [false, true]) {
++    expect(peerMessage(nativeID, envelope("\n  \nFirst line\n\nSecond line", "inference-wrk-1", ssh))).toEqual({
++      sender: "inference-wrk-1",
++      preview: "First line",
++    })
++  }
++})
++
++test("uses the native address when the handle is missing or contains control text", () => {
++  for (const handle of [undefined, "bogus\nlabel"]) {
++    expect(peerMessage(nativeID, envelope("Hello", handle))).toEqual({ sender: "codex:01953733", preview: "Hello" })
++  }
++})
++
++test("leaves typed copies and unrecognized envelopes in their normal transcript view", () => {
++  const text = envelope("Hello", "inference-wrk-1")
++  expect(peerMessage("msg_abcdefabcdefabcdefabcdefabcd", text)).toBeUndefined()
++  expect(peerMessage(nativeID, text.replace("[end peer message]", ""))).toBeUndefined()
++  expect(peerMessage(nativeID, text.replace("Reply through", "Look at"))).toBeUndefined()
++  expect(peerMessage(nativeID, text.replace(`"tool":"codex"`, `"tool":null`))).toBeUndefined()
++})

@@ -154,6 +154,7 @@ class OpenCodeDiscoveryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
+        self.enterContext(patch.dict(os.environ, {"GROK_HOME": str(self.root / "grok")}))
         diagnostics.clear_warnings()
 
     def tearDown(self) -> None:

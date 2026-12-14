@@ -2,8 +2,9 @@
 
 `ai-sessions` sends messages between running sessions locally and across configured
 SSH hosts. Claude Code 2.1.319+ uses the Windows DevSecrets vault or, on Linux,
-the user kernel keyring and a Unix socket; Codex 0.166.0+ uses its own shared
-daemon. Desktop-private servers, WSL/native cross-boundary routing,
+the user kernel keyring and a Unix socket. Codex 0.166.0+ uses its shared
+daemon. OpenCode 2 uses a private server owned by its managed launcher.
+Desktop-private servers, WSL/native cross-boundary routing,
 and offline automatic wakeup are not supported.
 
 ## Compact message display
@@ -261,8 +262,9 @@ A post is durably committed once with its recipient snapshot **before** any
 notification. Offline or ambiguous members get `unavailable`; their missed messages
 stay in history for explicit `read`. No automatic offline wakeup, backlog delivery,
 or resend is performed. Each other member is notified independently through the
-existing Claude/Codex adapters with up to eight concurrent deliveries. Envelopes
-identify the thread, post and sender and instruct agents to reply using
+native messaging adapters with up to eight concurrent deliveries. Managed
+OpenCode sessions can join, post, and receive alongside Claude Code and Codex.
+Envelopes identify the thread, post and sender and instruct agents to reply using
 `sessions thread post`, so replies reach all current members. They preserve the
 peer-input/not-consent warning. Direct `send`/`reply` is unchanged.
 

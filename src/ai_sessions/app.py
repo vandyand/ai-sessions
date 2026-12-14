@@ -3655,12 +3655,19 @@ def reopen_from_catalog(state: UserState) -> tuple[Session, list[Session]] | Non
     None when the tab ran nothing, the session is not in the list (one started
     since it was saved), or the list cannot vouch for it; the caller then scans.
     """
-    from .detached import closed, interrupted, terminal_id
+    from .detached import closed, interrupted, remembered, terminal_id, unique_pane_key
 
     terminal = terminal_id()
     if not terminal:
         return None
-    entry = closed().get(terminal) or interrupted().get(terminal)
+    recent = closed()
+    records = {**remembered(), **recent}
+    pane_key = unique_pane_key(terminal, records)
+    entry = recent.get(pane_key)
+    if entry is None:
+        lost = interrupted()
+        pane_key = unique_pane_key(terminal, {**records, **lost})
+        entry = lost.get(pane_key)
     if entry is None:
         return None
     sessions = load_session_catalog(state)
@@ -6277,13 +6284,28 @@ def restart_here(launch_tool: str = "") -> int:
     login read afresh.  ``launch_tool`` names another harness to reopen it
     in, copying the conversation across first.
     """
-    from .detached import request_restart, running_here, stop_for_restart
+    from .detached import (
+        closed,
+        remembered,
+        request_restart,
+        running_here,
+        stop_for_restart,
+        terminal_id,
+        unique_pane_key,
+    )
 
     found = running_here()
     if found is None:
+        terminal = terminal_id()
+        if terminal:
+            recent = closed()
+            pane = unique_pane_key(terminal, {**remembered(), **recent})
+            if pane in recent:
+                return main(["--reopen", *(["--launch-tool", launch_tool] if launch_tool else [])])
         print(
             "sessions: --restart works inside a session that `sessions` opened in Windows "
-            "Terminal; this one was started some other way. Quit it and run `sessions` instead.",
+            "Terminal or in a pane with one saved closed session. Use `ses open HANDLE` "
+            "to choose a specific session.",
             file=sys.stderr,
         )
         return 2
@@ -6534,8 +6556,7 @@ def launch(
     *,
     exact_native: bool = False,
 ) -> int:
-    if IS_WINDOWS and not dry_run and not make_room(session, others):
-        return 1
+    requested = session
     # A dry run still bridges, because the point of printing the command is
     # that it can be pasted and run, and it cannot name a copy that does not
     # exist yet.  Writing the copy is inert until something resumes it.
@@ -6551,6 +6572,12 @@ def launch(
     except BridgeError as error:
         print(f"sessions: {error}", file=sys.stderr)
         return 2
+    tool = active_launch_tool(session)
+    env = config.rules_environment(tool)
+    if not dry_run and not _resume_preflight(session, tool, env):
+        return 2
+    if IS_WINDOWS and not dry_run and not make_room(requested, others):
+        return 1
     if note:
         print(f"sessions: {note}", file=sys.stderr)
     if not dry_run:
@@ -6564,18 +6591,28 @@ def launch(
         print(f"sessions: {error}", file=sys.stderr)
         return 2
     cwd = strip_extended_prefix(session.cwd) or str(HOME)
-    tool = active_launch_tool(session)
-    env = config.rules_environment(tool)
     if config.custom_args_missing(tool):
         print(custom_mode_notice(config, tool), file=sys.stderr)
     if dry_run:
         rule_environment = (config.path, tool) if env is not None else None
         print(launch_preview(cwd, argv, rule_environment=rule_environment))
         return 0
+    from .harnesses import native_clients
     from .session_rules import attach_rules
 
     try:
         os.chdir(cwd)
+        native_client = native_clients.for_tool(tool)
+        if native_client is not None and len(config.provider_command(tool)) == 1:
+            from .new_session import run as run_managed
+
+            if native_client.can_resume(NativeRef(session.session_id, session.storage)):
+                record_launch(session, argv, shutil.which(argv[0]) or "")
+                try:
+                    return run_managed(tool, argv[1:], config=config, seeded=session)
+                except ValueError as error:
+                    print(f"sessions: {error}", file=sys.stderr)
+                    return 2
         with ExitStack() as resources:
             if IS_WINDOWS:
                 # npm ships claude/codex as .cmd shims, and CreateProcess only ever
@@ -6604,6 +6641,18 @@ def launch(
         print(f"sessions: could not launch {argv[0]!r}: {error}", file=sys.stderr)
         return 127
     return 127
+
+
+def _resume_preflight(session: Session, tool: str, env=None) -> bool:
+    guard = REGISTRY.get(tool).guard_resume
+    if isinstance(guard, Unsupported) or not session.storage:
+        return True
+    try:
+        guard(NativeRef(session.launch_target(tool), session.storage), env)
+    except (OSError, ValueError) as error:
+        print(f"sessions: {error}", file=sys.stderr)
+        return False
+    return True
 
 
 def supervisor_hook_files() -> tuple[Path, Path, Path]:
@@ -6679,6 +6728,9 @@ def launch_supervisor(
     root: Path | None = None,
 ) -> int:
     """Start a new supervisor session, or resume an existing one by its native id."""
+    from .handle_titles import enabled as handle_titles_enabled
+    from .harnesses import native_clients
+    from .references import native_key
     from .supervisor.context import supervisor_dir as supervisor_folder
     from .supervisor.create import ENV_VAR, supervisor_title
     from .supervisor.store import load_hook_state, save_hook_state
@@ -6695,27 +6747,39 @@ def launch_supervisor(
     adapter = REGISTRY.get(tool)
     cwd = strip_extended_prefix(str(record.get("cwd", ""))) or str(HOME)
     title = supervisor_title(record)
+    if hook_state.native_session_id and handle_titles_enabled():
+        key = native_key(tool, hook_state.native_session_id)
+        title = state.handles.metadata_for([key]).get(key, {}).get("handle") or title
     if not dry_run and not _restore_native_session(adapter, tool, hook_state.native_session_id):
         return 2
     # Resume only a native session the harness actually stored; one that was started and quit
     # before its first prompt has nothing to resume, so it starts again under the same id.
-    fresh = not _native_session_stored(adapter, hook_state.native_session_id)
+    stored = None
+    native_client = native_clients.for_tool(tool)
+    if native_client is not None and hook_state.native_session_id:
+        stored = native_client.resolve_local(hook_state.native_session_id, cwd)
+    fresh = not (stored or _native_session_stored(adapter, hook_state.native_session_id))
     if fresh and not dry_run and not isinstance(adapter.create_session, Unsupported):
         # This harness cannot name a session it starts, so store one already named and
         # resume it; the tab shows the name from the start and no title is generated.
         try:
             created = adapter.create_session(cwd=cwd, name=title)
-        except (BridgeError, OSError) as error:
+        except (BridgeError, OSError, ValueError) as error:
             print(f"sessions: could not create the supervisor session: {error}", file=sys.stderr)
             return 2
         hook_state = replace(hook_state, native_session_id=created.session_id)
         save_hook_state(hook_state, root)
         record["published_title"] = title
         state.save()
+        stored = created
         fresh = False
     resolve = adapter.resolve
-    stored = None
-    if not fresh and hook_state.native_session_id and not isinstance(resolve, Unsupported):
+    if (
+        stored is None
+        and not fresh
+        and hook_state.native_session_id
+        and not isinstance(resolve, Unsupported)
+    ):
         stored = resolve(hook_state.native_session_id)
     session = Session(
         tool=tool,
@@ -6729,6 +6793,8 @@ def launch_supervisor(
         storage=stored.storage if stored is not None else "",
         origin="supervisor",
     )
+    if not fresh and not dry_run and not _resume_preflight(session, tool):
+        return 2
     if not dry_run and hook_state.native_session_id:
         from .references import assign_sessions
 
@@ -6805,6 +6871,16 @@ def launch_supervisor(
             trust_launch(tool, cwd, argv)
             record_launch(session, argv, executable)
             note_opened(session)
+            if native_client is not None:
+                from .new_session import run as run_managed
+
+                return run_managed(
+                    tool,
+                    argv[len(config.provider_command(tool)) :],
+                    config=config,
+                    seeded=session,
+                    supervisor_directory=Path(folder),
+                )
             if IS_WINDOWS:
                 return run_harness(session, [executable, *argv[1:]])
             if not isinstance(adapter.supervisor_launch, Unsupported):
@@ -6845,9 +6921,11 @@ def open_again(
             others=others,
             exact_native=exact_native,
         )
+    tool = active_launch_tool(item)
+    if not dry_run and tool == item.tool and not _resume_preflight(item, tool):
+        return 2
     if IS_WINDOWS and not dry_run and not make_room(item, others):
         return 1
-    tool = active_launch_tool(item)
     if tool != item.tool:
         if dry_run:
             print(f"sessions: the supervisor would be copied to {tool_label(tool, short=False)}")
@@ -6902,12 +6980,14 @@ def choose_reopen(sessions: list[Session]) -> Session | None:
     In a tab that ran a session, that session, whether it was closed or lost;
     elsewhere the sessions closed most recently in any tab, newest first.
     """
-    from .detached import closed, interrupted, remembered, terminal_id
+    from .detached import closed, interrupted, remembered, terminal_id, unique_pane_key
 
     recent = closed()
     terminal = terminal_id()
     if terminal:
-        entry = recent.get(terminal) or interrupted().get(terminal)
+        lost = interrupted()
+        pane_key = unique_pane_key(terminal, {**remembered(), **recent, **lost})
+        entry = recent.get(pane_key) or lost.get(pane_key)
         if entry is not None:
             item = remembered_session(entry, sessions)
             if item is None:
@@ -6917,7 +6997,7 @@ def choose_reopen(sessions: list[Session]) -> Session | None:
                     file=sys.stderr,
                 )
             return item
-        if terminal in remembered():
+        if pane_key:
             print("sessions: the session in this tab is still running.", file=sys.stderr)
             return None
     choices: list[Session] = []
@@ -6957,7 +7037,7 @@ def choose_reattach(sessions: list[Session]) -> Session | None:
     tab last ran, if its harness has since gone; otherwise every session
     that lost its terminal, newest first.
     """
-    from .detached import detached_sessions, interrupted, terminal_id
+    from .detached import detached_sessions, interrupted, remembered, terminal_id, unique_pane_key
     from .platforms.windows import console_pids
 
     detached = detached_sessions(sessions)
@@ -6977,7 +7057,8 @@ def choose_reattach(sessions: list[Session]) -> Session | None:
 
     lost = interrupted()
     terminal = terminal_id()
-    if terminal and terminal in lost and (item := available(lost[terminal]["session_id"])):
+    pane_key = unique_pane_key(terminal, {**remembered(), **lost}) if terminal else ""
+    if pane_key in lost and (item := available(lost[pane_key]["session_id"])):
         return item
     choices: list[Session] = list(detached)
     for entry in sorted(lost.values(), key=lambda entry: -float(entry.get("at", 0) or 0)):
@@ -7112,7 +7193,8 @@ def build_parser() -> argparse.ArgumentParser:
 
             Commands (each has --help): new, list, open, recent, project, handle,
             whoami (same as identify), detach, layout, send, reply, thread, messaging, desk,
-            workspace, delete, restart/reset, onboard, cuebook. Separate tool: cloudwork --help.
+            workspace, delete, restart/reset, loop, claude-auth, onboard, cuebook.
+            Separate tool: cloudwork --help.
             """
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -7135,6 +7217,7 @@ def build_parser() -> argparse.ArgumentParser:
               sessions new codex
               sessions new claude
               sessions new grok
+              sessions new opencode
               sessions new codex -- --model MODEL
               ses list elev
               ses open elev-mgr
@@ -7228,9 +7311,8 @@ def build_parser() -> argparse.ArgumentParser:
         dest="restart",
         action="store_true",
         help=(
-            "Windows, typed inside a session as `! sessions --restart`: close it and reopen it "
-            "in the same tab, picking up new settings, names or a new login; add one of the "
-            "harness flags below to carry it into that harness instead"
+            "Windows: restart the running managed session or reopen the recorded closed one "
+            "in this pane. Add a harness flag to continue it in that harness."
         ),
     )
     parser.add_argument(
@@ -7287,7 +7369,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--rename",
         nargs=2,
         metavar=("ID_OR_SLUG", "NEW_NAME"),
-        help="rename a session in Claude Code or Codex too; empty name resets it",
+        help="rename a session and update its native title where supported; empty name resets it",
     )
     parser.add_argument(
         "--set-slug",
@@ -7372,6 +7454,14 @@ def _main(argv: list[str] | None = None) -> int:
         from .onboard import main as onboard_main
 
         return onboard_main(raw[1:])
+    if raw[:2] == ["new", "project"]:
+        from .handles_cli import main as handles_main
+
+        return handles_main(["project", "add", *raw[2:]])
+    if raw and raw[0] == "claude-auth":
+        from .harnesses.claude import auth_main
+
+        return auth_main(raw[1:])
     if raw and raw[0] == "new":
         from .new_session import main as new_main
 
@@ -7394,6 +7484,10 @@ def _main(argv: list[str] | None = None) -> int:
         from .layout import main as layout_main
 
         return layout_main(raw[1:])
+    if raw and raw[0] == "loop":
+        from .opencode_loop import main as loop_main
+
+        return loop_main(raw[1:])
     if raw and raw[0] in ("list", "open", "project", "handle", "whoami", "recent"):
         from .handles_cli import main as handles_main
 

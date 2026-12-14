@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from .time_format import eastern_time
 
 TAG = re.compile(
-    r"[ \t]*\\?\[(?P<source>[a-z]+:[^\]\s\\]+) bytes (?P<start>\d+)\.\.(?P<end>\d+)"
+    r"[ \t]*\\?\[(?P<source>[a-z]+:[^\]\s\\]+) (?P<unit>bytes|messages) (?P<start>\d+)\.\.(?P<end>\d+)"
     r"(?: source mtime (?P<mtime>[\d.]+))?(?: observed (?P<observed>[\d.]+))?[^\]\n]*?\\?\]",
     re.I,
 )
@@ -43,7 +43,7 @@ def compact(text: str, labels: dict[str, str] | None = None) -> str:
                 notes[key] = len(notes) + 1
                 name = (labels or {}).get(match["source"], match["source"])
                 details.append(
-                    f"[{notes[key]}] {name}, transcript bytes {match['start']}..{match['end']}, "
+                    f"[{notes[key]}] {name}, transcript {match['unit']} {match['start']}..{match['end']}, "
                     f"written by {_when(match['mtime'])}"
                 )
             if notes[key] not in cited:

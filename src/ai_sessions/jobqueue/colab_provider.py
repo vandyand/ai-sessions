@@ -388,11 +388,19 @@ def ledger() -> dict:
 
 
 def ledger_update(job_id: str, **changes) -> dict:
-    book = ledger()
-    row = book.setdefault(job_id, {})
-    row.update(changes)
-    _write(_ledger_path(), book)
-    return row
+    from ..desk.runtime import serialized
+    from ..fastjson import read, write_atomic
+
+    path = _ledger_path()
+    with serialized(path.with_suffix(".lock"), busy="the Colab ledger is busy; retry shortly"):
+        try:
+            book = read(path)
+        except FileNotFoundError:
+            book = {}
+        row = book.setdefault(job_id, {})
+        row.update(changes)
+        write_atomic(path, book, indent=True)
+        return row
 
 
 def cost_of(row: dict) -> float:

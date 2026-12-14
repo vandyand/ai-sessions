@@ -18,6 +18,20 @@ def terminal_key(value):
     return value.strip().strip("{}").casefold()
 
 
+def _is_terminal_id(value):
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _capture_key(key, entry):
+    key = terminal_key(key)
+    identity = key.removeprefix("launch-") if entry.get("new_launcher") else key
+    return key if _is_terminal_id(identity) else ""
+
+
 def layout_from_panes(panes, *, current=""):
     if not panes or len(panes) > 64:
         raise ValueError("Expected between 1 and 64 visible terminal panes.")
@@ -253,20 +267,23 @@ def current_tab():
     from ..detached import TERMINALS_FILE, _live_remembered, _read, running_here
 
     linked = running_here()
-    caller = terminal_key(linked[0] if linked else os.environ.get("WT_SESSION", ""))
-    try:
-        uuid.UUID(caller)
-    except ValueError:
-        raise ValueError("Current session is not linked to a Windows Terminal pane.") from None
+    terminal = terminal_key(os.environ.get("WT_SESSION", ""))
+    if linked:
+        caller = _capture_key(*linked)
+        if caller.startswith("launch-"):
+            terminal = terminal_key(linked[1].get("wt_session") or terminal)
+            if not _is_terminal_id(terminal):
+                caller = ""
+    else:
+        caller = terminal if _is_terminal_id(terminal) else ""
+    if not caller:
+        raise ValueError("Current session is not linked to a Windows Terminal pane.")
     prefix = f"ai-sessions-{uuid.uuid4().hex}"
     by_terminal = {}
     for terminal, entry in _read(TERMINALS_FILE).items():
-        try:
-            uuid.UUID(terminal_key(terminal))
-        except ValueError:
-            continue
-        if _live_remembered(entry):
-            by_terminal[terminal_key(terminal)] = dict(pid=entry["pid"], started=entry["started"])
+        key = _capture_key(terminal, entry)
+        if key and _live_remembered(entry):
+            by_terminal[key] = dict(pid=entry["pid"], started=entry["started"])
     # Agent tools may run with redirected handles and no console of their own.
     # Keep the verified native client's console when this pane is registered.
     if caller not in by_terminal:

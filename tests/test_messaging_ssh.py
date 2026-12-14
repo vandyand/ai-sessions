@@ -287,7 +287,10 @@ def test_generic_harness_address_is_not_restricted_to_codex_and_claude():
 
 
 def test_harness_without_messaging_adapter_is_explicitly_unavailable():
+    from dataclasses import replace
+
     from ai_sessions.messaging import ssh_transport as ssh
+    from ai_sessions.registry import REGISTRY
 
     cfg = {"machine": "beta", "hosts": {"alpha": {"alias": "alpha", "helper": "/bin/sessions"}}}
     req = {
@@ -298,6 +301,7 @@ def test_harness_without_messaging_adapter_is_explicitly_unavailable():
         "recipient": {**B, "tool": "opencode"},
         "text": "hi",
     }
-    result = ssh.handle(req, cfg)
+    with REGISTRY.temporary(replace(REGISTRY.get("opencode"), messaging=None)):
+        result = ssh.handle(req, cfg)
     assert result["status"] == "unavailable"
     assert "adapter" in result["reason"].lower()

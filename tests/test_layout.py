@@ -100,12 +100,12 @@ def test_parse_profile(spec, rows):
     assert layout.parse_profile(spec) == rows
 
 
-@pytest.mark.parametrize("spec", ["sup / boss", "", " / ", "w0"])
+@pytest.mark.parametrize("spec", ["sup / boss", "", " / ", "w0", "sup0"])
 def test_parse_profile_errors(spec):
     with pytest.raises(ValueError) as error:
         layout.parse_profile(spec)
     if "boss" in spec:
-        assert "valid cells: sup, wrk, w1, w2..., view, desk," in str(error.value)
+        assert "valid cells: sup, wrk, sup1, sup2..., w1, w2..., view, desk," in str(error.value)
         assert "claude" in str(error.value) and "sh" in str(error.value)
 
 
@@ -140,7 +140,7 @@ def test_builtin_profiles_resolve():
     assert layout.column("a:shell").rows[0][0].cwd == "C:\\p\\a"
     assert cells(layout.column("a:new")) == [["ses new claude -p a"]]
     assert cells(layout.column("a:w2 w9 w5")) == [
-        ["ses open a-wrk-2", "ses open a-wrk-9", "ses new claude -p a --role wrk --number 5"]
+        ["ses open a-wrk-2", "ses open a-wrk-9", "ses layout _team-pane a w5 --harness claude"]
     ]
 
 
@@ -149,8 +149,8 @@ def test_defaults_and_dropped_rows():
     assert layout.column("c").profile == "team"
     # c has no workers: the wrk row is dropped.
     assert cells(layout.column("c")) == [
-        ["(c desk)"],
-        ["ses open c-sup-1", "ses desk view c-sup-1"],
+        ["ses layout _desk-pane c desk"],
+        ["ses open c-sup-1", "ses layout _desk-pane c view"],
     ]
     solo = layout.column("solo")
     assert solo.profile == "solo" and cells(solo) == [["ses open solo-ses-4"]]
@@ -290,3 +290,206 @@ def test_take_over_marks_session_panes():
     text = " ".join(" ".join(step) for step in steps)
     assert "$env:AI_SESSIONS_TAKE_OVER='1'; ses open a-desk-1" in text
     assert "TAKE_OVER='1'; ses desk view" not in text
+
+
+def test_fresh_project_layout_starts_the_whole_team(monkeypatch):
+    empty = dict(desk=None, sup=None, wrk=[], all_wrk=[], newest=None, harness=None)
+    monkeypatch.setattr(layout, "team", lambda *args, **kwargs: empty)
+    assert cells(layout.column("inference:desk / supervisor view / w1 w2", harness="codex")) == [
+        ["ses layout _desk-pane inference desk --codex"],
+        [
+            "ses layout _team-pane inference sup --harness codex",
+            "ses layout _desk-pane inference view",
+        ],
+        [
+            "ses layout _team-pane inference w1 --harness codex",
+            "ses layout _team-pane inference w2 --harness codex",
+        ],
+    ]
+
+
+def test_model_applies_to_new_team_panes_only(monkeypatch):
+    model = "openrouter/qwen/qwen4-35b-a3b"
+    monkeypatch.setitem(TEAMS, "fresh", dict(TEAMS["solo"]))
+    assert cells(
+        layout.column("fresh:desk / sup view / w1 claude", harness="opencode", model=model)
+    ) == [
+        [f"ses layout _desk-pane fresh desk --opencode --model {model}"],
+        [
+            f"ses layout _team-pane fresh sup --harness opencode --model {model}",
+            "ses layout _desk-pane fresh view",
+        ],
+        [
+            f"ses layout _team-pane fresh w1 --harness opencode --model {model}",
+            "ses new claude -p fresh",
+        ],
+    ]
+    assert cells(layout.column("a:desk sup / w1 w5", harness="opencode", model=model)) == [
+        ["ses open a-desk-1", "ses open a-sup-1"],
+        ["ses open a-wrk-1", f"ses layout _team-pane a w5 --harness opencode --model {model}"],
+    ]
+
+
+def test_numbered_supervisor_profile_resolves_exact_slot(monkeypatch):
+    from types import SimpleNamespace
+
+    from ai_sessions import handles
+
+    key = type("Key", (), {"tool": "opencode", "session_id": "ses_sup2"})()
+    monkeypatch.setattr(
+        handles,
+        "HandleStore",
+        lambda: SimpleNamespace(
+            lookup_members=lambda reference: [key] if reference == "a-sup-2" else None,
+            metadata_for=lambda keys: {key: {"handle": "a-sup-2"}},
+        ),
+    )
+    assert cells(layout.column('a:"sup2 / w9 w10"')) == [
+        ["ses open a-sup-2"],
+        [
+            "ses open a-wrk-9",
+            "ses layout _team-pane a w10 --harness claude",
+        ],
+    ]
+
+
+def test_missing_numbered_supervisor_uses_requested_slot(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from ai_sessions import detached, handles
+
+    key = SimpleNamespace(tool="opencode", session_id="ses_sup2")
+    commands = []
+    monkeypatch.setattr(
+        handles,
+        "HandleStore",
+        lambda: SimpleNamespace(
+            lookup_members=lambda reference: None,
+            metadata_for=lambda keys: {},
+            current_key=lambda reference: key,
+        ),
+    )
+    monkeypatch.setattr(
+        detached, "live_entry", lambda *args: ("fixture", {"pid": 10, "started": 1.0})
+    )
+    monkeypatch.setattr(layout, "_registry", lambda: tmp_path / "state.sqlite3")
+    monkeypatch.setattr(
+        layout.subprocess,
+        "Popen",
+        lambda argv: commands.append(argv[3:]) or SimpleNamespace(poll=lambda: 0, wait=lambda: 0),
+    )
+    assert cells(layout.column('a:"sup2 / w9 w10"'))[0] == [
+        "ses layout _team-pane a sup2 --harness claude"
+    ]
+    assert layout.main(["_team-pane", "a", "sup2", "--harness", "opencode"]) == 0
+    assert commands == [["new", "opencode", "-p", "a", "--role", "sup", "--number", "2"]]
+
+
+def test_terminal_uses_same_python_as_layout_and_quotes_model(monkeypatch):
+    monkeypatch.setattr(layout.sys, "executable", "C:/candidate env/python.exe")
+    step = [
+        "new-tab",
+        *pane(
+            "worker",
+            layout.Cell(
+                "worker", ["ses", "new", "opencode", "--model", "openrouter/qwen/qwen4-35b-a3b#low"]
+            ).command,
+        ),
+    ]
+    assert layout._terminal_step(step)[-1] == (
+        "& 'C:/candidate env/python.exe' -m ai_sessions new opencode --model "
+        "'openrouter/qwen/qwen4-35b-a3b#low'"
+    )
+    assert "--suppressApplicationTitle" in layout._terminal_step(step)
+    takeover = layout.take_over([["new-tab", *pane("worker", "ses open a-wrk-1")]])[0]
+    assert layout._terminal_step(takeover)[-1] == (
+        "$env:AI_SESSIONS_TAKE_OVER='1'; & 'C:/candidate env/python.exe' -m ai_sessions open a-wrk-1"
+    )
+
+
+@pytest.mark.parametrize(("cell", "handle"), [("w5", "a-wrk-5"), ("sup", "a-sup-1")])
+def test_saved_team_pane_creates_once_then_resumes(monkeypatch, tmp_path, cell, handle):
+    from types import SimpleNamespace
+
+    from ai_sessions import detached, handles
+
+    class Process:
+        def poll(self):
+            return None
+
+        def wait(self):
+            registered.clear()
+            return 0
+
+    commands = []
+    registered = set()
+    polls = []
+    key = SimpleNamespace(tool="opencode", session_id="ses_fixture")
+
+    def team(project):
+        return {"sup": handle if cell == "sup" and commands else None}
+
+    def launch(argv):
+        commands.append(argv[3:])
+        return Process()
+
+    def find_live(tool, session_id):
+        polls.append(bool(registered))
+        if commands and len(polls) % 2 == 0:
+            registered.add(session_id)
+        return ("fixture", {"pid": 10, "started": 1.0}) if session_id in registered else None
+
+    monkeypatch.setattr(layout, "team", team)
+    monkeypatch.setattr(
+        handles,
+        "HandleStore",
+        lambda: SimpleNamespace(
+            lookup_members=lambda _: [key] if commands else [],
+            metadata_for=lambda _: {"fixture": {"handle": handle}},
+            current_key=lambda _: key,
+        ),
+    )
+    monkeypatch.setattr(detached, "live_entry", find_live)
+    monkeypatch.setattr(layout, "_registry", lambda: tmp_path / "state.sqlite3")
+    monkeypatch.setattr(layout.subprocess, "Popen", launch)
+    monkeypatch.setattr(layout.time, "sleep", lambda _: None)
+
+    model = "openrouter/qwen/qwen4-35b-a3b"
+    replay = ["_team-pane", "a", cell, "--harness", "opencode", "--model", model]
+    assert layout.main(replay) == 0
+    assert not registered
+    assert layout.main(replay) == 0
+    native_args = ["new", "opencode", "-p", "a", "--role", "sup" if cell == "sup" else "wrk"]
+    if cell == "w5":
+        native_args += ["--number", "5"]
+    assert commands == [[*native_args, "--model", model], ["open", handle]]
+    assert len(polls) >= 4
+
+
+def test_replaying_an_old_worker_slot_resolves_the_current_handle(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from ai_sessions import detached, handles
+
+    canonical = "a-reviewer"
+    key = SimpleNamespace(tool="opencode", session_id="ses_fixture")
+    monkeypatch.setattr(layout, "_registry", lambda: tmp_path / "state.sqlite3")
+    monkeypatch.setattr(
+        handles,
+        "HandleStore",
+        lambda: SimpleNamespace(
+            lookup_members=lambda _: [key],
+            metadata_for=lambda _: {"fixture": {"handle": canonical}},
+            current_key=lambda reference: key if reference == canonical else pytest.fail(reference),
+        ),
+    )
+    monkeypatch.setattr(detached, "live_entry", lambda *args: None)
+    commands = []
+
+    def launch(argv):
+        commands.append(argv[3:])
+        return SimpleNamespace(poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(layout.subprocess, "Popen", launch)
+    assert layout.main(["_team-pane", "a", "w5", "--harness", "opencode"]) == 0
+    assert commands == [["open", canonical]]

@@ -13,7 +13,7 @@ from ..paths import APP_CONFIG_DIR, env_path
 
 ROOT = env_path("AI_SESSIONS_MESSAGING_DIR", APP_CONFIG_DIR / "messaging")
 RECEIVER_FIELDS = frozenset(
-    "tool session_id name cwd pid started home address vault_name generation registered".split()
+    "tool session_id name cwd pid started home storage address vault_name generation registered owner_pid owner_started".split()
 )
 RECEIPT_FIELDS = frozenset(
     "message_id status reason sender recipient created transport turn_id reply_to acknowledged_by".split()
@@ -107,7 +107,16 @@ def is_live(row: dict) -> bool:
         import psutil
 
         process = psutil.Process(int(row["pid"]))
-        return process.is_running() and abs(process.create_time() - float(row["started"])) < 0.01
+        if not (process.is_running() and abs(process.create_time() - float(row["started"])) < 0.01):
+            return False
+        if "owner_pid" not in row and "owner_started" not in row:
+            return True
+        owner = psutil.Process(int(row["owner_pid"]))
+        return (
+            owner.is_running()
+            and abs(owner.create_time() - float(row["owner_started"])) < 0.01
+            and owner.status() != psutil.STATUS_ZOMBIE
+        )
     except (KeyError, ValueError, TypeError, psutil.Error):
         return False
 

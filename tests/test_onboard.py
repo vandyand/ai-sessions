@@ -139,6 +139,13 @@ def test_role_and_type_tailor_the_primer(isolated):
     assert all(f"## {kind}:" in types for kind in onboard.TYPES)
 
 
+def test_researcher_role_is_named_and_rendered(isolated):
+    text = onboard.render("roles", role="researcher")["text"]
+    assert "rch: researcher" in text
+    assert "You gather evidence" in text
+    assert "wrk: worker" not in text
+
+
 def test_project_section(isolated, monkeypatch):
     repo = isolated / "lego"
     (repo / "docs").mkdir(parents=True)

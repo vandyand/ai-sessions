@@ -42,7 +42,7 @@ NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
 CHECK_REPO = "https://github.com/vandyand/ai-sessions.git"
 PROBE_REF = "refs/heads/aisq-capcheck-never-created"
 VERSION = re.compile(r"(\d+\.\d+(?:\.\d+)?(?:[-.+][0-9A-Za-z.]+)?)")
-HARNESSES = ("claude", "codex", "grok", "ai-sessions")
+HARNESSES = ("claude", "codex", "grok", "ai-sessions", "opencode")
 TAIL = 1500  # characters of output kept per setup step
 
 

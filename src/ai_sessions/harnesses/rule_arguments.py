@@ -129,3 +129,20 @@ def opencode_environment(paths: list[Path]) -> dict[str, str] | None:
     overlay["instructions"] = list(dict.fromkeys([*previous, *files]))
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay, ensure_ascii=False)
     return env
+
+
+def opencode_extension_environment(environment, session_id, *, supervisor=False):
+    env = dict(environment if environment is not None else os.environ)
+    overlay = json.loads(env.get("OPENCODE_CONFIG_CONTENT") or "{}")
+    plugins = overlay.get("plugins", [])
+    if not isinstance(plugins, list):
+        raise ValueError(
+            "Managed OpenCode requires a valid plugins list in OPENCODE_CONFIG_CONTENT"
+        )
+    path = Path(__file__).with_name("opencode_plugin").as_uri()
+    overlay["plugins"] = plugins + ([path] if path not in plugins else [])
+    env["OPENCODE_CONFIG_CONTENT"] = json.dumps(overlay, ensure_ascii=False)
+    if supervisor:
+        env["AI_SESSIONS_OPENCODE_SUPERVISOR_SESSION"] = session_id
+    env["AI_SESSIONS_OPENCODE_PYTHON"] = sys.executable
+    return env

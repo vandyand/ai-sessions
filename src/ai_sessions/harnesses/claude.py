@@ -1152,6 +1152,100 @@ def resume_args(
     return ["--resume", session_id]
 
 
+def auth_main(argv: list[str]) -> int:
+    """Start Claude Code's interactive subscription sign-in."""
+    import argparse
+    import subprocess
+
+    from ..config import LaunchConfig
+
+    parser = argparse.ArgumentParser(
+        prog="ses claude-auth",
+        description="Open Claude Code's subscription sign-in for a Gmail name or email address.",
+    )
+    parser.add_argument("account", metavar="GMAIL_NAME_OR_EMAIL")
+    account = parser.parse_args(argv).account
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*(?:@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?", account):
+        parser.error("enter a Gmail name or an email address")
+    email = account if "@" in account else f"{account}@gmail.com"
+    command = LaunchConfig.load().provider_command("claude")
+    executable = shutil.which(command[0])
+    if executable is None:
+        print(f"sessions: {command[0]!r} is not on PATH", file=sys.stderr)
+        return 127
+    try:
+        return subprocess.call(
+            [executable, *command[1:], "auth", "login", "--claudeai", "--email", email]
+        )
+    except KeyboardInterrupt:
+        return 130
+    except OSError as error:
+        print(f"sessions: could not start Claude sign-in: {error}", file=sys.stderr)
+        return 127
+
+
+AUTH_OVERRIDE_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+_OWNER_SAMPLE_BYTES = 1024 * 1024
+
+
+def _session_owner(ref: NativeRef) -> tuple[str, str] | None:
+    if not ref.storage:
+        return None
+    path = Path(ref.storage)
+    if is_compressed_path(path):
+        return None  # Launch callers restore the transcript before checking it.
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(_OWNER_SAMPLE_BYTES)
+            tail = b""
+            if stream.seek(0, os.SEEK_END) > len(head):
+                stream.seek(max(len(head), stream.tell() - _OWNER_SAMPLE_BYTES))
+                tail = stream.read().partition(b"\n")[2]
+    except FileNotFoundError:
+        return None  # A fresh launch or a session with no local record yet.
+    for line in reversed(head.splitlines() + tail.splitlines()):
+        if b'"session-owner"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (
+            isinstance(row, dict)
+            and row.get("type") == "session-owner"
+            and row.get("sessionId") == ref.session_id
+        ):
+            return str(row.get("accountUuid") or ""), str(row.get("organizationUuid") or "")
+    return None
+
+
+def guard_resume_account(ref: NativeRef, environment: Mapping[str, str] | None = None) -> None:
+    """Keep Claude from silently copying a saved session into a different login."""
+    owner = _session_owner(ref)
+    if owner is None:
+        return  # Older and locally imported sessions can lack ownership metadata.
+    env = os.environ if environment is None else environment
+    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    config = (Path(config_dir).expanduser() if config_dir else HOME) / ".claude.json"
+    unknown = "Cannot verify the active Claude account for this session. Sign in and retry."
+    if any(env.get(name) for name in AUTH_OVERRIDE_VARS):
+        raise ValueError(unknown)
+    try:
+        data = json.loads(config.read_bytes())
+        active = data["oauthAccount"]
+        account = active["accountUuid"]
+        organization = active.get("organizationUuid")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise ValueError(unknown) from None
+    if not isinstance(account, str) or not account or not owner[0]:
+        raise ValueError(unknown)
+    if account != owner[0] or owner[1] and organization != owner[1]:
+        raise ValueError(
+            "This session belongs to a different Claude account. "
+            "Switch to the original account and retry. No copy was started."
+        )
+
+
 def resume_name_args(name: str) -> list[str]:
     # A plain --resume leaves the prompt box and tab title blank; --name fills both.
     return ["--name", name]
@@ -1235,6 +1329,7 @@ ADAPTER = HarnessAdapter(
     name="claude",
     native_executable=native_executable,
     current_session=current_session,
+    guard_resume=guard_resume_account,
     restart_discard_options=(
         "--resume",
         "-r",

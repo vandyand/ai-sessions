@@ -30,9 +30,10 @@ ses layout tran --dry-run                     print who goes where and every wt 
   column evenly and cells split a row evenly; resize by hand with
   Shift+Alt+arrows. Rows left empty after expansion (`wrk` with no active
   workers) are dropped.
-- Cells: `sup` supervisor, `wrk` one cell per recently active worker (up to
+- Cells: `sup` the default supervisor, `sup1`, `sup2`... a specific supervisor,
+  `wrk` one cell per recently active worker (up to
   `--workers`), `w1`, `w2`... a specific worker, `view` the Desk view, `desk` the
-  Desk conversation, `claude`/`codex`/`grok` a new session through
+  Desk conversation, `claude`/`codex`/`grok`/`opencode` a new session through
   `ses new` (folder trust and session rules as usual), `ses` the project's most
   recent session, `sh` a plain shell in the project folder.
 - Built-in profiles: `team` = `desk / sup view / wrk` (the default for projects
@@ -55,12 +56,16 @@ the same from any pane; `--dry-run` on `add` and `spare` prints the plan.
 wide enough for its columns, instead of opening a tab. It opens a new tab only
 when no spare has room and the pane you typed in is not leftover space (a
 full-height pane narrower than the window, which is filled in place, 3.60.0+), or with `--new-tab` (or `--new-window`, `--take-over`,
-`--preview`). Spare panes opened before 3.56.0 don't take requests; reopen the
-layout once.
+`--preview`). Layout requests use spare panes from the same ai-sessions
+version and installation. Reopen the layout after upgrading to register a
+spare for the new version.
 
 A `wN` cell for a worker the project doesn't have yet starts one under exactly
 that handle (`ses new HARNESS -p PROJECT --role wrk --number N`). The harness is
 the one used by the project's newest session, or `--harness`.
+Use `--model` to select a model for new workers, supervisors, and Desk
+conversations of that harness. The spare pane keeps the harness, model, and
+worker count for the requested columns.
 Don't test layouts by opening panes in a window you are working in: use
 `--dry-run`, or `--new-window` and close only the window you opened.
 

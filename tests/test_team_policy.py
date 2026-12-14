@@ -6,7 +6,7 @@ from ai_sessions.registry import REGISTRY
 
 def test_team_roles_only(monkeypatch):
     monkeypatch.delenv("AI_SESSIONS_TEAM_RULE", raising=False)
-    assert all(team_policy.team_session(role) for role in ("wrk", "mgr", "sup", "desk"))
+    assert all(team_policy.team_session(role) for role in ("wrk", "mgr", "sup", "desk", "rch"))
     assert not team_policy.team_session("session")
     assert not team_policy.team_session("")
     monkeypatch.setenv("AI_SESSIONS_TEAM_RULE", "0")

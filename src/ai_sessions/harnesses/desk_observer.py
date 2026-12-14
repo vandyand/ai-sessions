@@ -111,6 +111,7 @@ def run_model(
     citation_ids=None,
     output_schema=None,
     read_context=None,
+    project_reader=None,
 ):
     """Existing CLI login only; bounded memory, execution time, and pipe writes.
 
@@ -118,15 +119,6 @@ def run_model(
     authentication. --bare is deliberately absent because it disables OAuth.
     """
     _check_stop(stop)
-    executable = shutil.which("claude")
-    if os.name == "nt":
-        from ..harnesses.claude import native_executable
-
-        # Native argv preserves empty --tools and literal JSON. npm .cmd shims
-        # route through cmd.exe, whose quoting rules do not preserve these safely.
-        executable = native_executable()
-    if not executable:
-        raise RuntimeError("Claude CLI unavailable; install/sign in separately")
     schema = json.loads(json.dumps(output_schema if output_schema is not None else BRIEFING_SCHEMA))
     if output_schema is not None:
         pass  # A separately validated details schema cannot edit the legacy decision core.
@@ -137,6 +129,34 @@ def run_model(
     elif citation_ids is not None:
         # Historical-prefix-only synthesis can describe Overview, not change decisions.
         schema["properties"]["decisions"]["maxItems"] = 0
+    backend = os.environ.get("AI_SESSIONS_DESK_BACKEND", "claude")
+    if backend == "opencode":
+        from . import opencode_inference
+
+        if read_context is not None and project_reader is None:
+            raise ValueError("OpenCode Desk file context requires a bounded project reader")
+        return opencode_inference.run(
+            prompt,
+            stop,
+            model=os.environ.get("AI_SESSIONS_DESK_MODEL", opencode_inference.DEFAULT_MODEL),
+            schema=schema,
+            system=system,
+            timeout=timeout,
+            max_output_bytes=max_output_bytes,
+            project_reader=project_reader,
+        )
+    if backend != "claude":
+        raise ValueError("AI_SESSIONS_DESK_BACKEND must be claude or opencode")
+
+    executable = shutil.which("claude")
+    if os.name == "nt":
+        from ..harnesses.claude import native_executable
+
+        # Native argv preserves empty --tools and literal JSON. npm .cmd shims
+        # route through cmd.exe, whose quoting rules do not preserve these safely.
+        executable = native_executable()
+    if not executable:
+        raise RuntimeError("Claude CLI unavailable; install/sign in separately")
     command = [
         executable,
         "-p",
@@ -279,7 +299,13 @@ def run_model(
     return result
 
 
+def context_unit(tool):
+    return "messages" if tool == "opencode" else "bytes"
+
+
 def supports_context_source(source):
+    if context_unit(source.get("tool")) == "messages":
+        return bool(source.get("storage"))
     return source.get("tool") in ("claude", "codex") and str(source.get("storage", "")).endswith(
         ".jsonl"
     )
