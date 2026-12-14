@@ -1238,6 +1238,45 @@ def forked_from(storage: str) -> str:
     return head[start:end] if end > start else ""
 
 
+# Cheap worker backends: Claude Code with every model tier on another provider.
+# DeepSeek 1017 scored 10/10 at $0.0035 per task in the December 14, 2026
+# agentic-coding benchmark; change the pin here after a new benchmark.
+DEEPSEEK_MODEL = "deepseek/deepseek-v4.1-flash-1017"
+GLM_MODEL = "glm-5.3-flash"
+LAUNCH_BACKENDS = {
+    "deepseek": {
+        "title": "DeepSeek V4.1 Flash via OpenRouter",
+        "base_url": "https://openrouter.ai/api",
+        "secret": "OPENROUTER_API_KEY",
+        "model": DEEPSEEK_MODEL,
+        "models_url": "https://openrouter.ai/api/v1/models",
+        "credits_url": "https://openrouter.ai/api/v1/credits",
+    },
+    "glm": {
+        "title": "GLM via the Z.ai GLM Coding Plan",
+        "base_url": "https://api.z.ai/api/anthropic",
+        "secret": "ZAI_GLM_API_KEY",
+        "model": GLM_MODEL,
+    },
+}
+
+
+def backend_environment(spec: Mapping[str, str], token: str, model: str) -> dict[str, str]:
+    """Point Claude Code and every model tier it uses at ``spec``'s provider."""
+    return {
+        "ANTHROPIC_BASE_URL": spec["base_url"],
+        "ANTHROPIC_AUTH_TOKEN": token,
+        "ANTHROPIC_API_KEY": "",  # must be empty, or the login is used instead
+        "ANTHROPIC_MODEL": model,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
+        "CLAUDE_CODE_SUBAGENT_MODEL": model,
+        "DISABLE_TELEMETRY": "1",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    }
+
+
 def guard_resume_account(ref: NativeRef, environment: Mapping[str, str] | None = None) -> None:
     """Keep Claude from silently copying a saved session into a different login."""
     owner = _session_owner(ref)
@@ -1350,6 +1389,8 @@ ADAPTER = HarnessAdapter(
     current_session=current_session,
     guard_resume=guard_resume_account,
     forked_from=forked_from,
+    launch_backends=LAUNCH_BACKENDS,
+    backend_environment=backend_environment,
     restart_discard_options=(
         "--resume",
         "-r",

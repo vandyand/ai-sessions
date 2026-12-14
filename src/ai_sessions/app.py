@@ -6576,6 +6576,24 @@ def launch(
     env = config.rules_environment(tool)
     if not dry_run and not _resume_preflight(session, tool, env):
         return 2
+    from . import launch_backends
+
+    if dry_run:
+        backend = launch_backends.recorded(tool, session.launch_target(tool) or session.session_id)
+        if backend:
+            print(
+                f"sessions: this session runs on backend {backend['backend']} "
+                f"({backend['model']}); its key is added from DevSecrets at launch",
+                file=sys.stderr,
+            )
+    else:
+        try:
+            env = launch_backends.resume_environment(
+                tool, session.launch_target(tool) or session.session_id, env
+            )
+        except ValueError as error:
+            print(f"sessions: {error}", file=sys.stderr)
+            return 2
     if IS_WINDOWS and not dry_run and not make_room(requested, others):
         return 1
     if note:
