@@ -369,7 +369,9 @@ def test_missing_numbered_supervisor_uses_requested_slot(monkeypatch, tmp_path):
             current_key=lambda reference: key,
         ),
     )
-    monkeypatch.setattr(detached, "live_entry", lambda *args: ("fixture", {"pid": 10, "started": 1.0}))
+    monkeypatch.setattr(
+        detached, "live_entry", lambda *args: ("fixture", {"pid": 10, "started": 1.0})
+    )
     monkeypatch.setattr(layout, "_registry", lambda: tmp_path / "state.sqlite3")
     monkeypatch.setattr(
         layout.subprocess,

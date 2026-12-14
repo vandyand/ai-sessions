@@ -34,7 +34,9 @@ def _fixture(tmp_path, monkeypatch):
 def test_mismatched_account_blocks_launch_before_making_room(tmp_path, monkeypatch, capsys):
     account, transcript = _fixture(tmp_path, monkeypatch)
     account.write_text(json.dumps({"oauthAccount": {"accountUuid": "other-account"}}))
-    session = Session("claude", "original", "worker", str(tmp_path), 0, 0, "", True, str(transcript))
+    session = Session(
+        "claude", "original", "worker", str(tmp_path), 0, 0, "", True, str(transcript)
+    )
     with (
         patch.object(app, "IS_WINDOWS", True),
         patch.object(app, "prepare_launch", return_value=(session, "")),

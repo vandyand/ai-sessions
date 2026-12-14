@@ -1431,7 +1431,9 @@ def _terminal_step(step: list[str]) -> list[str]:
     if not invocation.startswith("ses "):
         return step
     prefix = command[: len(command) - len(invocation)]
-    pinned_title = ["--suppressApplicationTitle"] if _creates_pane(step) and "--title" in step else []
+    pinned_title = (
+        ["--suppressApplicationTitle"] if _creates_pane(step) and "--title" in step else []
+    )
     return [
         *step[:1],
         *pinned_title,
