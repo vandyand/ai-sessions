@@ -34,6 +34,7 @@ SES_COMMANDS = (
     "delete",
     "restart",
     "loop",
+    "claude-auth",
     "onboard",
     "cuebook",
 )

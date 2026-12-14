@@ -30,7 +30,8 @@ ses layout tran --dry-run                     print who goes where and every wt 
   column evenly and cells split a row evenly; resize by hand with
   Shift+Alt+arrows. Rows left empty after expansion (`wrk` with no active
   workers) are dropped.
-- Cells: `sup` supervisor, `wrk` one cell per recently active worker (up to
+- Cells: `sup` the default supervisor, `sup1`, `sup2`... a specific supervisor,
+  `wrk` one cell per recently active worker (up to
   `--workers`), `w1`, `w2`... a specific worker, `view` the Desk view, `desk` the
   Desk conversation, `claude`/`codex`/`grok`/`opencode` a new session through
   `ses new` (folder trust and session rules as usual), `ses` the project's most

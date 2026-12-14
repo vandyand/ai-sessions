@@ -1152,6 +1152,38 @@ def resume_args(
     return ["--resume", session_id]
 
 
+def auth_main(argv: list[str]) -> int:
+    """Start Claude Code's interactive subscription sign-in."""
+    import argparse
+    import subprocess
+
+    from ..config import LaunchConfig
+
+    parser = argparse.ArgumentParser(
+        prog="ses claude-auth",
+        description="Open Claude Code's subscription sign-in for a Gmail name or email address.",
+    )
+    parser.add_argument("account", metavar="GMAIL_NAME_OR_EMAIL")
+    account = parser.parse_args(argv).account
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*(?:@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?", account):
+        parser.error("enter a Gmail name or an email address")
+    email = account if "@" in account else f"{account}@gmail.com"
+    command = LaunchConfig.load().provider_command("claude")
+    executable = shutil.which(command[0])
+    if executable is None:
+        print(f"sessions: {command[0]!r} is not on PATH", file=sys.stderr)
+        return 127
+    try:
+        return subprocess.call(
+            [executable, *command[1:], "auth", "login", "--claudeai", "--email", email]
+        )
+    except KeyboardInterrupt:
+        return 130
+    except OSError as error:
+        print(f"sessions: could not start Claude sign-in: {error}", file=sys.stderr)
+        return 127
+
+
 AUTH_OVERRIDE_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
 _OWNER_SAMPLE_BYTES = 1024 * 1024
 

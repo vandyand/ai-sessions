@@ -40,6 +40,7 @@ BUILTIN_PROFILES = {
 }
 TOKEN_HELP = {
     "sup": "the project's supervisor",
+    "sup1, sup2, ...": "one specific supervisor (PROJECT-sup-1, ...)",
     "wrk": "one cell per recently active worker (up to --workers)",
     "w1, w2, ...": "one specific worker (PROJECT-wrk-1, ...)",
     "view": "the Desk view",
@@ -129,10 +130,10 @@ def parse_profile(spec: str) -> list[list[str]]:
             if cell
         ]
         for cell in cells:
-            if cell not in valid and not re.fullmatch(r"w[1-9][0-9]?", cell):
+            if cell not in valid and not re.fullmatch(r"(?:sup|w)[1-9][0-9]?", cell):
                 raise ValueError(
                     f"unknown cell {cell!r} in profile {spec!r}; valid cells: "
-                    + ", ".join([*valid[:2], "w1, w2...", *valid[2:]])
+                    + ", ".join([*valid[:2], "sup1, sup2...", "w1, w2...", *valid[2:]])
                 )
         if cells:
             rows.append(cells)
@@ -361,6 +362,22 @@ def _cells(token, label, handle, home, folder, members, model, harness_override)
         if sup:
             return [Cell(sup, ["ses", "open", sup])]
         return [Cell(f"{label} supervisor", [*team_command, *model_args] if handle else None)]
+    if re.fullmatch(r"sup[1-9][0-9]?", token):
+        reference = f"{handle}-sup-{token[3:]}"
+        if handle:
+            from .handles import HandleStore
+
+            store = HandleStore()
+            found = store.lookup_members(reference)
+            if found:
+                names = {row["handle"] for row in store.metadata_for(found).values()}
+                if len(names) != 1:
+                    raise ValueError(f"could not resolve the saved supervisor {reference!r}")
+                name = names.pop()
+                return [Cell(name, ["ses", "open", name])]
+        if not handle:
+            return [Cell(f"{label} supervisor {token[3:]}", None)]
+        return [Cell(f"{reference} (new)", [*team_command, *model_args])]
     if token in ("desk", "view"):
         desk = members["desk"]
         if token == "desk" and desk:
@@ -1192,17 +1209,22 @@ def team_pane(argv) -> int:
     parser.add_argument("cell")
     _launch_options(parser)
     args = parser.parse_args(argv)
-    if args.cell != "sup" and not re.fullmatch(r"w[1-9][0-9]?", args.cell):
-        parser.error("expected sup or a numbered worker")
+    if args.cell != "sup" and not re.fullmatch(r"(?:sup|w)[1-9][0-9]?", args.cell):
+        parser.error("expected sup, a numbered supervisor, or a numbered worker")
     if args.harness is None:
         parser.error("--harness is required")
 
     store = HandleStore()
-    role = "sup" if args.cell == "sup" else "wrk"
-    handle = f"{args.project}-wrk-{args.cell[1:]}"
+    numbered_supervisor = re.fullmatch(r"sup([1-9][0-9]?)", args.cell)
+    role = "sup" if args.cell == "sup" or numbered_supervisor else "wrk"
+    handle = (
+        f"{args.project}-sup-{numbered_supervisor[1]}"
+        if numbered_supervisor
+        else f"{args.project}-wrk-{args.cell[1:]}"
+    )
 
     def existing():
-        if role == "sup":
+        if args.cell == "sup":
             return team(args.project)["sup"]
         members = store.lookup_members(handle)
         if not members:
@@ -1234,8 +1256,9 @@ def team_pane(argv) -> int:
                 launch = ["open", current]
             else:
                 launch = ["new", args.harness, "-p", args.project, "--role", role]
-                if role == "wrk":
-                    launch += ["--number", args.cell[1:]]
+                if args.cell != "sup":
+                    number = numbered_supervisor[1] if numbered_supervisor else args.cell[1:]
+                    launch += ["--number", number]
                 if args.model is not None:
                     launch += ["--model", args.model]
             process = subprocess.Popen([sys.executable, "-m", "ai_sessions", *launch])

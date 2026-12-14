@@ -7193,7 +7193,8 @@ def build_parser() -> argparse.ArgumentParser:
 
             Commands (each has --help): new, list, open, recent, project, handle,
             whoami (same as identify), detach, layout, send, reply, thread, messaging, desk,
-            workspace, delete, restart/reset, loop, onboard, cuebook. Separate tool: cloudwork --help.
+            workspace, delete, restart/reset, loop, claude-auth, onboard, cuebook.
+            Separate tool: cloudwork --help.
             """
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -7457,6 +7458,10 @@ def _main(argv: list[str] | None = None) -> int:
         from .handles_cli import main as handles_main
 
         return handles_main(["project", "add", *raw[2:]])
+    if raw and raw[0] == "claude-auth":
+        from .harnesses.claude import auth_main
+
+        return auth_main(raw[1:])
     if raw and raw[0] == "new":
         from .new_session import main as new_main
 

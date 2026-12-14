@@ -100,12 +100,12 @@ def test_parse_profile(spec, rows):
     assert layout.parse_profile(spec) == rows
 
 
-@pytest.mark.parametrize("spec", ["sup / boss", "", " / ", "w0"])
+@pytest.mark.parametrize("spec", ["sup / boss", "", " / ", "w0", "sup0"])
 def test_parse_profile_errors(spec):
     with pytest.raises(ValueError) as error:
         layout.parse_profile(spec)
     if "boss" in spec:
-        assert "valid cells: sup, wrk, w1, w2..., view, desk," in str(error.value)
+        assert "valid cells: sup, wrk, sup1, sup2..., w1, w2..., view, desk," in str(error.value)
         assert "claude" in str(error.value) and "sh" in str(error.value)
 
 
@@ -328,6 +328,59 @@ def test_model_applies_to_new_team_panes_only(monkeypatch):
         ["ses open a-desk-1", "ses open a-sup-1"],
         ["ses open a-wrk-1", f"ses layout _team-pane a w5 --harness opencode --model {model}"],
     ]
+
+
+def test_numbered_supervisor_profile_resolves_exact_slot(monkeypatch):
+    from types import SimpleNamespace
+
+    from ai_sessions import handles
+
+    key = type("Key", (), {"tool": "opencode", "session_id": "ses_sup2"})()
+    monkeypatch.setattr(
+        handles,
+        "HandleStore",
+        lambda: SimpleNamespace(
+            lookup_members=lambda reference: [key] if reference == "a-sup-2" else None,
+            metadata_for=lambda keys: {key: {"handle": "a-sup-2"}},
+        ),
+    )
+    assert cells(layout.column('a:"sup2 / w9 w10"')) == [
+        ["ses open a-sup-2"],
+        [
+            "ses open a-wrk-9",
+            "ses layout _team-pane a w10 --harness claude",
+        ],
+    ]
+
+
+def test_missing_numbered_supervisor_uses_requested_slot(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from ai_sessions import detached, handles
+
+    key = SimpleNamespace(tool="opencode", session_id="ses_sup2")
+    commands = []
+    monkeypatch.setattr(
+        handles,
+        "HandleStore",
+        lambda: SimpleNamespace(
+            lookup_members=lambda reference: None,
+            metadata_for=lambda keys: {},
+            current_key=lambda reference: key,
+        ),
+    )
+    monkeypatch.setattr(detached, "live_entry", lambda *args: ("fixture", {"pid": 10, "started": 1.0}))
+    monkeypatch.setattr(layout, "_registry", lambda: tmp_path / "state.sqlite3")
+    monkeypatch.setattr(
+        layout.subprocess,
+        "Popen",
+        lambda argv: commands.append(argv[3:]) or SimpleNamespace(poll=lambda: 0, wait=lambda: 0),
+    )
+    assert cells(layout.column('a:"sup2 / w9 w10"'))[0] == [
+        "ses layout _team-pane a sup2 --harness claude"
+    ]
+    assert layout.main(["_team-pane", "a", "sup2", "--harness", "opencode"]) == 0
+    assert commands == [["new", "opencode", "-p", "a", "--role", "sup", "--number", "2"]]
 
 
 def test_terminal_uses_same_python_as_layout_and_quotes_model(monkeypatch):

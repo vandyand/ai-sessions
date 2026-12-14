@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.64.19 — 2026-12-13
+
+- `ses claude-auth ACCOUNT` opens Claude Code's subscription sign-in with the supplied Gmail name or email address.
+- Layout cells such as `sup2` select the exact numbered supervisor and create that slot when it is missing.
+
 ## 3.64.18 — 2026-12-13
 
 - From a pane with one recorded closed session, `ses --restart --codex` reopens that conversation in Codex. `ses open HANDLE --codex` selects the session by handle from any pane. Both commands also accept the other harness flags.
