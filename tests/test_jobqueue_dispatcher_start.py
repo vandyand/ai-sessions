@@ -32,3 +32,20 @@ def test_ensure_does_not_spawn_while_the_retiring_dispatcher_still_owns_the_lock
     monkeypatch.setattr(dispatcher.subprocess, "Popen", spawn)
     assert dispatcher.ensure() == old
     assert spawn.call_count == 0
+
+
+def test_an_older_install_never_replaces_a_newer_dispatcher(tmp_path, monkeypatch):
+    newer = {"state": "running", "version": "999.0.0", "pid": 300, "generation": "new"}
+    monkeypatch.setattr(dispatcher, "folder", lambda: tmp_path)
+    monkeypatch.setattr(dispatcher, "status", lambda: newer)
+    spawn = Mock()
+    monkeypatch.setattr(dispatcher.subprocess, "Popen", spawn)
+    assert dispatcher.ensure() == newer
+    assert not (tmp_path / "dispatcher.stop").exists()
+    assert spawn.call_count == 0
+
+
+def test_release_order_is_numeric():
+    assert dispatcher._release("3.64.23") > dispatcher._release("3.64.15")
+    assert dispatcher._release("3.100.0") > dispatcher._release("3.64.23")
+    assert dispatcher._release("old") < dispatcher._release("3.64.23")

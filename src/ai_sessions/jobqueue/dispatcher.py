@@ -903,8 +903,18 @@ def loop(interval: float = INTERVAL, generation: str = "") -> int:
                 time.sleep(1)
 
 
+def _release(version) -> tuple[int, ...]:
+    import re
+
+    return tuple(int(part) for part in re.findall(r"\d+", str(version or ""))[:3])
+
+
 def ensure() -> dict:
-    """Start the hidden dispatcher unless one of this version already runs."""
+    """Start the hidden dispatcher unless one of this version, or a newer one, runs.
+
+    An older install (a leftover candidate environment, a session started before an
+    upgrade) never replaces a newer dispatcher: it would downgrade the whole queue.
+    """
     import uuid
 
     from ..desk.runtime import clean_environment
@@ -912,6 +922,8 @@ def ensure() -> dict:
     current = status()
     if current.get("state") == "running":
         if current.get("version") == __version__:
+            return current
+        if _release(current.get("version")) > _release(__version__):
             return current
         (folder() / "dispatcher.stop").write_text(current.get("generation", ""), encoding="utf-8")
         deadline = time.monotonic() + 40
