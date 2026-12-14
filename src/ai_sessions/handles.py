@@ -125,6 +125,28 @@ def _role(item):
     return (_ROLES[match[1].lower()], max(1, int(match[2] or 1))) if match else ("session", 1)
 
 
+_FORK_MARK = '"forkedFrom":{"sessionId":"'
+_FORK_SCAN = 256 * 1024
+
+
+def _forked_from(item) -> str:
+    """The session a Claude transcript was forked from, read from its first records."""
+    if item.tool != "claude" or not getattr(item, "storage", ""):
+        return ""
+    try:
+        with open(item.storage, "rb") as handle:
+            head = handle.read(_FORK_SCAN).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    start = head.find(_FORK_MARK)
+    if start < 0:
+        return ""
+    start += len(_FORK_MARK)
+    end = head.find('"', start)
+    parent = head[start:end] if end > start else ""
+    return parent if parent and parent != item.session_id else ""
+
+
 def _default_handle(project, role, number):
     component = "ses" if role == "session" else role
     return f"{project}-{component}-{number}"
@@ -586,6 +608,12 @@ class HandleStore:
                     ).fetchall()
                     if len(rows) == 1:
                         owner = rows[0][0]
+                if not owner:
+                    # A Claude account copy ("copy to <account> and continue") is a fork with a
+                    # new ID; it continues the same handle instead of taking a new one.
+                    parent = _forked_from(item)
+                    if parent:
+                        owner = self._owner(connection, native_key(item.tool, parent))
                 fresh = not owner
                 if fresh:
                     owner = uuid.uuid4().hex
