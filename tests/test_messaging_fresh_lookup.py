@@ -30,13 +30,12 @@ def fresh_lookup(tmp_path, monkeypatch):
         calls.append("receivers")
         return list(receivers)
 
-    def discover(*, use_cache):
-        assert use_cache is False
+    def discover():
         calls.append("discovery")
         return list(discovered)
 
     monkeypatch.setattr(cli, "reachable", reachable)
-    monkeypatch.setattr(app, "load_sessions", discover)
+    monkeypatch.setattr(app, "load_session_catalog", discover)
     monkeypatch.setattr(store, "ROOT", tmp_path / "messages")
     monkeypatch.setattr(
         store, "save_receiver", lambda *a: pytest.fail("no registration side effect")
@@ -123,11 +122,11 @@ def test_existing_ambiguous_receiver_name_does_not_trigger_discovery(fresh_looku
 def test_receiver_disappearing_during_discovery_is_not_used(fresh_lookup, monkeypatch):
     item, _, receivers, _, _, _, deliveries = fresh_lookup
 
-    def discover(*, use_cache):
+    def discover():
         receivers.clear()
         return [item]
 
-    monkeypatch.setattr(app, "load_sessions", discover)
+    monkeypatch.setattr(app, "load_session_catalog", discover)
     with pytest.raises(ValueError, match="registered"):
         cli.send_message(item.title, "offline test fixture", None)
     assert not deliveries

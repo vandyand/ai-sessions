@@ -389,3 +389,35 @@ def test_known_session_does_not_rescan_on_every_poll(monkeypatch):
     )
     assert new_session.run("sample", []) == 0
     assert identify.call_count == 1
+
+
+def test_unidentified_session_backs_off(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from ai_sessions import new_session
+
+    adapter = SimpleNamespace(
+        name="sample",
+        label="Sample",
+        home="home",
+        native_executable=lambda: "native.exe",
+        current_session=Mock(),
+        restart_discard_options=(),
+        contain_launch=False,
+        rediscover=None,
+        resume_args=lambda **kw: ["resume", kw["session_id"]],
+    )
+    child = Mock(pid=10)
+    child.wait.side_effect = [subprocess.TimeoutExpired("native", 0.25)] * 3 + [0]
+    monkeypatch.setattr(new_session.REGISTRY, "get", lambda _: adapter)
+    monkeypatch.setattr(new_session.subprocess, "Popen", lambda *a, **kw: child)
+    monkeypatch.setattr(new_session, "_specs", lambda *args: {})
+    monkeypatch.setattr(new_session, "_started", lambda _: 1)
+    monkeypatch.setattr(new_session, "_closed", lambda _: None)
+    monkeypatch.setattr(new_session.time, "monotonic", lambda: 100.0)
+    identify = Mock(return_value=None)
+    monkeypatch.setattr(new_session, "_identify", identify)
+    assert new_session.run("sample", []) == 0
+    assert identify.call_count == 1
