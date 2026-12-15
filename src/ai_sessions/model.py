@@ -233,6 +233,7 @@ class Session:
     conversation_blocker: str = ""
     supervises: str = ""
     supervised_by: str = ""
+    _resume_account_args: tuple[str, ...] = ()
     compressed: bool = False
     # The name the harness itself shows, which ``title`` may override; "" when unknown.
     provider_title: str = ""

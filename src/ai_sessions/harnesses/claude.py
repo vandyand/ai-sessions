@@ -1279,8 +1279,8 @@ def backend_environment(spec: Mapping[str, str], token: str, model: str) -> dict
     }
 
 
-def guard_resume_account(ref: NativeRef, environment: Mapping[str, str] | None = None) -> None:
-    """Keep Claude from silently copying a saved session into a different login."""
+def guard_resume_account(ref: NativeRef, environment: Mapping[str, str] | None = None):
+    """Fork on a verified account change; leave the original transcript intact."""
     owner = _session_owner(ref)
     if owner is None:
         return  # Older and locally imported sessions can lack ownership metadata.
@@ -1300,10 +1300,8 @@ def guard_resume_account(ref: NativeRef, environment: Mapping[str, str] | None =
     if not isinstance(account, str) or not account or not owner[0]:
         raise ValueError(unknown)
     if account != owner[0] or owner[1] and organization != owner[1]:
-        raise ValueError(
-            "This session belongs to a different Claude account. "
-            "Switch to the original account and retry. No copy was started."
-        )
+        return ("--fork-session",)
+    return ()
 
 
 def resume_name_args(name: str) -> list[str]:
