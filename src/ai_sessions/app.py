@@ -7046,6 +7046,13 @@ def move_supervisor(item: Session, tool: str, state: UserState) -> str:
     session_id = target.session_id if target.tool == tool else target.launch_targets.get(tool, "")
     if not session_id:
         return f"could not copy the supervisor to {label}"
+    # The new native copy must own the same handle before launch_supervisor looks
+    # it up; waiting for the next catalog refresh leaves the old title in place.
+    member = target if target.tool == tool else replace(target, tool=tool, session_id=session_id)
+    try:
+        state.handles.link(item, member)
+    except (OSError, ValueError) as error:
+        return f"could not link the supervisor handle: {error}"
     try:
         # Its hook looks for compaction only in what the supervisor writes from here on.
         offset = os.stat(target.storage).st_size if target.storage else 0

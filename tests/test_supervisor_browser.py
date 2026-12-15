@@ -325,6 +325,12 @@ class SupervisorBrowserTests(Fixture):
         launched: list[str] = []
 
         def fake_launch(record, config, state, dry_run=False):
+            from ai_sessions.references import native_key
+
+            key = native_key("codex", "moved-id")
+            self.assertEqual(
+                state.handles.metadata_for([key]).get(key, {}).get("handle"), supervisor.handle
+            )
             launched.append((state.supervisors[record]["tool"], load_hook_state(record)))
             return 0
 
