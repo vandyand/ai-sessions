@@ -645,6 +645,8 @@ def run(
             started = _started(process.pid)
             current = seeded
             remembered_at = time.monotonic()
+            next_identify = remembered_at
+            identify_delay = 0.25
             completed = False
             try:
                 if current is not None:
@@ -654,11 +656,16 @@ def run(
                         register(process, started, resources)
                 while True:
                     try:
-                        item = (
-                            _identify(adapter, process.pid, started, cwd, current)
-                            if seeded is None
-                            else None
-                        )
+                        now = time.monotonic()
+                        item = None
+                        if seeded is None and (
+                            (current is None and now >= next_identify)
+                            or (current is not None and now - remembered_at >= 60)
+                        ):
+                            if current is None:
+                                next_identify = now + identify_delay
+                                identify_delay = min(identify_delay * 2, 30)
+                            item = _identify(adapter, process.pid, started, cwd, current)
                         if item is not None and (
                             current is None or current.session_id != item.session_id
                         ):
@@ -695,6 +702,11 @@ def run(
         wanted = _closed(process.pid)
         if wanted is None:
             return code
+        if seeded is None:
+            try:
+                current = _identify(adapter, process.pid, started, cwd, current) or current
+            except (OSError, ValueError):
+                pass
         registered = _latest_registered(adapter, process.pid, started, cwd)
         if registered is not None:
             current = registered

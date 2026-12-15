@@ -3801,6 +3801,40 @@ class Browser(ProjectsView):
         finally:
             self._set_input_timeout(100 if self.refresh is not None else 1000)
 
+    def delete_selected(self) -> None:
+        """Review and delete the selected native session through the existing CLI."""
+        if self.view == "projects":
+            row = self.selected_project_row()
+            item = row.item if row else None
+        else:
+            row = self.selected_row()
+            item = row.representative if row else None
+        if item is None:
+            self.message = "Select a session to delete."
+            return
+        self.finish_refresh()
+        from .deletion import main as delete_main
+
+        curses.def_prog_mode()
+        curses.endwin()
+        try:
+            code = delete_main([f"{item.tool}:{item.session_id}"])
+            input("\nPress Enter to return to the sessions browser: ")
+        finally:
+            curses.reset_prog_mode()
+            self.screen.keypad(True)
+            self.screen.erase()
+        if code == 0:
+            self.sessions = [s for s in self.sessions if s.key != item.key]
+            self._project_list = None
+            self.quick = None
+            self.invalidate_rows()
+            self.keep_selection()
+            self.begin_refresh()
+            self.message = "Session deleted; refreshing the list."
+        else:
+            self.message = "Deletion cancelled or refused; session retained."
+
     def apply_refresh(self, *, wait: bool = False) -> bool:
         if self.refresh is None:
             return False
@@ -4544,7 +4578,7 @@ class Browser(ProjectsView):
 
         footer = self.message or (
             "Enter open  m messages  t tools  i details  f focus  Space/Right expand  Left collapse  "
-            "Ctrl-F search  r rename  R rules  h hide  Z compress  P projects  q quit  ? help"
+            "Ctrl-F search  r rename  R rules  h hide  Del delete  Z compress  P projects  q quit  ? help"
         )
         if not self.message and len(footer) > width - 2:
             footer = "Enter open  m messages  / search  t tools  R rules  q quit  ? help"
@@ -5442,6 +5476,7 @@ class Browser(ProjectsView):
             ("H", "Hidden", "Show every hidden session across all origins"),
             ("r", "Rename", "Rename; an empty name restores the vendor/original title"),
             ("h", "Hide", "Hide or unhide the selected native session (never deletes it)"),
+            ("Delete / D", "Delete", "Review and permanently delete the selected native session"),
             ("d", "Directory", "Choose a directory from a searchable list"),
             ("s", "Sort", "Sort by recent, title, directory, messages ↓, or open first"),
             ("p", "Launch mode", "Cycle Safe → Dangerous → Custom launch mode"),
@@ -5697,7 +5732,9 @@ class Browser(ProjectsView):
             rows = self._current_rows()
             page = max(1, self.screen.getmaxyx()[0] - 12)
 
-            if key in (curses.KEY_UP, "\x10") or (not self.searching and key == "k"):
+            if key == curses.KEY_DC or (not self.searching and key == "D"):
+                self.run_modal(self.delete_selected)
+            elif key in (curses.KEY_UP, "\x10") or (not self.searching and key == "k"):
                 self.selected = max(0, self.selected - 1)
             elif key in (curses.KEY_DOWN, "\x0e") or (not self.searching and key == "j"):
                 self.selected = min(max(0, len(rows) - 1), self.selected + 1)
@@ -6206,6 +6243,45 @@ def make_room(session: Session, others: Iterable[Session]) -> bool:
     return True
 
 
+def _adopt_account_copy(session: Session, tool: str, pid: int, started: float) -> Session:
+    """Follow only a verified native fork created by this process."""
+    adapter = REGISTRY.get(tool)
+    current = adapter.current_session
+    forked_from = adapter.forked_from
+    if not callable(current) or not callable(forked_from):
+        return session
+    ref = current(pid, started)
+    if (
+        not ref
+        or ref.session_id == session.session_id
+        or forked_from(ref.storage) != session.session_id
+    ):
+        return session
+    copy = replace(
+        session,
+        session_id=ref.session_id,
+        storage=ref.storage,
+        launch_targets={},
+        launch_tool="",
+        _resume_account_args=(),
+    )
+    from .handles import HandleStore
+
+    HandleStore().link(session, copy)
+    if session.supervises:
+        from .supervisor.store import load_hook_state, save_hook_state
+
+        hook_state = load_hook_state(session.supervises)
+        if hook_state is None or hook_state.native_session_id != session.session_id:
+            raise ValueError("supervisor identity changed while adopting the account copy")
+        offset = os.stat(ref.storage).st_size
+        save_hook_state(replace(hook_state, native_session_id=ref.session_id, own_offset=offset))
+    from .detached import remember
+
+    remember(copy, tool, pid, started)
+    return copy
+
+
 def run_harness(session: Session, command: list[str], *, env: dict[str, str] | None = None) -> int:
     from .workspaces.launch import launch_slot
 
@@ -6236,12 +6312,18 @@ def _run_harness(session: Session, command: list[str], *, env: dict[str, str] | 
         process, job = KillOnCloseJob.start(command, **kwargs)
     else:
         process, job = subprocess.Popen(command, **kwargs), None  # noqa: S603
-    remember(session, tool, process.pid, process_started(process.pid))
+    started = process_started(process.pid)
+    remember(session, tool, process.pid, started)
     try:
         while True:
             try:
-                code = process.wait()
+                code = process.wait(timeout=1 if session._resume_account_args else None)
                 break
+            except subprocess.TimeoutExpired:
+                try:
+                    session = _adopt_account_copy(session, tool, process.pid, started)
+                except (OSError, ValueError) as error:
+                    print(f"sessions: could not track account copy: {error}", file=sys.stderr)
             except KeyboardInterrupt:
                 # Ctrl-C reaches the harness through the shared console;
                 # it decides what that means.
@@ -6273,6 +6355,7 @@ def _run_harness(session: Session, command: list[str], *, env: dict[str, str] | 
 # Set when the harness that just exited was stopped by `sessions --restart`:
 # the harness to reopen it in, or "" for the one it ran in.
 _restart_into: str | None = None
+_requested_backend: str | None = None
 
 
 def restart_here(launch_tool: str = "") -> int:
@@ -6311,9 +6394,21 @@ def restart_here(launch_tool: str = "") -> int:
         return 2
     key, entry = found
     tool = str(entry.get("tool", ""))
+    from . import launch_backends
+
+    target_tool, backend_name = launch_backends.split(launch_tool)
+    if backend_name:
+        try:
+            record = launch_backends.prepare(
+                target_tool, backend_name, cwd=entry.get("cwd") or os.getcwd()
+            )
+            launch_backends.environment(target_tool, record)
+        except ValueError as error:
+            print(f"sessions: {error} Nothing was stopped.", file=sys.stderr)
+            return 2
     if launch_tool == tool:
         launch_tool = ""
-    if launch_tool and launch_tool not in REGISTRY.bridge_targets():
+    if launch_tool and target_tool not in REGISTRY.bridge_targets():
         # Checked before anything stops, so a session is never closed for nothing.
         print(
             f"sessions: {tool_label(launch_tool, short=False)} cannot take a conversation "
@@ -6324,7 +6419,7 @@ def restart_here(launch_tool: str = "") -> int:
     if entry.get("restart_error"):
         print(f"sessions: {entry['restart_error']}", file=sys.stderr)
         return 2
-    target_adapter = REGISTRY.get(launch_tool or tool)
+    target_adapter = REGISTRY.get(target_tool or tool)
     interactive_override = getattr(target_adapter, "interactive_command", None)
     if callable(interactive_override):
         try:
@@ -6383,7 +6478,11 @@ def restart_here(launch_tool: str = "") -> int:
         entry = {**entry, "session_id": current.session_id, "title": current.title}
     names = REGISTRY.get(tool).liveness_executables if tool in REGISTRY else frozenset()
     request_restart(key, launch_tool)
-    where = f" in {tool_label(launch_tool, short=False)}" if launch_tool else ""
+    where = (
+        f" in {launch_tool if backend_name else tool_label(launch_tool, short=False)}"
+        if launch_tool
+        else ""
+    )
     print(f"sessions: restarting {entry.get('title') or entry.get('session_id')!r}{where}…")
     sys.stdout.flush()
     problem = stop_for_restart(int(entry["pid"]), float(entry.get("started", 0) or 0), names)
@@ -6574,12 +6673,19 @@ def launch(
         return 2
     tool = active_launch_tool(session)
     env = config.rules_environment(tool)
-    if not dry_run and not _resume_preflight(session, tool, env):
-        return 2
     from . import launch_backends
 
+    session_id = session.launch_target(tool) or session.session_id
+    backend = launch_backends.recorded(tool, session_id)
+    if _requested_backend:
+        try:
+            backend = launch_backends.prepare(tool, _requested_backend, cwd=session.cwd)
+        except (OSError, ValueError) as error:
+            print(f"sessions: {error}", file=sys.stderr)
+            return 2
+    if not dry_run and not backend and not _resume_preflight(session, tool, env):
+        return 2
     if dry_run:
-        backend = launch_backends.recorded(tool, session.launch_target(tool) or session.session_id)
         if backend:
             print(
                 f"sessions: this session runs on backend {backend['backend']} "
@@ -6588,10 +6694,16 @@ def launch(
             )
     else:
         try:
-            env = launch_backends.resume_environment(
-                tool, session.launch_target(tool) or session.session_id, env
-            )
-        except ValueError as error:
+            if backend:
+                env = dict(os.environ if env is None else env)
+                env.update(launch_backends.environment(tool, backend))
+                if _requested_backend:
+                    launch_backends.remember(tool, session_id, backend)
+                print(
+                    f"sessions: resuming on {backend['backend']} ({backend['model']}).",
+                    file=sys.stderr,
+                )
+        except (OSError, ValueError) as error:
             print(f"sessions: {error}", file=sys.stderr)
             return 2
     if IS_WINDOWS and not dry_run and not make_room(requested, others):
@@ -6608,6 +6720,7 @@ def launch(
     except (OSError, ValueError) as error:
         print(f"sessions: {error}", file=sys.stderr)
         return 2
+    argv[1:1] = getattr(session, "_resume_account_args", ())
     cwd = strip_extended_prefix(session.cwd) or str(HOME)
     if config.custom_args_missing(tool):
         print(custom_mode_notice(config, tool), file=sys.stderr)
@@ -6666,7 +6779,9 @@ def _resume_preflight(session: Session, tool: str, env=None) -> bool:
     if isinstance(guard, Unsupported) or not session.storage:
         return True
     try:
-        guard(NativeRef(session.launch_target(tool), session.storage), env)
+        session._resume_account_args = tuple(
+            guard(NativeRef(session.launch_target(tool), session.storage), env) or ()
+        )
     except (OSError, ValueError) as error:
         print(f"sessions: {error}", file=sys.stderr)
         return False
@@ -6811,6 +6926,7 @@ def launch_supervisor(
         storage=stored.storage if stored is not None else "",
         origin="supervisor",
     )
+    session.supervises = record_id
     if not fresh and not dry_run and not _resume_preflight(session, tool):
         return 2
     if not dry_run and hook_state.native_session_id:
@@ -6855,6 +6971,7 @@ def launch_supervisor(
         except (BridgeError, OSError, ValueError) as error:
             print(f"sessions: {error}", file=sys.stderr)
             return 2
+        argv[1:1] = getattr(session, "_resume_account_args", ())
     # Providers may need per-thread preparation instead of extra CLI directories.
     # The supervisor reads its briefs and writes its ledger outside the project.
     folder = str(supervisor_folder(record_id, root))
@@ -6930,6 +7047,12 @@ def open_again(
     copy selections pin that branch; conversation defaults continue the latest
     updated head.
     """
+    if item.supervises and _requested_backend:
+        print(
+            "sessions: backend switching for supervisor sessions is not supported yet.",
+            file=sys.stderr,
+        )
+        return 2
     if not item.supervises:
         return launch(
             item,
@@ -6973,6 +7096,13 @@ def move_supervisor(item: Session, tool: str, state: UserState) -> str:
     session_id = target.session_id if target.tool == tool else target.launch_targets.get(tool, "")
     if not session_id:
         return f"could not copy the supervisor to {label}"
+    # The new native copy must own the same handle before launch_supervisor looks
+    # it up; waiting for the next catalog refresh leaves the old title in place.
+    member = target if target.tool == tool else replace(target, tool=tool, session_id=session_id)
+    try:
+        state.handles.link(item, member)
+    except (OSError, ValueError) as error:
+        return f"could not link the supervisor handle: {error}"
     try:
         # Its hook looks for compaction only in what the supervisor writes from here on.
         offset = os.stat(target.storage).st_size if target.storage else 0
@@ -7192,6 +7322,8 @@ def compress_idle(sessions: list[Session], config: LaunchConfig, *, dry_run: boo
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from .launch_backends import variants
+
     parser = argparse.ArgumentParser(
         prog="sessions",
         usage="sessions [OPTIONS]  |  sessions COMMAND ...  (ses is the same program)",
@@ -7208,6 +7340,7 @@ def build_parser() -> argparse.ArgumentParser:
               ses open lego-wrk-2                  resume one by handle
               ses recent NAME                      recently launched sessions
               ses cuebook status                   each project's Cuebook (QBook) space
+              ses claude-auth NAME_OR_EMAIL        switch Claude account (subscription sign-in)
 
             Commands (each has --help): new, list, open, recent, project, handle,
             whoami (same as identify), detach, layout, send, reply, thread, messaging, desk,
@@ -7335,13 +7468,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--launch-tool",
-        choices=REGISTRY.names(),
+        choices=[*REGISTRY.names(), *variants()],
         help=(
             "resume in this harness instead of the recording one; a session from the "
             "other CLI is copied across first"
         ),
     )
-    for name in REGISTRY.names():
+    for name in [*REGISTRY.names(), *variants()]:
         flag = f"--{name}"
         if flag in parser._option_string_actions:
             continue
@@ -7450,6 +7583,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(argv: list[str] | None = None) -> int:
+    global _requested_backend
+    _requested_backend = None
     raw = sys.argv[1:] if argv is None else argv
     if raw and raw[0] in ("restart", "reset"):
         raw = ["--restart", *raw[1:]]
@@ -7540,6 +7675,10 @@ def _main(argv: list[str] | None = None) -> int:
             )
             return 2
         return restart_here(args.launch_tool or "")
+    if args.launch_tool:
+        from .launch_backends import split
+
+        args.launch_tool, _requested_backend = split(args.launch_tool)
     if args.launch_log is not None:
         launch_log_output(read_launch_log(args.launch_log))
         return 0

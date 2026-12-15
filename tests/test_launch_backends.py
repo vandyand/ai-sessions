@@ -86,6 +86,78 @@ if __name__ == "__main__":
 
 
 class VariantNameTests(unittest.TestCase):
+    def test_restart_parser_accepts_backend_variants(self):
+        from ai_sessions import app
+
+        for name in ("claude-deepseek", "claude-glm"):
+            args = app.build_parser().parse_args(["--restart", "--" + name])
+            self.assertEqual(args.launch_tool, name)
+
+    def test_restart_preflights_backend_before_stopping(self):
+        from ai_sessions import app, detached
+
+        entry = {"tool": "claude", "pid": 41, "started": 5.0, "title": "work", "cwd": "C:/work"}
+        with (
+            mock.patch.object(detached, "running_here", return_value=("tab", entry)),
+            mock.patch.object(detached, "request_restart") as request,
+            mock.patch.object(detached, "stop_for_restart") as stop,
+            mock.patch.object(lb, "prepare", side_effect=lb.BackendError("unavailable")),
+        ):
+            self.assertEqual(app.restart_here("claude-deepseek"), 2)
+        request.assert_not_called()
+        stop.assert_not_called()
+
+    def test_restart_passes_variant_to_launcher(self):
+        from ai_sessions import app, detached
+
+        entry = {"tool": "claude", "pid": 41, "started": 5.0, "title": "work", "cwd": "C:/work"}
+        with (
+            mock.patch.object(detached, "running_here", return_value=("tab", entry)),
+            mock.patch.object(detached, "request_restart") as request,
+            mock.patch.object(detached, "stop_for_restart", return_value="") as stop,
+            mock.patch.object(lb, "prepare", return_value={"backend": "deepseek", "model": "m"}),
+            mock.patch.object(lb, "environment", return_value={}),
+        ):
+            self.assertEqual(app.restart_here("claude-deepseek"), 0)
+        request.assert_called_once_with("tab", "claude-deepseek")
+        stop.assert_called_once()
+
+    def test_explicit_backend_reopens_same_session_with_backend_environment(self):
+        from ai_sessions import app
+        from ai_sessions.config import LaunchConfig
+        from ai_sessions.model import Session
+
+        session = Session(
+            "claude", "original", "work", str(Path(tempfile.gettempdir())), 0, 0, "", True, "x"
+        )
+        record = {"backend": "deepseek", "model": "model"}
+        with (
+            mock.patch.object(app, "_requested_backend", "deepseek"),
+            mock.patch.object(app, "prepare_launch", return_value=(session, "")),
+            mock.patch.object(app, "_resume_preflight") as guard,
+            mock.patch.object(lb, "recorded", return_value=None),
+            mock.patch.object(lb, "prepare", return_value=record),
+            mock.patch.object(lb, "environment", return_value={"BACKEND_MARKER": "deepseek"}),
+            mock.patch.object(lb, "remember") as remember,
+            mock.patch.object(app, "IS_WINDOWS", True),
+            mock.patch.object(app, "make_room", return_value=True),
+            mock.patch.object(app, "note_opened"),
+            mock.patch.object(app, "upgrade_native_storage", return_value=[]),
+            mock.patch.object(app, "tidy_launched_title"),
+            mock.patch.object(app, "command_for", return_value=["claude"]),
+            mock.patch.object(app, "which_with_retry", return_value="claude"),
+            mock.patch.object(app, "trust_launch"),
+            mock.patch.object(app, "record_launch"),
+            mock.patch("ai_sessions.harnesses.native_clients.for_tool", return_value=None),
+            mock.patch("ai_sessions.session_rules.attach_rules"),
+            mock.patch.object(app, "run_harness", return_value=0) as run,
+            mock.patch.object(app.os, "chdir"),
+        ):
+            self.assertEqual(app.launch(session, LaunchConfig()), 0)
+        guard.assert_not_called()
+        remember.assert_called_once_with("claude", "original", record)
+        self.assertEqual(run.call_args.kwargs["env"]["BACKEND_MARKER"], "deepseek")
+
     def test_variant_names_split_into_harness_and_backend(self):
         self.assertEqual(lb.split("claude-deepseek"), ("claude", "deepseek"))
         self.assertEqual(lb.split("claude-glm"), ("claude", "glm"))

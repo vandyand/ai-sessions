@@ -80,14 +80,13 @@ def plan_delete(ref):
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
         tables = opencode_v2.tables(connection)
         v2 = opencode_v2.contains(connection, ref.session_id)
-        if (
+        legacy = bool(
             v2
             and "session" in tables
             and connection.execute("SELECT 1 FROM session WHERE id=?", (ref.session_id,)).fetchone()
-        ):
-            raise DeletionError("OpenCode keeps this session in both the legacy and v2 stores")
+        )
     if v2:
-        return _plan_v2(ref, home, tables, adapter)
+        return _plan_v2(ref, home, tables, adapter, legacy=legacy)
     guards = []
     if "event" in tables:
         # aggregate_id is the native session aggregate. A payload that disagrees
@@ -170,7 +169,7 @@ def _archive_guard(tables, session_id):
     )
 
 
-def _plan_v2(ref, home, tables, adapter):
+def _plan_v2(ref, home, tables, adapter, *, legacy=False):
     id = ref.session_id
     guards = [
         _archive_guard(tables, id),
@@ -180,9 +179,44 @@ def _plan_v2(ref, home, tables, adapter):
             "Another OpenCode session forks this conversation",
         ),
     ]
+    if legacy:
+        guards.append(
+            (
+                "SELECT 1 FROM {schema}.session WHERE parent_id=? AND id<>? LIMIT 1",
+                (id, id),
+                "Another legacy OpenCode child depends on this session",
+            )
+        )
+        if "event" in tables:
+            ownership = ("$.sessionID", "$.info.sessionID", "$.part.sessionID")
+            conflict = " OR ".join(
+                f"(json_extract(data,'{key}') IS NOT NULL AND json_extract(data,'{key}')<>?)"
+                for key in ownership
+            )
+            stray = " OR ".join(f"json_extract(data,'{key}')=?" for key in ownership)
+            query = (
+                "SELECT id FROM {schema}.event WHERE CASE WHEN json_valid(data) THEN "
+                f"(aggregate_id=? AND (json_extract(data,'$.sessionID') IS NOT ? OR {conflict})) "
+                f"OR (aggregate_id<>? AND ({stray})) ELSE aggregate_id=? END"
+            )
+            guards.append(
+                (query, (id,) * 10, "OpenCode event payload/aggregate ownership is inconsistent")
+            )
+    if "space" in tables:
+        guards.append(
+            (
+                "SELECT 1 FROM {schema}.space WHERE space<>'' OR key<>'epoch' LIMIT 1",
+                (),
+                "Unreviewed OpenCode space state prevents deletion",
+            )
+        )
     for table, column, reason in (
         ("job", "child_session_id", "An OpenCode job uses this session as its child"),
         ("blob_ref", "session_id", "OpenCode stores media for this session"),
+        ("artifact", "session_id", "OpenCode stores artifacts for this session"),
+        ("blob_v2", "session_id", "OpenCode stores media for this session"),
+        ("codemode_repl_blob_ref", "session_id", "OpenCode stores code mode data for this session"),
+        ("codemode_repl_session", "session_id", "OpenCode stores code mode data for this session"),
         (
             "instruction_entry",
             "session_id",
@@ -193,13 +227,33 @@ def _plan_v2(ref, home, tables, adapter):
             guards.append(
                 (f"SELECT 1 FROM {{schema}}.{table} WHERE {column}=? LIMIT 1", (id,), reason)
             )
+    if "env_secret" in tables:
+        guards.append(
+            (
+                "SELECT 1 FROM {schema}.env_secret WHERE scope_key=? LIMIT 1",
+                (id,),
+                "OpenCode stores environment secrets for this session",
+            )
+        )
     db = scoped_database(
         home,
         Path(ref.storage),
         id,
         root="session_v2",
         child_column="parent_id",
-        scopes=V2_SCOPES[:-1],
+        scopes=V2_SCOPES[:-1]
+        + (("codemode_repl_blob_ref", "session_id"), ("codemode_repl_session", "session_id"))
+        + (
+            (
+                ("part", "session_id"),
+                ("message", "session_id"),
+                ("todo", "session_id"),
+                ("session_share", "session_id"),
+                ("session", "id"),
+            )
+            if legacy
+            else ()
+        ),
         neutral=(
             opencode_v2.ARCHIVE_TABLE,
             "account",
@@ -221,6 +275,11 @@ def _plan_v2(ref, home, tables, adapter):
             "part",
             "todo",
             "session_share",
+            "space",
+            "artifact",
+            "blob_v2",
+            "codemode_repl_blob",
+            "env_secret",
         ),
         guards=tuple(guards),
     )

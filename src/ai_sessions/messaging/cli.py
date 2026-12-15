@@ -119,14 +119,14 @@ def _stock_grok_unavailable(target: str) -> bool:
 
 
 def _fresh_receiver(target: str, slugs) -> tuple[dict, list[dict]]:
-    """Resolve once from fresh sessions, then require the same verified native home."""
-    from ..app import load_sessions
+    """Resolve from the cached catalog, then require the same verified native home."""
+    from ..app import load_session_catalog
     from ..references import native_key, resolve_session
 
     # Do not apply utility state, write a catalog, or turn discovered sessions into
     # receiver records. The shared resolver also rechecks durable claims.
     try:
-        item = resolve_session(target, load_sessions(use_cache=False), store=slugs)
+        item = resolve_session(target, load_session_catalog(), store=slugs)
     except ValueError as error:
         raise ValueError(f"receiver {target!r} is unavailable: {error}") from error
     owner = native_key(item.tool, item.session_id)
@@ -192,6 +192,8 @@ def send_message(
                     reason = hooks.unavailable_reason(native_id)
                     if reason:
                         raise ValueError(reason) from None
+                if hooks:
+                    raise ValueError(store.unregistered_reason(target)) from None
             receiver, rows = _fresh_receiver(target, slugs)
     source = source or os.environ.get("AI_SESSIONS_MESSAGE_FROM")
     if not source:

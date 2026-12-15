@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.64.27 — 2026-12-15
+
+- Delete selected sessions from the browser, including OpenCode sessions held in both database generations, with review and dependency checks.
+- Reduce launch CPU use with bounded identity discovery and resolve message recipients without full transcript scans.
+- Route Desk Cuebook access using the Desk's project folder, failing closed when its project is unavailable.
+- Document Claude account switching, support backend changes on restart, retain supervisor titles, and continue sessions across Claude account switches.
+
 ## 3.64.25 — 2026-12-14
 
 - Cheap workers are chosen by harness name: `claude-deepseek` and `claude-glm` replace `ses new claude --cheap` / `--backend`, and work wherever a harness is chosen (`ses new`, `ses team up --harness`, `ses layout --harness`, layout tokens). The sessions are still Claude sessions, tagged with their backend.
@@ -1293,3 +1300,4 @@ See `docs/SESSION_MESSAGING.md` for setup, timing, permissions, and supported re
 - Concurrent OpenCode writes, unrelated database activity, title-only changes, failed compaction
   attempts, import ID reminting, and timeout-after-commit recovery are classified without losing or
   silently promoting conversation work.
+

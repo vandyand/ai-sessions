@@ -1163,7 +1163,9 @@ def auth_main(argv: list[str]) -> int:
         prog="ses claude-auth",
         description="Open Claude Code's subscription sign-in for a Gmail name or email address.",
     )
-    parser.add_argument("account", metavar="GMAIL_NAME_OR_EMAIL")
+    parser.add_argument(
+        "account", metavar="GMAIL_NAME_OR_EMAIL", help="Gmail name (adds @gmail.com) or full email"
+    )
     account = parser.parse_args(argv).account
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*(?:@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?", account):
         parser.error("enter a Gmail name or an email address")
@@ -1277,8 +1279,8 @@ def backend_environment(spec: Mapping[str, str], token: str, model: str) -> dict
     }
 
 
-def guard_resume_account(ref: NativeRef, environment: Mapping[str, str] | None = None) -> None:
-    """Keep Claude from silently copying a saved session into a different login."""
+def guard_resume_account(ref: NativeRef, environment: Mapping[str, str] | None = None):
+    """Fork on a verified account change; leave the original transcript intact."""
     owner = _session_owner(ref)
     if owner is None:
         return  # Older and locally imported sessions can lack ownership metadata.
@@ -1298,10 +1300,8 @@ def guard_resume_account(ref: NativeRef, environment: Mapping[str, str] | None =
     if not isinstance(account, str) or not account or not owner[0]:
         raise ValueError(unknown)
     if account != owner[0] or owner[1] and organization != owner[1]:
-        raise ValueError(
-            "This session belongs to a different Claude account. "
-            "Switch to the original account and retry. No copy was started."
-        )
+        return ("--fork-session",)
+    return ()
 
 
 def resume_name_args(name: str) -> list[str]:
