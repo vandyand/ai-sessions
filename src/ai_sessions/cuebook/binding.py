@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -78,6 +79,23 @@ def project_named(name: str) -> dict | None:
 def project_for_folder(cwd: str) -> dict | None:
     """The project whose folder holds ``cwd`` (the deepest folder wins)."""
     here = os.path.normcase(os.path.abspath(cwd))
+    from ..desk.store import Store
+
+    desk = Store(readonly=True)
+    root = os.path.normcase(os.path.abspath(desk.root))
+    if here == root or here.startswith(root.rstrip(os.sep) + os.sep):
+        relative = os.path.relpath(here, root)
+        name = relative.split(os.sep, 1)[0]
+        try:
+            record = desk.get(name)
+        except (OSError, ValueError, KeyError, sqlite3.Error):
+            return None
+        project_cwd = record.get("cwd", "")
+        if not project_cwd:
+            return None
+        here = os.path.normcase(os.path.abspath(project_cwd))
+        if here == root or here.startswith(root.rstrip(os.sep) + os.sep):
+            return None
     best, depth = None, -1
     for project in projects():
         if project.get("unfiled"):

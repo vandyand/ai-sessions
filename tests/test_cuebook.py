@@ -235,3 +235,34 @@ class ProxyTests(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_desk_folder_routes_to_record_project_and_fails_closed(tmp_path, monkeypatch):
+    from ai_sessions.cuebook import binding
+    from ai_sessions.desk import store
+
+    root = tmp_path / "clean" / "desk"
+    desk = root / "ninj-sup-1"
+    desk.mkdir(parents=True)
+    repo = tmp_path / "ninja"
+    repo.mkdir()
+    monkeypatch.setattr(
+        binding,
+        "projects",
+        lambda: [
+            {"id": "clean", "handle": "clean", "folders": [str(tmp_path / "clean")]},
+            {"id": "ninj", "handle": "ninj", "folders": [str(repo)]},
+        ],
+    )
+
+    class DeskStore:
+        def __init__(self, *, readonly):
+            self.root = root
+
+        def get(self, name):
+            return {"cwd": str(repo) if name == "ninj-sup-1" else ""}
+
+    monkeypatch.setattr(store, "Store", DeskStore)
+    assert binding.project_for_folder(str(desk))["handle"] == "ninj"
+    assert binding.project_for_folder(str(root / "unknown")) is None
+    assert binding.project_for_folder(str(repo))["handle"] == "ninj"
