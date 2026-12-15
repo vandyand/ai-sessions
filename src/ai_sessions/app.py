@@ -7245,6 +7245,7 @@ def build_parser() -> argparse.ArgumentParser:
               ses open lego-wrk-2                  resume one by handle
               ses recent NAME                      recently launched sessions
               ses cuebook status                   each project's Cuebook (QBook) space
+              ses claude-auth NAME_OR_EMAIL        switch Claude account (subscription sign-in)
 
             Commands (each has --help): new, list, open, recent, project, handle,
             whoami (same as identify), detach, layout, send, reply, thread, messaging, desk,
