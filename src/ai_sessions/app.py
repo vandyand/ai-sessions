@@ -6206,6 +6206,45 @@ def make_room(session: Session, others: Iterable[Session]) -> bool:
     return True
 
 
+def _adopt_account_copy(session: Session, tool: str, pid: int, started: float) -> Session:
+    """Follow only a verified native fork created by this process."""
+    adapter = REGISTRY.get(tool)
+    current = adapter.current_session
+    forked_from = adapter.forked_from
+    if not callable(current) or not callable(forked_from):
+        return session
+    ref = current(pid, started)
+    if (
+        not ref
+        or ref.session_id == session.session_id
+        or forked_from(ref.storage) != session.session_id
+    ):
+        return session
+    copy = replace(
+        session,
+        session_id=ref.session_id,
+        storage=ref.storage,
+        launch_targets={},
+        launch_tool="",
+        _resume_account_args=(),
+    )
+    from .handles import HandleStore
+
+    HandleStore().link(session, copy)
+    if session.supervises:
+        from .supervisor.store import load_hook_state, save_hook_state
+
+        hook_state = load_hook_state(session.supervises)
+        if hook_state is None or hook_state.native_session_id != session.session_id:
+            raise ValueError("supervisor identity changed while adopting the account copy")
+        offset = os.stat(ref.storage).st_size
+        save_hook_state(replace(hook_state, native_session_id=ref.session_id, own_offset=offset))
+    from .detached import remember
+
+    remember(copy, tool, pid, started)
+    return copy
+
+
 def run_harness(session: Session, command: list[str], *, env: dict[str, str] | None = None) -> int:
     from .workspaces.launch import launch_slot
 
@@ -6236,12 +6275,18 @@ def _run_harness(session: Session, command: list[str], *, env: dict[str, str] | 
         process, job = KillOnCloseJob.start(command, **kwargs)
     else:
         process, job = subprocess.Popen(command, **kwargs), None  # noqa: S603
-    remember(session, tool, process.pid, process_started(process.pid))
+    started = process_started(process.pid)
+    remember(session, tool, process.pid, started)
     try:
         while True:
             try:
-                code = process.wait()
+                code = process.wait(timeout=1 if session._resume_account_args else None)
                 break
+            except subprocess.TimeoutExpired:
+                try:
+                    session = _adopt_account_copy(session, tool, process.pid, started)
+                except (OSError, ValueError) as error:
+                    print(f"sessions: could not track account copy: {error}", file=sys.stderr)
             except KeyboardInterrupt:
                 # Ctrl-C reaches the harness through the shared console;
                 # it decides what that means.
@@ -6608,6 +6653,7 @@ def launch(
     except (OSError, ValueError) as error:
         print(f"sessions: {error}", file=sys.stderr)
         return 2
+    argv[1:1] = getattr(session, "_resume_account_args", ())
     cwd = strip_extended_prefix(session.cwd) or str(HOME)
     if config.custom_args_missing(tool):
         print(custom_mode_notice(config, tool), file=sys.stderr)
@@ -6666,7 +6712,9 @@ def _resume_preflight(session: Session, tool: str, env=None) -> bool:
     if isinstance(guard, Unsupported) or not session.storage:
         return True
     try:
-        guard(NativeRef(session.launch_target(tool), session.storage), env)
+        session._resume_account_args = tuple(
+            guard(NativeRef(session.launch_target(tool), session.storage), env) or ()
+        )
     except (OSError, ValueError) as error:
         print(f"sessions: {error}", file=sys.stderr)
         return False
@@ -6811,6 +6859,7 @@ def launch_supervisor(
         storage=stored.storage if stored is not None else "",
         origin="supervisor",
     )
+    session.supervises = record_id
     if not fresh and not dry_run and not _resume_preflight(session, tool):
         return 2
     if not dry_run and hook_state.native_session_id:
@@ -6855,6 +6904,7 @@ def launch_supervisor(
         except (BridgeError, OSError, ValueError) as error:
             print(f"sessions: {error}", file=sys.stderr)
             return 2
+        argv[1:1] = getattr(session, "_resume_account_args", ())
     # Providers may need per-thread preparation instead of extra CLI directories.
     # The supervisor reads its briefs and writes its ledger outside the project.
     folder = str(supervisor_folder(record_id, root))
