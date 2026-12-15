@@ -589,6 +589,7 @@ def tick(
         try:
             for job in started:
                 if job.cancel_requested:
+                    log(f"cancelling {job.id} on {name}: requested with cloudwork cancel")
                     updates[job.id] = call(host, "cancel", {"id": job.id})
             ids = [job.id for job in started if job.id not in updates]
             if ids:
