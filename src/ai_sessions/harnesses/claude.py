@@ -336,7 +336,8 @@ def claude_pastes(session_id: str, home: Path) -> list[str]:
     """
     found: list[str] = []
     try:
-        lines = (home / "history.jsonl").read_text(encoding="utf-8").splitlines()
+        # split("\n"), not splitlines(): JSON strings may hold an unescaped U+2028.
+        lines = (home / "history.jsonl").read_text(encoding="utf-8").split("\n")
     except OSError:
         return found
     for line in lines:

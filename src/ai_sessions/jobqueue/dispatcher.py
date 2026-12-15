@@ -111,6 +111,7 @@ def launch_payload(record: store.Job, host) -> dict:
     """What the runner's launch operation needs for one job."""
     return dict(
         id=record.id,
+        created=record.created,
         kind=record.kind,
         command=record.command,
         argv=list(record.argv or []),
@@ -588,6 +589,7 @@ def tick(
         try:
             for job in started:
                 if job.cancel_requested:
+                    log(f"cancelling {job.id} on {name}: requested with cloudwork cancel")
                     updates[job.id] = call(host, "cancel", {"id": job.id})
             ids = [job.id for job in started if job.id not in updates]
             if ids:

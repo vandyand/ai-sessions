@@ -42,7 +42,12 @@ def sync(source: Path, projection: Path | None = None, *, fault: str = "") -> in
     written = 0
     user = state.get("user") or ""
     assistant = state.get("assistant") or ""
-    for line in consumed.splitlines():
+    # Split on newlines only: str.splitlines() also breaks at U+2028, U+0085 and
+    # others, which JSON strings may hold unescaped, and would cut a record in two.
+    for line in consumed.split("\n"):
+        line = line.rstrip("\r")
+        if not line:
+            continue
         record = json.loads(line)
         update = (record.get("params") or {}).get("update") or {}
         kind = update.get("sessionUpdate")
