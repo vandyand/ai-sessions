@@ -615,7 +615,7 @@ def gate(entry: dict, running_worst: float, now: float | None = None, log=print)
     text = (
         f"balance {balance:.2f} CU - running jobs up to {running_worst:.2f} CU, floor {floor:g} CU"
     )
-    return Gate(round(room, 4), text, "units")
+    return Gate(round(room, 4), text, "units", report.get("rate"))
 
 
 # ---------------------------------------------------------------- the generated script
