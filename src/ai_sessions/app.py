@@ -6273,6 +6273,7 @@ def _run_harness(session: Session, command: list[str], *, env: dict[str, str] | 
 # Set when the harness that just exited was stopped by `sessions --restart`:
 # the harness to reopen it in, or "" for the one it ran in.
 _restart_into: str | None = None
+_requested_backend: str | None = None
 
 
 def restart_here(launch_tool: str = "") -> int:
@@ -6311,9 +6312,21 @@ def restart_here(launch_tool: str = "") -> int:
         return 2
     key, entry = found
     tool = str(entry.get("tool", ""))
+    from . import launch_backends
+
+    target_tool, backend_name = launch_backends.split(launch_tool)
+    if backend_name:
+        try:
+            record = launch_backends.prepare(
+                target_tool, backend_name, cwd=entry.get("cwd") or os.getcwd()
+            )
+            launch_backends.environment(target_tool, record)
+        except ValueError as error:
+            print(f"sessions: {error} Nothing was stopped.", file=sys.stderr)
+            return 2
     if launch_tool == tool:
         launch_tool = ""
-    if launch_tool and launch_tool not in REGISTRY.bridge_targets():
+    if launch_tool and target_tool not in REGISTRY.bridge_targets():
         # Checked before anything stops, so a session is never closed for nothing.
         print(
             f"sessions: {tool_label(launch_tool, short=False)} cannot take a conversation "
@@ -6324,7 +6337,7 @@ def restart_here(launch_tool: str = "") -> int:
     if entry.get("restart_error"):
         print(f"sessions: {entry['restart_error']}", file=sys.stderr)
         return 2
-    target_adapter = REGISTRY.get(launch_tool or tool)
+    target_adapter = REGISTRY.get(target_tool or tool)
     interactive_override = getattr(target_adapter, "interactive_command", None)
     if callable(interactive_override):
         try:
@@ -6383,7 +6396,11 @@ def restart_here(launch_tool: str = "") -> int:
         entry = {**entry, "session_id": current.session_id, "title": current.title}
     names = REGISTRY.get(tool).liveness_executables if tool in REGISTRY else frozenset()
     request_restart(key, launch_tool)
-    where = f" in {tool_label(launch_tool, short=False)}" if launch_tool else ""
+    where = (
+        f" in {launch_tool if backend_name else tool_label(launch_tool, short=False)}"
+        if launch_tool
+        else ""
+    )
     print(f"sessions: restarting {entry.get('title') or entry.get('session_id')!r}{where}…")
     sys.stdout.flush()
     problem = stop_for_restart(int(entry["pid"]), float(entry.get("started", 0) or 0), names)
@@ -6574,12 +6591,19 @@ def launch(
         return 2
     tool = active_launch_tool(session)
     env = config.rules_environment(tool)
-    if not dry_run and not _resume_preflight(session, tool, env):
-        return 2
     from . import launch_backends
 
+    session_id = session.launch_target(tool) or session.session_id
+    backend = launch_backends.recorded(tool, session_id)
+    if _requested_backend:
+        try:
+            backend = launch_backends.prepare(tool, _requested_backend, cwd=session.cwd)
+        except (OSError, ValueError) as error:
+            print(f"sessions: {error}", file=sys.stderr)
+            return 2
+    if not dry_run and not backend and not _resume_preflight(session, tool, env):
+        return 2
     if dry_run:
-        backend = launch_backends.recorded(tool, session.launch_target(tool) or session.session_id)
         if backend:
             print(
                 f"sessions: this session runs on backend {backend['backend']} "
@@ -6588,10 +6612,16 @@ def launch(
             )
     else:
         try:
-            env = launch_backends.resume_environment(
-                tool, session.launch_target(tool) or session.session_id, env
-            )
-        except ValueError as error:
+            if backend:
+                env = dict(os.environ if env is None else env)
+                env.update(launch_backends.environment(tool, backend))
+                if _requested_backend:
+                    launch_backends.remember(tool, session_id, backend)
+                print(
+                    f"sessions: resuming on {backend['backend']} ({backend['model']}).",
+                    file=sys.stderr,
+                )
+        except (OSError, ValueError) as error:
             print(f"sessions: {error}", file=sys.stderr)
             return 2
     if IS_WINDOWS and not dry_run and not make_room(requested, others):
@@ -6930,6 +6960,12 @@ def open_again(
     copy selections pin that branch; conversation defaults continue the latest
     updated head.
     """
+    if item.supervises and _requested_backend:
+        print(
+            "sessions: backend switching for supervisor sessions is not supported yet.",
+            file=sys.stderr,
+        )
+        return 2
     if not item.supervises:
         return launch(
             item,
@@ -7192,6 +7228,8 @@ def compress_idle(sessions: list[Session], config: LaunchConfig, *, dry_run: boo
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from .launch_backends import variants
+
     parser = argparse.ArgumentParser(
         prog="sessions",
         usage="sessions [OPTIONS]  |  sessions COMMAND ...  (ses is the same program)",
@@ -7335,13 +7373,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--launch-tool",
-        choices=REGISTRY.names(),
+        choices=[*REGISTRY.names(), *variants()],
         help=(
             "resume in this harness instead of the recording one; a session from the "
             "other CLI is copied across first"
         ),
     )
-    for name in REGISTRY.names():
+    for name in [*REGISTRY.names(), *variants()]:
         flag = f"--{name}"
         if flag in parser._option_string_actions:
             continue
@@ -7450,6 +7488,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(argv: list[str] | None = None) -> int:
+    global _requested_backend
+    _requested_backend = None
     raw = sys.argv[1:] if argv is None else argv
     if raw and raw[0] in ("restart", "reset"):
         raw = ["--restart", *raw[1:]]
@@ -7540,6 +7580,10 @@ def _main(argv: list[str] | None = None) -> int:
             )
             return 2
         return restart_here(args.launch_tool or "")
+    if args.launch_tool:
+        from .launch_backends import split
+
+        args.launch_tool, _requested_backend = split(args.launch_tool)
     if args.launch_log is not None:
         launch_log_output(read_launch_log(args.launch_log))
         return 0
