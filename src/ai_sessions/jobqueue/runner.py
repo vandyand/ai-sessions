@@ -281,7 +281,15 @@ def launch(payload: dict) -> dict:
     job_id = _check_id(payload["id"])
     folder = _base(payload) / job_id
     if (folder / "spec.json").exists():
-        return status_of(payload, job_id)
+        previous = _read_json(folder / "spec.json")
+        status = status_of(payload, job_id)
+        replaced = payload.get("created") and previous.get("created") != payload["created"]
+        if not (replaced and status.get("state") in FINAL):
+            return status
+        # `--replace` reuses a finished job's name: keep the old run's folder for the
+        # record, under a new name, and start the new job in a fresh one.
+        stamp = int(previous.get("created") or (folder / "spec.json").stat().st_mtime)
+        folder.rename(folder.with_name(f"{job_id}.replaced-{stamp}"))
     folder.mkdir(parents=True, exist_ok=True)
     source = payload.get("runner_source") or Path(__file__).read_text(encoding="utf-8")
     (folder / "runner.py").write_text(source, encoding="utf-8")

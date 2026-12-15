@@ -111,6 +111,7 @@ def launch_payload(record: store.Job, host) -> dict:
     """What the runner's launch operation needs for one job."""
     return dict(
         id=record.id,
+        created=record.created,
         kind=record.kind,
         command=record.command,
         argv=list(record.argv or []),
