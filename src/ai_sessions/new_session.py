@@ -657,6 +657,7 @@ def run(
                         item = (
                             _identify(adapter, process.pid, started, cwd, current)
                             if seeded is None
+                            and (current is None or time.monotonic() - remembered_at >= 60)
                             else None
                         )
                         if item is not None and (
@@ -695,6 +696,11 @@ def run(
         wanted = _closed(process.pid)
         if wanted is None:
             return code
+        if seeded is None:
+            try:
+                current = _identify(adapter, process.pid, started, cwd, current) or current
+            except (OSError, ValueError):
+                pass
         registered = _latest_registered(adapter, process.pid, started, cwd)
         if registered is not None:
             current = registered

@@ -192,6 +192,8 @@ def send_message(
                     reason = hooks.unavailable_reason(native_id)
                     if reason:
                         raise ValueError(reason) from None
+                if hooks:
+                    raise ValueError(store.unregistered_reason(target)) from None
             receiver, rows = _fresh_receiver(target, slugs)
     source = source or os.environ.get("AI_SESSIONS_MESSAGE_FROM")
     if not source:

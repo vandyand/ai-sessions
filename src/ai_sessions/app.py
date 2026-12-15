@@ -3801,6 +3801,40 @@ class Browser(ProjectsView):
         finally:
             self._set_input_timeout(100 if self.refresh is not None else 1000)
 
+    def delete_selected(self) -> None:
+        """Review and delete the selected native session through the existing CLI."""
+        if self.view == "projects":
+            row = self.selected_project_row()
+            item = row.item if row else None
+        else:
+            row = self.selected_row()
+            item = row.representative if row else None
+        if item is None:
+            self.message = "Select a session to delete."
+            return
+        self.finish_refresh()
+        from .deletion import main as delete_main
+
+        curses.def_prog_mode()
+        curses.endwin()
+        try:
+            code = delete_main([f"{item.tool}:{item.session_id}"])
+            input("\nPress Enter to return to the sessions browser: ")
+        finally:
+            curses.reset_prog_mode()
+            self.screen.keypad(True)
+            self.screen.erase()
+        if code == 0:
+            self.sessions = [s for s in self.sessions if s.key != item.key]
+            self._project_list = None
+            self.quick = None
+            self.invalidate_rows()
+            self.keep_selection()
+            self.begin_refresh()
+            self.message = "Session deleted; refreshing the list."
+        else:
+            self.message = "Deletion cancelled or refused; session retained."
+
     def apply_refresh(self, *, wait: bool = False) -> bool:
         if self.refresh is None:
             return False
@@ -4544,7 +4578,7 @@ class Browser(ProjectsView):
 
         footer = self.message or (
             "Enter open  m messages  t tools  i details  f focus  Space/Right expand  Left collapse  "
-            "Ctrl-F search  r rename  R rules  h hide  Z compress  P projects  q quit  ? help"
+            "Ctrl-F search  r rename  R rules  h hide  Del delete  Z compress  P projects  q quit  ? help"
         )
         if not self.message and len(footer) > width - 2:
             footer = "Enter open  m messages  / search  t tools  R rules  q quit  ? help"
@@ -5442,6 +5476,7 @@ class Browser(ProjectsView):
             ("H", "Hidden", "Show every hidden session across all origins"),
             ("r", "Rename", "Rename; an empty name restores the vendor/original title"),
             ("h", "Hide", "Hide or unhide the selected native session (never deletes it)"),
+            ("Delete / D", "Delete", "Review and permanently delete the selected native session"),
             ("d", "Directory", "Choose a directory from a searchable list"),
             ("s", "Sort", "Sort by recent, title, directory, messages ↓, or open first"),
             ("p", "Launch mode", "Cycle Safe → Dangerous → Custom launch mode"),
@@ -5697,7 +5732,9 @@ class Browser(ProjectsView):
             rows = self._current_rows()
             page = max(1, self.screen.getmaxyx()[0] - 12)
 
-            if key in (curses.KEY_UP, "\x10") or (not self.searching and key == "k"):
+            if key == curses.KEY_DC or (not self.searching and key == "D"):
+                self.run_modal(self.delete_selected)
+            elif key in (curses.KEY_UP, "\x10") or (not self.searching and key == "k"):
                 self.selected = max(0, self.selected - 1)
             elif key in (curses.KEY_DOWN, "\x0e") or (not self.searching and key == "j"):
                 self.selected = min(max(0, len(rows) - 1), self.selected + 1)

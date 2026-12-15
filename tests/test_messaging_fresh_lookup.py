@@ -147,3 +147,10 @@ def test_known_offline_slug_error_explains_own_session_registration(fresh_lookup
     with pytest.raises(ValueError, match="ses messaging register"):
         cli.send_message("offline-worker", "offline test fixture", None)
     assert "discovery" not in calls and not deliveries
+
+
+def test_offline_native_address_never_scans_history(fresh_lookup):
+    _, _, _, _, _, calls, deliveries = fresh_lookup
+    with pytest.raises(ValueError, match="registered|running"):
+        cli.send_message("claude:missing-session", "hello", None)
+    assert calls == ["receivers"] and not deliveries

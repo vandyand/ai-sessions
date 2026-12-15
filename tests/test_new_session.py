@@ -350,5 +350,42 @@ class NewSessionTests(unittest.TestCase):
         self.assertNotIn("stdin", popen.call_args_list[0].kwargs)
         self.assertNotIn("stdout", popen.call_args_list[0].kwargs)
         self.assertEqual(
-            [c.args[0].session_id for c in remember.call_args_list], ["first", "second", "second"]
+            [c.args[0].session_id for c in remember.call_args_list], ["first", "second"]
         )
+
+
+def test_known_session_does_not_rescan_on_every_poll(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from ai_sessions import new_session
+    from ai_sessions.model import Session
+
+    current = Session("sample", "id", "title", ".", 0, 0, "", False, "native")
+    adapter = SimpleNamespace(
+        name="sample",
+        label="Sample",
+        home="home",
+        native_executable=lambda: "native.exe",
+        current_session=Mock(),
+        restart_discard_options=(),
+        contain_launch=False,
+        rediscover=None,
+        resume_args=lambda **kw: ["resume", kw["session_id"]],
+    )
+    child = Mock(pid=10)
+    child.wait.side_effect = [subprocess.TimeoutExpired("native", 0.25)] * 3 + [0]
+    monkeypatch.setattr(new_session.REGISTRY, "get", lambda _: adapter)
+    monkeypatch.setattr(new_session.subprocess, "Popen", lambda *a, **kw: child)
+    monkeypatch.setattr(new_session, "_specs", lambda *args: {})
+    monkeypatch.setattr(new_session, "_started", lambda _: 1)
+    monkeypatch.setattr(new_session, "_remember", lambda *a: None)
+    monkeypatch.setattr(new_session, "_closed", lambda _: None)
+    identify = Mock(return_value=current)
+    monkeypatch.setattr(new_session, "_identify", identify)
+    monkeypatch.setattr(
+        new_session, "_workspace_context", lambda *a: __import__("contextlib").nullcontext()
+    )
+    assert new_session.run("sample", []) == 0
+    assert identify.call_count == 1
