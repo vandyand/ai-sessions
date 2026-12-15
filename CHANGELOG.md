@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.26 — 2026-12-14
+
+- A Desk watching a Grok session no longer stops updating when the session writes a U+2028 (or U+0085, U+2029) inside a message: the Grok transcript reader split records at those characters, failed on the halves, and every refresh reported "The summarizer returned an unreadable reply". Claude's history reader and the beads import split the same way and are fixed too.
+
 ## 3.64.25 — 2026-12-14
 
 - Cheap workers are chosen by harness name: `claude-deepseek` and `claude-glm` replace `ses new claude --cheap` / `--backend`, and work wherever a harness is chosen (`ses new`, `ses team up --harness`, `ses layout --harness`, layout tokens). The sessions are still Claude sessions, tagged with their backend.

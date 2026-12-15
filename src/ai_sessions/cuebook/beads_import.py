@@ -97,7 +97,7 @@ def export(folder: str) -> tuple[list[dict], list[dict]]:
 
 def parse_export(text: str) -> tuple[list[dict], list[dict]]:
     issues, memories = [], []
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines(): U+2028 may sit inside a JSON string
         if not line.strip():
             continue
         row = json.loads(line)
