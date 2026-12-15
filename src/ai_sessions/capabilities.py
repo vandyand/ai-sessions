@@ -350,9 +350,9 @@ class HarnessAdapter:
     current_session: Callable[[int, float], NativeRef | None] | Unsupported = Unsupported(
         "owned native process identity is not installed"
     )
-    guard_resume: Callable[[NativeRef, Mapping[str, str] | None], None] | Unsupported = Unsupported(
-        "native resume does not expose a preflight guard"
-    )
+    guard_resume: (
+        Callable[[NativeRef, Mapping[str, str] | None], tuple[str, ...] | None] | Unsupported
+    ) = Unsupported("native resume does not expose a preflight guard")
     restart_discard_options: tuple[str, ...] = ()
     # The harness in a conversation's HISTORY column, such as C→A→C; "" uses
     # the first letter of its label.
