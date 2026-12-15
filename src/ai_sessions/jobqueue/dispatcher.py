@@ -458,7 +458,7 @@ def paid_rates(hosts, waiting, running) -> dict[str, dict[str, float]]:
     (Colab ``max_units_hour``). A job the provider cannot price is left out."""
     out: dict[str, dict[str, float]] = {}
     for name, host in hosts.items():
-        if not host.paid or not getattr(host.spec, "max_rate", 0):
+        if not host.paid or (host.kind != "colab" and not getattr(host.spec, "max_rate", 0)):
             continue
         provider = providers.module(host)
         out[name] = {}
@@ -724,8 +724,13 @@ def tick(
                 machine_config.project_caps(),
                 providers.module("modal")._month(now),
             )
-        except Exception as exc:  # an unreadable cap holds nothing back; say so
+        except Exception as exc:
             log(f"project caps unreadable: {exc}")
+            # The inference exception raises the ordinary account rate limit;
+            # do not also bypass an existing project cap when it cannot be read.
+            caps["colab:inference"] = scheduler.Gate(
+                0.0, "inference project cap unreadable", "units"
+            )
     free_now = {}
     for name, probe in probes.items():
         if name in hosts and "error" not in probe:

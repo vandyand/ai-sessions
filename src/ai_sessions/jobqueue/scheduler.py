@@ -36,6 +36,7 @@ measured load, and applies the plan.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 
 MIN_PRIORITY, MAX_PRIORITY, DEFAULT_PRIORITY = 1, 10, 5
@@ -132,6 +133,7 @@ class Gate:
     room: float
     text: str  # "month-to-date $3.10 (billing ...) + running $1.20, stop at $25"
     currency: str = "usd"  # "usd" or "units" (Colab compute units)
+    observed_rate: float | None = None  # account-wide usage, when the provider reports it
 
 
 def where_matches(where: str, machine: Machine) -> bool:
@@ -326,6 +328,27 @@ def plan(
         for m in machines
     }
 
+    def valid_rate(value):
+        return isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
+
+    inference_burn = dict(burn)
+    for m in machines:
+        observed = getattr(gates.get(m.name), "observed_rate", None)
+        if m.group == "colab" and valid_rate(observed):
+            # Count observed account use and queued reservations separately: the
+            # provider's rate can lag newly launched jobs and include outsiders.
+            inference_burn[m.name] += observed
+
+    colab_machines = [m for m in machines if m.group == "colab"]
+    inference_active = any(
+        j.project.casefold() == "inference" and j.machine in {m.name for m in colab_machines}
+        for j in running
+    ) or any(
+        j.project.casefold() == "inference"
+        and any(not eligible(j, m, capabilities, machines) for m in colab_machines)
+        for j in waiting
+    )
+
     def rate(job: Job, machine: Machine) -> float:
         return (rates.get(machine.name) or {}).get(job.id, 0.0)
 
@@ -348,13 +371,31 @@ def plan(
         return (costs.get(machine.name) or {}).get(job.id)
 
     def startable(job: Job, machine: Machine) -> str:
+        inference = machine.group == "colab" and job.project.casefold() == "inference"
+        if machine.group == "colab" and job.project.casefold() == "sc2" and inference_active:
+            return "inference-priority"
         if machine.paid:
-            if machine.max_jobs and count[machine.name] >= machine.max_jobs:
+            if not inference and machine.max_jobs and count[machine.name] >= machine.max_jobs:
                 return "concurrency"
+            if inference:
+                observed = getattr(gates.get(machine.name), "observed_rate", None)
+                if not valid_rate(observed):
+                    return "rate-unknown"
+                if any(
+                    not valid_rate(rates.get(machine.name, {}).get(j.id))
+                    for j in running
+                    if j.machine == machine.name
+                ):
+                    return "rate-unknown"
+                if not valid_rate(rates.get(machine.name, {}).get(job.id)):
+                    return "rate-unknown"
+                if inference_burn[machine.name] + rate(job, machine) > 30.0 + 1e-9:
+                    return "inference-rate"
             # The first job on an idle machine may exceed max_rate (one A100); the spend gate
             # still bounds it. Later jobs must fit under the per-hour limit.
             if (
-                machine.max_rate
+                not inference
+                and machine.max_rate
                 and count[machine.name]
                 and burn[machine.name] + rate(job, machine) > machine.max_rate + 1e-9
             ):
@@ -365,6 +406,8 @@ def plan(
             cap = caps.get(cap_key(machine, job.project)) if job.project else None
             if cap is not None and usd > cap.room + 1e-9:
                 return "cap"
+        if inference:
+            return "" if actual[machine.name] is not None else "unreachable"
         if not job.need.fits_in(free[machine.name]):
             return "budget"
         real = actual.get(machine.name)
@@ -478,6 +521,7 @@ def plan(
             if machine.paid:
                 count[name] += 1
                 burn[name] += rate(job, machine)
+                inference_burn[name] += rate(job, machine)
                 gate = gates[name]
                 gates[name] = replace(gate, room=gate.room - (cost(job, machine) or 0.0))
                 key = cap_key(machine, job.project)
@@ -486,6 +530,19 @@ def plan(
                         caps[key], room=caps[key].room - (cost(job, machine) or 0.0)
                     )
             result.starts.append((job.id, name))
+            continue
+        if blocks and all(
+            reason in ("inference-priority", "inference-rate", "rate-unknown")
+            for reason in blocks.values()
+        ):
+            reasons = {
+                "inference-priority": "waiting for inference Colab work",
+                "inference-rate": "Colab account would exceed 30 CU/hour",
+                "rate-unknown": "Colab account usage rate is unknown",
+            }
+            result.waiting[job.id] = "; ".join(
+                f"{name}: {reasons[reason]}" for name, reason in blocks.items()
+            )
             continue
         options = []
         for machine in candidates:

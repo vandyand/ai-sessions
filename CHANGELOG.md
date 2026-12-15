@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.64.28 — 2026-12-15
+
+- Give inference Colab work priority over new SC2 starts and permit inference to use up to 30 CU/hour per account. The scheduler retains balance floors and project caps, accounts conservatively for observed use and queue reservations, and holds inference when the account rate is unknown.
+
 ## 3.64.27 — 2026-12-15
 
 - Delete selected sessions from the browser, including OpenCode sessions held in both database generations, with review and dependency checks.
