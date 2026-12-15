@@ -70,6 +70,10 @@ the top score in the December 14, 2026 agentic-coding benchmark at about $0.0035
 model on the chosen backend. Use these for workers and helpers; main sessions stay on the
 subscriptions. The names work wherever a harness is chosen:
 `ses team up --harness claude-deepseek`, `ses layout lego:wrk --harness claude-deepseek`.
+
+Inside a managed session, `! sesres --claude-deepseek` continues its conversation on
+DeepSeek; `! sesres --claude-glm` selects GLM. The backend is remembered for later
+resumes. Client repository restrictions still apply.
 The sessions themselves are Claude sessions and list as such, with the tag below.
 
 - The key (`OPENROUTER_API_KEY` or `ZAI_GLM_API_KEY`) is read from DevSecrets into the
