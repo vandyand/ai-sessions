@@ -6,6 +6,19 @@ from ai_sessions import app
 from ai_sessions.config import LaunchConfig
 
 
+def test_main_help_shows_account_switch_example():
+    help_text = app.build_parser().format_help()
+    assert "ses claude-auth NAME_OR_EMAIL" in help_text
+    assert "switch Claude account" in help_text
+
+
+def test_claude_auth_help_explains_gmail_shorthand(capsys):
+    with pytest.raises(SystemExit) as error:
+        app.main(["claude-auth", "--help"])
+    assert error.value.code == 0
+    assert "@gmail.com" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("account", "email"),
     [("example.switch", "example.switch@gmail.com"), ("dev@example.com", "dev@example.com")],
