@@ -185,6 +185,7 @@ def _child_env(runtime, state):
     env = {key: os.environ[key] for key in os.environ if key.upper() in keys}
     env.update(
         ENDPOINT2_HOME=str(state),
+        ENDPOINT2_MINUTES="30",
         QWEN4_WORKTREES=str(runtime.worktrees),
         PYTHONDONTWRITEBYTECODE="1",
     )

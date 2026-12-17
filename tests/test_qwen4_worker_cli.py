@@ -59,6 +59,7 @@ with Path(__file__).with_name("calls.jsonl").open("a") as file:
         "args": args, "root": str(root),
         "has_token": "ANTHROPIC_AUTH_TOKEN" in os.environ,
         "home": os.environ["ENDPOINT2_HOME"],
+        "minutes": os.environ.get("ENDPOINT2_MINUTES"),
     }) + "\\n")
 meta = Path(get("--meta-file"))
 def write_meta(data):
@@ -127,6 +128,7 @@ write_meta(row)
     monkeypatch.setattr(new_session, "_interactive_executable", lambda _: sys.executable)
     monkeypatch.setattr(qwen4_worker, "record_backend", Mock())
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "unrelated-parent-value")
+    monkeypatch.setenv("ENDPOINT2_MINUTES", "180")
     monkeypatch.setattr(
         "ai_sessions.handles_cli.find_project",
         lambda *_: {"handle": project_name, "folders": [str(repo)]},
@@ -141,6 +143,7 @@ write_meta(row)
         assert "checking" in err
         assert "not for the console" not in err
         assert all(call.args[2] != 999 for call in remember.call_args_list)
+    assert all(launch["minutes"] == "30" for launch in launches)
     if scenario == "refused":
         assert code == 5
         assert "no_capacity" in err
