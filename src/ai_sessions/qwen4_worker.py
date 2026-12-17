@@ -20,8 +20,8 @@ from .launch_backends import remember
 from .model import Session
 from .paths import HOME
 
-RELAY_REVISION = "bf59ebc895cff4370f695550cdf916952f59c1ee"
-WORKER_DIGEST = "5c6e845ef9af648dcd992ca6531f91820451bd30fcc9cffac4e6733ac0166da8"
+RELAY_REVISION = "3dd16cca7f3932d65abe71ec31e25723a42ca7ec"
+WORKER_DIGEST = "94940e6f1214094f60896e502ab31819b2809902785f2e492cadf41c0470c505"
 AISE_REPO = HOME / "ai-sessions"
 PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,40}")
 BASE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,100}")

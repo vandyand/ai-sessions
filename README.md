@@ -118,7 +118,7 @@ directory.
 ### Sandboxed Qwen4 project workers
 
 On Windows, set `AI_SESSIONS_QWEN4_WORKER_RELAY` to the absolute `endpoint-v2`
-directory from the trusted relay revision `bf59ebc`. If that checkout is
+directory from the trusted relay revision `3dd16cc`. If that checkout is
 separate from the ready relay, point `ENDPOINT2_HOME` to its state directory.
 
 ```powershell
