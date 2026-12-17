@@ -118,7 +118,7 @@ directory.
 ### Sandboxed Qwen4 project workers
 
 On Windows, set `AI_SESSIONS_QWEN4_WORKER_RELAY` to the absolute `endpoint-v2`
-directory from the trusted relay revision `b1b5bc6`. If that checkout is
+directory from the trusted relay revision `65bf852`. If that checkout is
 separate from the ready relay, point `ENDPOINT2_HOME` to its state directory.
 
 ```powershell
@@ -133,11 +133,21 @@ default. You can choose a different locally available commit ref with
 Other projects use no venv unless you specify `--sandbox-env NAME`.
 
 The default launch only attaches to a ready relay. `--ensure` explicitly permits
-the relay to provision capacity. The launcher prints the worker's native address
-while waiting. Run `ses --restart --resume <printed-native-ID>` from another
-shell to restart a live worker. The launcher waits for lease release, then
-acquires a new lease for the same generation, worktree, and session ID. The
-worker can send to its selected supervisor through the relay's messaging
+the relay to provision capacity. This pin reports initial endpoint checking and
+refusals. The launcher prints the worker's native address and periodic wait
+notices while startup is pending.
+
+Run `ses --restart --resume <printed-native-ID>` from another shell to restart
+a live worker. The relay checks the original lease in the pool ledger and keeps
+the same worktree and session ID. It reuses the original generation while it is
+alive. If that generation is gone, the relay can attach to a ready generation
+with capacity, and the launcher checks that the relay proves the exact lease
+transition. Restart never provisions capacity. An explicit restart can let
+the relay arbitrate an old lease release that failed with `not_ready` or
+`generation_mismatch` after the child exited. Other release failures stop the
+restart.
+
+The worker can send to its selected supervisor through the relay's messaging
 passthrough. Ordinary resume and workspace restore require separate support.
 
 Managed OpenCode sessions require OpenCode 2. The `--model` selection is saved

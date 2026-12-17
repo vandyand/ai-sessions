@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -19,8 +20,8 @@ from .launch_backends import remember
 from .model import Session
 from .paths import HOME
 
-RELAY_REVISION = "b1b5bc673266dcf4fb7761476cf06651d255a316"
-WORKER_DIGEST = "3fee370a2a0b04304cc5903d9650b5618c5d3e3c220139958ad8543da79c5a70"
+RELAY_REVISION = "65bf8528724f2bd93d64a42f946512ba2ec7cd8e"
+WORKER_DIGEST = "5c6e845ef9af648dcd992ca6531f91820451bd30fcc9cffac4e6733ac0166da8"
 AISE_REPO = HOME / "ai-sessions"
 PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,40}")
 BASE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,100}")
@@ -28,6 +29,18 @@ SANDBOX_ENV = re.compile(r"[A-Za-z0-9_-]{1,40}")
 ADDRESS = re.compile(r"[A-Za-z0-9_.-]{1,40}:[A-Za-z0-9_.-]{1,80}")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,96}")
 WAIT_NOTICE_SECONDS = 15
+METADATA_LIMIT = 16_384
+PROGRESS_PHASES = {
+    "checking",
+    "waiting",
+    "waiting_for_generation",
+    "starting",
+    "waiting_for_gpu",
+    "gateway_starting",
+    "leasing",
+    "ready",
+}
+GONE_RELEASE_ERRORS = ("generation_mismatch", "not_ready")
 
 
 @dataclass(frozen=True)
@@ -178,77 +191,122 @@ def _child_env(runtime, state):
     return env
 
 
+def _same_path(value, expected):
+    return isinstance(value, str) and Path(value) == expected and expected.resolve() == expected
+
+
 def _metadata(path, project_name, repo, address, slug, root, previous):
     try:
-        data = json.loads(path.read_bytes())
-    except (OSError, ValueError):
+        with path.open("rb") as file:
+            raw = file.read(METADATA_LIMIT + 1)
+    except FileNotFoundError:
         return None
+    if len(raw) > METADATA_LIMIT:
+        raise ValueError("The Qwen4 launcher reported oversized metadata.")
+    data = json.loads(raw)
     if (
         not isinstance(data, dict)
-        or data.get("schema") != 1
+        or type(data.get("schema")) is not int
+        or data["schema"] != 1
         or data.get("project") != project_name
-        or not isinstance(data.get("project_path"), str)
-        or Path(data["project_path"]).resolve() != repo
-        or data.get("address") != address
-        or data.get("session_id") != address.split(":")[1]
         or data.get("slug") != slug
-        or not isinstance(data.get("cwd"), str)
-        or Path(data["cwd"]).resolve() != root
+    ):
+        raise ValueError("The Qwen4 launcher reported metadata for a different worker.")
+    state = data.get("state")
+    if state == "refused":
+        error = data.get("error")
+        if not isinstance(error, str) or not IDENTIFIER.fullmatch(error):
+            raise ValueError("The Qwen4 launcher reported an invalid refusal.")
+        return {"state": state, "error": error}
+    if (
+        data.get("address") != address
+        or data.get("session_id") != address.split(":")[1]
+        or not _same_path(data.get("cwd"), root)
+    ):
+        raise ValueError("The Qwen4 launcher reported metadata for a different worker.")
+    if state == "waiting_for_endpoint":
+        phase = data.get("phase")
+        elapsed = data.get("elapsed")
+        return {
+            "state": state,
+            "phase": phase if isinstance(phase, str) and phase in PROGRESS_PHASES else "waiting",
+            "elapsed": elapsed
+            if type(elapsed) in (int, float) and 0 <= elapsed <= 86_400 and math.isfinite(elapsed)
+            else None,
+        }
+    if (
+        state not in ("starting", "running", "exited", "failed")
+        or not _same_path(data.get("project_path"), repo)
         or not all(
             isinstance(data.get(key), str) and IDENTIFIER.fullmatch(data[key])
             for key in ("lease_id", "generation")
         )
     ):
-        raise ValueError("The Qwen4 launcher reported metadata for a different worker.")
-    if previous and (
-        data.get("resumed_from") != previous["lease_id"]
-        or data["generation"] != previous["generation"]
-        or data["lease_id"] == previous["lease_id"]
-    ):
-        raise ValueError(
-            "The Qwen4 launcher did not acquire a new lease in the original generation."
+        raise ValueError("The Qwen4 launcher reported invalid lease metadata.")
+    proof = data.get("resumed_on_new_generation")
+    if previous is None:
+        valid = data.get("resumed_from") is None and proof is None
+    else:
+        expected = None
+        if data["generation"] != previous["generation"]:
+            expected = {
+                "from_generation": previous["generation"],
+                "from_lease": previous["lease_id"],
+                "to_generation": data["generation"],
+            }
+        valid = (
+            data.get("resumed_from") == previous["lease_id"]
+            and data["lease_id"] != previous["lease_id"]
+            and proof == expected
         )
-    # Only identity, process, and lifecycle fields cross this boundary.
+    if not valid:
+        raise ValueError("The Qwen4 launcher did not prove the requested lease transition.")
     return {
         key: data.get(key)
         for key in (
             "child_pid",
-            "exit",
             "generation",
             "lease_id",
             "released",
-            "resumed_from",
+            "release_error",
             "state",
         )
     }
 
 
-def _member_home(base, generation):
-    # At this pin, qwen4_worker looks up --resume-lease before pool generation
-    # routing, so a restart must start with the owning member's state directory.
-    candidates = [
-        base,
-        *(
-            path
-            for path in base.glob("pool-*")
-            if path.name[5:].isdigit() and path.resolve() == path
-        ),
-    ]
-    matches = []
-    for path in candidates:
+def _verify_resume_ledger(base, root, previous):
+    # The relay needs the pool base so it can read old ledgers and route to any
+    # ready member if the original generation has gone away.
+    matches = 0
+    if not root.is_dir() or root.resolve() != root or base.resolve() != base:
+        raise ValueError("The Qwen4 resume ledger or worktree path is no longer canonical.")
+    candidates = [base, *(path for path in base.glob("pool-*") if path.name[5:].isdigit())]
+    for home in candidates:
+        if home.resolve() != home:
+            raise ValueError("A Qwen4 pool ledger member redirects outside its canonical path.")
+        ledger = home / "leases.jsonl"
+        if ledger.resolve() != ledger:
+            raise ValueError("A Qwen4 pool ledger redirects outside its canonical path.")
         try:
-            data = json.loads((path / "state.json").read_bytes())
-        except (OSError, ValueError):
+            with ledger.open(encoding="utf8") as entries:
+                for line in entries:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict):
+                        raise ValueError("A Qwen4 pool ledger contains an invalid record.")
+                    if row.get("lease_id") != previous["lease_id"]:
+                        continue
+                    if row.get("generation") != previous["generation"] or not _same_path(
+                        row.get("root"), root
+                    ):
+                        raise ValueError("The Qwen4 resume ledger does not match the prior lease.")
+                    matches += 1
+        except FileNotFoundError:
             continue
-        if (
-            isinstance(data, dict)
-            and data.get("generation") == generation
-            and data.get("state") == "ready"
-        ):
-            matches.append(path)
-    if len(matches) != 1:
-        raise ValueError("The original Qwen4 generation is no longer uniquely ready.")
-    return matches[0]
+    if matches != 1:
+        raise ValueError("The Qwen4 resume ledger must contain exactly one matching prior lease.")
 
 
 def record_backend(tool, sid):
@@ -306,26 +364,32 @@ def run(
                 "--claude-exe",
                 str(executable),
             ]
-            state = runtime.state
             if previous:
-                state = _member_home(state, previous["generation"])
-                command += [
-                    "--generation",
-                    previous["generation"],
-                    "--resume-lease",
-                    previous["lease_id"],
-                ]
+                _verify_resume_ledger(runtime.state, root, previous)
+                command += ["--resume-lease", previous["lease_id"]]
             elif ensure:
                 command.append("--ensure")
             command += ["--", "--resume" if previous else "--session-id", sid]
-            process = subprocess.Popen(command, cwd=repo, env=_child_env(runtime, state))
+            process = subprocess.Popen(command, cwd=repo, env=_child_env(runtime, runtime.state))
             pid = None
+            running = None
+            reported_phase = None
             notice = time.monotonic() + WAIT_NOTICE_SECONDS
             tracking_error = None
             while True:
                 try:
                     if pid is None and tracking_error is None:
                         meta = _metadata(path, project_name, repo, address, slug, root, previous)
+                        if meta and meta["state"] == "waiting_for_endpoint":
+                            phase = meta["phase"]
+                            if reported_phase is None or (
+                                phase != reported_phase and time.monotonic() >= notice
+                            ):
+                                elapsed = meta["elapsed"]
+                                suffix = f" ({elapsed:.1f}s elapsed)" if elapsed is not None else ""
+                                print(f"sessions: Qwen4 endpoint {phase}{suffix}.", file=sys.stderr)
+                                reported_phase = phase
+                                notice = time.monotonic() + WAIT_NOTICE_SECONDS
                         if meta and meta["state"] == "running":
                             candidate = meta["child_pid"]
                             if type(candidate) is int and candidate > 0:
@@ -335,6 +399,7 @@ def run(
                                         item, tool, candidate, started, "", launch_key
                                     )
                                     pid = candidate
+                                    running = meta
                     if pid is None and tracking_error is None and time.monotonic() >= notice:
                         print(
                             f"sessions: still waiting for Qwen4 worker {address} to start.",
@@ -354,14 +419,35 @@ def run(
             if tracking_error is not None:
                 raise tracking_error
             final = _metadata(path, project_name, repo, address, slug, root, previous)
-            if final and final["released"] is not True:
+            if final and final["state"] == "refused":
+                if running or code == 0:
+                    raise ValueError("The Qwen4 launcher reported an inconsistent refusal.")
+                print(f"sessions: Qwen4 endpoint refused ({final['error']}).", file=sys.stderr)
+                return code
+            if final and final["state"] == "waiting_for_endpoint":
+                raise ValueError("The Qwen4 launcher exited while waiting for an endpoint.")
+            if running and (
+                not final
+                or any(
+                    final[key] != running[key] for key in ("generation", "lease_id", "child_pid")
+                )
+            ):
+                raise ValueError("The Qwen4 launcher changed identity before exit.")
+            if requested:
+                raise ValueError("Restart the Qwen4 worker without a harness override.")
+            gone_on_restart = (
+                requested == ""
+                and running is not None
+                and final["state"] == "exited"
+                and final["released"] is False
+                and final["release_error"] in GONE_RELEASE_ERRORS
+            )
+            if final and final["released"] is not True and not gone_on_restart:
                 raise ValueError("The Qwen4 worker lease was not confirmed released.")
             if requested is None:
                 if code == 0 and (not final or final["state"] != "exited"):
                     raise ValueError("The Qwen4 launcher exited without final worker metadata.")
                 return code
-            if requested:
-                raise ValueError("Restart the Qwen4 worker without a harness override.")
             if not final or final["state"] != "exited":
-                raise ValueError("The previous Qwen4 worker lease was not confirmed released.")
+                raise ValueError("The previous Qwen4 worker did not report an orderly exit.")
             previous = final
