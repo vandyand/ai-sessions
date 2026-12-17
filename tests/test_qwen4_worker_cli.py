@@ -128,7 +128,7 @@ write_meta(row)
     monkeypatch.setattr(new_session, "_interactive_executable", lambda _: sys.executable)
     monkeypatch.setattr(qwen4_worker, "record_backend", Mock())
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "unrelated-parent-value")
-    monkeypatch.setenv("ENDPOINT2_MINUTES", "180")
+    monkeypatch.setenv("ENDPOINT2_MINUTES", "999")
     monkeypatch.setattr(
         "ai_sessions.handles_cli.find_project",
         lambda *_: {"handle": project_name, "folders": [str(repo)]},
@@ -143,7 +143,9 @@ write_meta(row)
         assert "checking" in err
         assert "not for the console" not in err
         assert all(call.args[2] != 999 for call in remember.call_args_list)
-    assert all(launch["minutes"] == "30" for launch in launches)
+    assert [launch["minutes"] for launch in launches] == [
+        "180" if ensure and index == 0 else None for index in range(len(launches))
+    ]
     if scenario == "refused":
         assert code == 5
         assert "no_capacity" in err

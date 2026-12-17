@@ -20,7 +20,7 @@ from .launch_backends import remember
 from .model import Session
 from .paths import HOME
 
-RELAY_REVISION = "3b341defe5d4c40c0bbb43d7ad5319f38d437887"
+RELAY_REVISION = "bf59ebc895cff4370f695550cdf916952f59c1ee"
 WORKER_DIGEST = "5c6e845ef9af648dcd992ca6531f91820451bd30fcc9cffac4e6733ac0166da8"
 AISE_REPO = HOME / "ai-sessions"
 PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,40}")
@@ -185,7 +185,6 @@ def _child_env(runtime, state):
     env = {key: os.environ[key] for key in os.environ if key.upper() in keys}
     env.update(
         ENDPOINT2_HOME=str(state),
-        ENDPOINT2_MINUTES="30",
         QWEN4_WORKTREES=str(runtime.worktrees),
         PYTHONDONTWRITEBYTECODE="1",
     )
@@ -365,13 +364,15 @@ def run(
                 "--claude-exe",
                 str(executable),
             ]
+            env = _child_env(runtime, runtime.state)
             if previous:
                 _verify_resume_ledger(runtime.state, root, previous)
                 command += ["--resume-lease", previous["lease_id"]]
             elif ensure:
                 command.append("--ensure")
+                env["ENDPOINT2_MINUTES"] = "180"
             command += ["--", "--resume" if previous else "--session-id", sid]
-            process = subprocess.Popen(command, cwd=repo, env=_child_env(runtime, runtime.state))
+            process = subprocess.Popen(command, cwd=repo, env=env)
             pid = None
             running = None
             reported_phase = None
