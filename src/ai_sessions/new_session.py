@@ -557,14 +557,16 @@ def run(
 
     if backend is None and seeded is not None:
         backend = launch_backends.recorded(tool, seeded.session_id)
-    # Checked and loaded once, before anything starts; reapplied on each restart.
-    backend_env = launch_backends.environment(tool, backend) if backend else {}
+    attach = launch_backends.attach_spec(tool, backend)
+    backend_env = launch_backends.environment(tool, backend) if backend and not attach else {}
     native_client = native_clients.for_tool(tool)
     if isinstance(adapter.native_executable, Unsupported) or isinstance(
         adapter.current_session, Unsupported
     ):
         raise ValueError("This harness does not support managed new sessions yet.")
-    arguments = with_launch_mode(adapter, list(arguments), config)
+    if attach and (arguments or seeded is not None or model is not None):
+        raise ValueError("Qwen4 attach accepts no native arguments or existing session in phase 1.")
+    arguments = list(arguments) if attach else with_launch_mode(adapter, list(arguments), config)
     executable = _interactive_executable(adapter)
     resume = adapter.resume_args(
         session_id="identity",
@@ -593,6 +595,13 @@ def run(
         )
     command = [executable, *arguments]
     cwd = os.getcwd()
+    if attach:
+        from .qwen4_attach import approved_root
+
+        cwd = str(approved_root(cwd))
+        sid = str(uuid.uuid4())
+        seeded = Session(tool, sid, "Qwen4 pilot", cwd, 0, 0, "", False, "")
+        command += ["--session-id", sid]
     if not restart_error and seeded is None:
         model_option = {"model": model} if model is not None and native_client else {}
         command, seeded = _prepare_initial(
@@ -602,28 +611,58 @@ def run(
         command[1:1] = [option for option in native_client.LOCAL_ARGS if option not in command]
         if not restart_error:
             reusable = restart_options(command[1:], specs, set(adapter.restart_discard_options))
-    command = _name_before_launch(adapter, command, seeded, None if restart_error else specs, cwd)
+    if not attach:
+        command = _name_before_launch(
+            adapter, command, seeded, None if restart_error else specs, cwd
+        )
     launch_key = f"launch-{uuid.uuid4().hex}"
     while True:
         # Re-resolve after a restart so installing/disabling a renderer affects
         # the next client without ever changing the shared daemon executable.
         command[0] = _interactive_executable(adapter)
-        launch_config = config or LaunchConfig.load()
-        try:
-            argv = apply_rules(launch_config, adapter, command, cwd=cwd)
-        except (OSError, ValueError) as error:
-            print(f"sessions: {error}", file=sys.stderr)
-            return 2
-        rules_env = launch_config.rules_environment(adapter)
-        env = dict(
-            os.environ if rules_env is None else rules_env, AI_SESSIONS_LAUNCH_KEY=launch_key
-        )
-        env.update(backend_env)
         with ExitStack() as rule_resources, ExitStack() as resources:
-            attach_rules(adapter, argv, seeded, rule_resources)
-            from .folder_trust import trust_launch
+            lease = None
+            if attach:
+                from .qwen4_attach import acquire, approved_root
 
-            trust_launch(adapter.name, cwd, argv)
+                # Restart stays in the original root and creates a new lease.
+                if str(approved_root(cwd)) != cwd:
+                    raise ValueError("Qwen4 attach: the original root has changed.")
+                restrictions, isolated_env = attach["attach"](seeded.session_id)
+                if restart_error or not {*restrictions, "--session-id", resume[0]} <= specs.keys():
+                    raise ValueError(
+                        "Qwen4 attach requires a client with all file-only isolation flags."
+                    )
+                argv = [command[0]]
+                for flag, value in restrictions.items():
+                    argv.append(flag)
+                    if value is not None:
+                        argv.append(value)
+                argv.extend(command[1:])
+                lease = rule_resources.enter_context(acquire(cwd))
+                env = dict(isolated_env)
+                env.update(
+                    adapter.backend_environment(
+                        {"base_url": lease.url}, lease.token, attach["model"]
+                    )
+                )
+                launch_backends.remember(tool, seeded.session_id, backend)
+                print(f"sessions: Qwen4 pilot session {tool}:{seeded.session_id}", file=sys.stderr)
+            else:
+                launch_config = config or LaunchConfig.load()
+                try:
+                    argv = apply_rules(launch_config, adapter, command, cwd=cwd)
+                except (OSError, ValueError) as error:
+                    print(f"sessions: {error}", file=sys.stderr)
+                    return 2
+                rules_env = launch_config.rules_environment(adapter)
+                env = dict(os.environ if rules_env is None else rules_env)
+                env.update(backend_env)
+                attach_rules(adapter, argv, seeded, rule_resources)
+                from .folder_trust import trust_launch
+
+                trust_launch(adapter.name, cwd, argv)
+            env["AI_SESSIONS_LAUNCH_KEY"] = launch_key
             register = None
             if native_client is not None and seeded is not None:
                 argv, env, register = native_client.attach(
@@ -655,6 +694,8 @@ def run(
                     if register is not None:
                         register(process, started, resources)
                 while True:
+                    if lease is not None:
+                        lease.refresh()
                     try:
                         now = time.monotonic()
                         item = None
@@ -674,7 +715,11 @@ def run(
                             current = item
                             _remember(item, tool, process.pid, started, restart_error, launch_key)
                             remembered_at = time.monotonic()
-                        elif current is not None and time.monotonic() - remembered_at >= 60:
+                        elif (
+                            not attach
+                            and current is not None
+                            and time.monotonic() - remembered_at >= 60
+                        ):
                             ref = adapter.resolve(current.session_id)
                             if ref is not None:
                                 current = _from_ref(adapter, ref, cwd)
@@ -707,7 +752,7 @@ def run(
                 current = _identify(adapter, process.pid, started, cwd, current) or current
             except (OSError, ValueError):
                 pass
-        registered = _latest_registered(adapter, process.pid, started, cwd)
+        registered = None if attach else _latest_registered(adapter, process.pid, started, cwd)
         if registered is not None:
             current = registered
         if current is None or restart_error:
@@ -717,6 +762,8 @@ def run(
             )
             return 2
         if wanted and wanted != tool:
+            if attach:
+                raise ValueError("Qwen4 pilot sessions cannot switch harness or backend in place.")
             from .app import main as sessions_main
             from .capabilities import launches_dangerous
 
@@ -735,7 +782,8 @@ def run(
         command = [executable, *reusable, *resume]
         from .app import strip_extended_prefix
 
-        cwd = strip_extended_prefix(current.cwd) or cwd
+        if not attach:
+            cwd = strip_extended_prefix(current.cwd) or cwd
         seeded = current
 
 

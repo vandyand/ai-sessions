@@ -90,6 +90,31 @@ The sessions themselves are Claude sessions and list as such, with the tag below
 - Claude Code's own cost figures price these runs as Anthropic models and are wrong; use
   OpenRouter's activity page.
 
+### Qwen4 file-only pilot (`claude-qwen4`)
+
+On Windows, point `AI_SESSIONS_QWEN4_RELAY` at an absolute `endpoint-v2` directory
+with the `endpoint2.py` API from relay revision `ba967e3`. Set
+`AI_SESSIONS_QWEN4_ROOT` to the absolute, approved parent directory. From a
+worktree strictly beneath that parent, run `ses new claude-qwen4`.
+The relay must already be ready and allow that same worktree. If the pinned API
+is separate from the running relay checkout, set `ENDPOINT2_HOME` to the
+existing, approved relay state directory.
+
+Each client gets one generation-pinned lease. The launcher renews it while the
+client is running and releases it when that client exits. It only attaches to an
+existing endpoint. If a lease cannot be acquired or renewed, the launcher fails
+closed and the client cannot use another provider.
+
+The pilot exposes Read, Write, Edit, Glob, and Grep, with Claude Code's default
+permission prompts. It uses a dedicated native profile and disables shell tools,
+hooks, and MCP. This also disables native Sessions messaging and the in-session
+`! sesres` command. To restart the live client in its existing pane, run
+`ses --restart --resume <printed-native-ID>` from another shell. The launcher
+releases the old lease and acquires a new one for the original worktree.
+Ordinary resume, workspace restore, and harness switching are outside this pilot.
+Native transcripts stay in the dedicated profile under the ai-sessions config
+directory.
+
 Managed OpenCode sessions require OpenCode 2. The `--model` selection is saved
 on the new conversation. See [OpenCode in ai-sessions](docs/OPENCODE_PARITY.md).
 

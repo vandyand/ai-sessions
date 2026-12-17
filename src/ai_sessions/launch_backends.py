@@ -138,6 +138,10 @@ def _secret(name) -> str:
 def environment(tool, record, *, check=True) -> dict[str, str]:
     """The environment additions that run ``tool`` on ``record``'s backend."""
     spec = spec_for(tool, record["backend"])
+    if spec.get("attach"):
+        raise BackendError(
+            "This backend requires the managed launcher; ordinary resume is unavailable."
+        )
     model = record.get("model") or spec["model"]
     if check and spec.get("models_url"):
         listed = _listed_models(spec["models_url"])
@@ -160,12 +164,26 @@ def environment(tool, record, *, check=True) -> dict[str, str]:
 def prepare(tool, name, *, model=None, cwd=None, allow_client=False) -> dict:
     """Validate a new launch on backend ``name``; returns the record to remember."""
     spec = spec_for(tool, name)
-    if not allow_client and is_client_folder(cwd or os.getcwd()):
+    if not spec.get("attach") and not allow_client and is_client_folder(cwd or os.getcwd()):
         raise BackendError(
             "This folder is a client repository; cheap backends send code to third-party "
             "providers. Pass --allow-client-repo only if Andrew approved it for this client."
         )
+    if spec.get("attach"):
+        if model not in (None, spec["model"]):
+            raise BackendError("Qwen4 attach uses the relay's pinned model.")
+        from .qwen4_attach import approved_root
+
+        approved_root(cwd or os.getcwd())
     return {"backend": name, "model": model or spec["model"]}
+
+
+def attach_spec(tool, record):
+    if record:
+        spec = spec_for(tool, record["backend"])
+        if spec.get("attach"):
+            return spec
+    return None
 
 
 def _load() -> dict:

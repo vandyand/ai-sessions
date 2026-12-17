@@ -76,7 +76,7 @@ from ..model import (
     Transcript,
     Turn,
 )
-from ..paths import APP_CACHE_DIR, HOME, env_path
+from ..paths import APP_CACHE_DIR, APP_CONFIG_DIR, HOME, env_path
 from ..registry import REGISTRY
 from .rule_arguments import claude_arguments
 
@@ -1245,7 +1245,72 @@ def forked_from(storage: str) -> str:
 # agentic-coding benchmark; change the pin here after a new benchmark.
 DEEPSEEK_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 GLM_MODEL = "glm-5.3-flash"
+
+
+def qwen4_launch_settings(session_id):
+    """A dedicated profile plus native restrictions for the file-only pilot."""
+    if os.name != "nt":
+        raise ValueError("Qwen4 attach phase 1 requires native Windows Claude Code.")
+    import winreg
+
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+            try:
+                with winreg.OpenKey(
+                    hive, r"SOFTWARE\Policies\ClaudeCode", 0, winreg.KEY_READ | view
+                ):
+                    raise ValueError("Qwen4 attach cannot isolate a managed Claude Code profile.")
+            except FileNotFoundError:
+                pass
+    for variable in ("ProgramFiles", "ProgramW6432"):
+        directory = Path(os.environ.get(variable) or "C:/Program Files") / "ClaudeCode"
+        for name in ("managed-settings.json", "managed-settings.d", "managed-mcp.json"):
+            if os.path.lexists(directory / name):
+                raise ValueError("Qwen4 attach cannot isolate a managed Claude Code profile.")
+    profile = APP_CONFIG_DIR / "qwen4-native" / session_id
+    profile.mkdir(parents=True, exist_ok=True)
+    # Keep only runtime/console variables. Native auth overrides, injected settings,
+    # proxies, other provider credentials and shell hooks must not be inherited.
+    keys = {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "TERM",
+        "COLORTERM",
+        "WT_SESSION",
+        "WT_PROFILE_ID",
+    }
+    env = {key: value for key, value in os.environ.items() if key.upper() in keys}
+    env.update(CLAUDE_CONFIG_DIR=str(profile), DISABLE_AUTOUPDATER="1")
+    return {
+        "--bare": None,
+        "--safe-mode": None,
+        "--restricted": None,
+        "--setting-sources": "",
+        "--strict-mcp-config": None,
+        "--mcp-config": '{"mcpServers":{}}',
+        "--settings": '{"disableAllHooks":true}',
+        "--tools": "Read,Write,Edit,Glob,Grep",
+        "--permission-mode": "default",
+        "--model": "qwen4",
+    }, env
+
+
 LAUNCH_BACKENDS = {
+    "qwen4": {
+        "title": "Qwen4 via the local inference relay (file-only pilot)",
+        "model": "qwen4",
+        "attach": qwen4_launch_settings,
+    },
     "deepseek": {
         "title": "DeepSeek V4.1 Flash via OpenRouter",
         "base_url": "https://openrouter.ai/api",
