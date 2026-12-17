@@ -370,7 +370,7 @@ def run(
                 command += ["--resume-lease", previous["lease_id"]]
             elif ensure:
                 command.append("--ensure")
-                env["ENDPOINT2_MINUTES"] = "180"
+                env["ENDPOINT2_MINUTES"] = "30"
             command += ["--", "--resume" if previous else "--session-id", sid]
             process = subprocess.Popen(command, cwd=repo, env=env)
             pid = None

@@ -133,8 +133,7 @@ default. You can choose a different locally available commit ref with
 Other projects use no venv unless you specify `--sandbox-env NAME`.
 
 The default launch only attaches to a ready relay. `--ensure` explicitly permits
-the relay to provision one Colab window of up to 180 minutes, subject to account
-budgets. The launcher prints the worker's native address, reports observed
+the relay to provision one 30-minute Colab window, subject to account budgets. The launcher prints the worker's native address, reports observed
 endpoint startup phases and refusals, and prints periodic
 wait notices while startup is pending.
 

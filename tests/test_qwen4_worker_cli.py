@@ -144,7 +144,7 @@ write_meta(row)
         assert "not for the console" not in err
         assert all(call.args[2] != 999 for call in remember.call_args_list)
     assert [launch["minutes"] for launch in launches] == [
-        "180" if ensure and index == 0 else None for index in range(len(launches))
+        "30" if ensure and index == 0 else None for index in range(len(launches))
     ]
     if scenario == "refused":
         assert code == 5
