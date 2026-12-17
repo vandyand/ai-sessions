@@ -873,6 +873,22 @@ def main(argv=None):
         action="store_true",
         help="allow a backend in a client repository (contracting); only with Andrew's approval",
     )
+    parser.add_argument(
+        "--supervisor",
+        metavar="HANDLE",
+        help="select the live project supervisor for a sandboxed Qwen4 worker",
+    )
+    parser.add_argument(
+        "--ensure",
+        action="store_true",
+        help="allow the sandboxed Qwen4 relay to start capacity with approval",
+    )
+    parser.add_argument(
+        "--base-ref", metavar="REF", help="Qwen4 worker Git base (default: origin/main)"
+    )
+    parser.add_argument(
+        "--sandbox-env", metavar="NAME", help="Qwen4 worker sandbox tools environment"
+    )
     args = parser.parse_args(raw)
     global _assignment, _number, _description, _backend
     try:
@@ -889,11 +905,38 @@ def main(argv=None):
         from .launch_backends import split
 
         args.tool, backend_name = split(args.tool)
+        sandbox_worker = backend_name == "qwen4" and args.project and args.role == "wrk"
+        worker_options = (args.ensure, args.supervisor, args.base_ref, args.sandbox_env)
+        if (
+            any(option is not None and option is not False for option in worker_options)
+            and not sandbox_worker
+        ):
+            raise ValueError(
+                "--ensure, --supervisor, --base-ref, and --sandbox-env require a sandboxed Qwen4 project worker."
+            )
         if args.project:
             from .handles import HandleStore
             from .handles_cli import find_project, project_folder_for
 
             project = find_project(HandleStore(), args.project)
+            if sandbox_worker:
+                from . import qwen4_worker
+
+                if native or args.model not in (None, "qwen4") or args.allow_client_repo:
+                    raise ValueError(
+                        "Sandboxed Qwen4 workers use the relay's fixed launch settings."
+                    )
+                _assignment = (str(project["handle"]), args.role, set())
+                _backend = None
+                return qwen4_worker.run(
+                    args.tool,
+                    project,
+                    _interactive_executable(REGISTRY.get(args.tool)),
+                    supervisor=args.supervisor,
+                    ensure=args.ensure,
+                    base_ref=args.base_ref,
+                    sandbox_env=args.sandbox_env,
+                )
             directory = project_folder_for(project, os.getcwd())
             if not directory:
                 raise ValueError(

@@ -115,6 +115,31 @@ Ordinary resume, workspace restore, and harness switching are outside this pilot
 Native transcripts stay in the dedicated profile under the ai-sessions config
 directory.
 
+### Sandboxed Qwen4 project workers
+
+On Windows, set `AI_SESSIONS_QWEN4_WORKER_RELAY` to the absolute `endpoint-v2`
+directory from the trusted relay revision `b1b5bc6`. If that checkout is
+separate from the ready relay, point `ENDPOINT2_HOME` to its state directory.
+
+```powershell
+ses new claude-qwen4 --project aise --role wrk
+```
+
+The project needs one registered local Git checkout root and a live supervisor.
+Use `--supervisor HANDLE` if the project has more than one registered supervisor.
+The relay creates an isolated worktree from the local `origin/main` commit by
+default. You can choose a different locally available commit ref with
+`--base-ref REF`. AISE uses the `aisessions` sandbox environment by default.
+Other projects use no venv unless you specify `--sandbox-env NAME`.
+
+The default launch only attaches to a ready relay. `--ensure` explicitly permits
+the relay to provision capacity. The launcher prints the worker's native address
+while waiting. Run `ses --restart --resume <printed-native-ID>` from another
+shell to restart a live worker. The launcher waits for lease release, then
+acquires a new lease for the same generation, worktree, and session ID. The
+worker can send to its selected supervisor through the relay's messaging
+passthrough. Ordinary resume and workspace restore require separate support.
+
 Managed OpenCode sessions require OpenCode 2. The `--model` selection is saved
 on the new conversation. See [OpenCode in ai-sessions](docs/OPENCODE_PARITY.md).
 
