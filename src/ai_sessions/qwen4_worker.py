@@ -20,7 +20,7 @@ from .launch_backends import remember
 from .model import Session
 from .paths import HOME
 
-RELAY_REVISION = "65bf8528724f2bd93d64a42f946512ba2ec7cd8e"
+RELAY_REVISION = "0f99734422f98315f57f7b58ab6e66336960c4d1"
 WORKER_DIGEST = "5c6e845ef9af648dcd992ca6531f91820451bd30fcc9cffac4e6733ac0166da8"
 AISE_REPO = HOME / "ai-sessions"
 PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,40}")

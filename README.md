@@ -118,7 +118,7 @@ directory.
 ### Sandboxed Qwen4 project workers
 
 On Windows, set `AI_SESSIONS_QWEN4_WORKER_RELAY` to the absolute `endpoint-v2`
-directory from the trusted relay revision `65bf852`. If that checkout is
+directory from the trusted relay revision `0f99734`. If that checkout is
 separate from the ready relay, point `ENDPOINT2_HOME` to its state directory.
 
 ```powershell
@@ -133,9 +133,9 @@ default. You can choose a different locally available commit ref with
 Other projects use no venv unless you specify `--sandbox-env NAME`.
 
 The default launch only attaches to a ready relay. `--ensure` explicitly permits
-the relay to provision capacity. This pin reports initial endpoint checking and
-refusals. The launcher prints the worker's native address and periodic wait
-notices while startup is pending.
+the relay to provision capacity. The launcher prints the worker's native address,
+reports observed endpoint startup phases and refusals, and prints periodic
+wait notices while startup is pending.
 
 Run `ses --restart --resume <printed-native-ID>` from another shell to restart
 a live worker. The relay checks the original lease in the pool ledger and keeps
