@@ -90,6 +90,66 @@ The sessions themselves are Claude sessions and list as such, with the tag below
 - Claude Code's own cost figures price these runs as Anthropic models and are wrong; use
   OpenRouter's activity page.
 
+### Qwen4 file-only pilot (`claude-qwen4`)
+
+On Windows, point `AI_SESSIONS_QWEN4_RELAY` at an absolute `endpoint-v2` directory
+with the `endpoint2.py` API from relay revision `ba967e3`. Set
+`AI_SESSIONS_QWEN4_ROOT` to the absolute, approved parent directory. From a
+worktree strictly beneath that parent, run `ses new claude-qwen4`.
+The relay must already be ready and allow that same worktree. If the pinned API
+is separate from the running relay checkout, set `ENDPOINT2_HOME` to the
+existing, approved relay state directory.
+
+Each client gets one generation-pinned lease. The launcher renews it while the
+client is running and releases it when that client exits. It only attaches to an
+existing endpoint. If a lease cannot be acquired or renewed, the launcher fails
+closed and the client cannot use another provider.
+
+The pilot exposes Read, Write, Edit, Glob, and Grep, with Claude Code's default
+permission prompts. It uses a dedicated native profile and disables shell tools,
+hooks, and MCP. This also disables native Sessions messaging and the in-session
+`! sesres` command. To restart the live client in its existing pane, run
+`ses --restart --resume <printed-native-ID>` from another shell. The launcher
+releases the old lease and acquires a new one for the original worktree.
+Ordinary resume, workspace restore, and harness switching are outside this pilot.
+Native transcripts stay in the dedicated profile under the ai-sessions config
+directory.
+
+### Sandboxed Qwen4 project workers
+
+On Windows, set `AI_SESSIONS_QWEN4_WORKER_RELAY` to the absolute `endpoint-v2`
+directory from the trusted relay revision `3dd16cc`. If that checkout is
+separate from the ready relay, point `ENDPOINT2_HOME` to its state directory.
+
+```powershell
+ses new claude-qwen4 --project aise --role wrk
+```
+
+The project needs one registered local Git checkout root and a live supervisor.
+Use `--supervisor HANDLE` if the project has more than one registered supervisor.
+The relay creates an isolated worktree from the local `origin/main` commit by
+default. You can choose a different locally available commit ref with
+`--base-ref REF`. AISE uses the `aisessions` sandbox environment by default.
+Other projects use no venv unless you specify `--sandbox-env NAME`.
+
+The default launch only attaches to a ready relay. `--ensure` explicitly permits
+the relay to provision one 30-minute Colab window, subject to account budgets. The launcher prints the worker's native address, reports observed
+endpoint startup phases and refusals, and prints periodic
+wait notices while startup is pending.
+
+Run `ses --restart --resume <printed-native-ID>` from another shell to restart
+a live worker. The relay checks the original lease in the pool ledger and keeps
+the same worktree and session ID. It reuses the original generation while it is
+alive. If that generation is gone, the relay can attach to a ready generation
+with capacity, and the launcher checks that the relay proves the exact lease
+transition. Restart never provisions capacity. An explicit restart can let
+the relay arbitrate an old lease release that failed with `not_ready` or
+`generation_mismatch` after the child exited. Other release failures stop the
+restart.
+
+The worker can send to its selected supervisor through the relay's messaging
+passthrough. Ordinary resume and workspace restore require separate support.
+
 Managed OpenCode sessions require OpenCode 2. The `--model` selection is saved
 on the new conversation. See [OpenCode in ai-sessions](docs/OPENCODE_PARITY.md).
 

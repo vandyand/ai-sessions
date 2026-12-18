@@ -6358,7 +6358,7 @@ _restart_into: str | None = None
 _requested_backend: str | None = None
 
 
-def restart_here(launch_tool: str = "") -> int:
+def restart_here(launch_tool: str = "", *, reference: str | None = None) -> int:
     """Stop the harness this command runs inside, so its launcher reopens the session.
 
     Meant for ``! sessions --restart`` typed in the harness itself.  The
@@ -6367,7 +6367,9 @@ def restart_here(launch_tool: str = "") -> int:
     login read afresh.  ``launch_tool`` names another harness to reopen it
     in, copying the conversation across first.
     """
+    from . import launch_backends
     from .detached import (
+        _live_remembered,
         closed,
         remembered,
         request_restart,
@@ -6377,7 +6379,24 @@ def restart_here(launch_tool: str = "") -> int:
         unique_pane_key,
     )
 
-    found = running_here()
+    if reference:
+        matches = [
+            (key, entry)
+            for key, entry in remembered().items()
+            if reference
+            in (entry.get("session_id"), f"{entry.get('tool')}:{entry.get('session_id')}")
+            and entry.get("new_launcher")
+            and _live_remembered(entry)
+            and launch_backends.attach_spec(
+                entry["tool"], launch_backends.recorded(entry["tool"], entry["session_id"])
+            )
+        ]
+        if len(matches) != 1:
+            print("sessions: no unique live pilot session matches that exact ID.", file=sys.stderr)
+            return 2
+        found = matches[0]
+    else:
+        found = running_here()
     if found is None:
         terminal = terminal_id()
         if terminal:
@@ -6394,9 +6413,13 @@ def restart_here(launch_tool: str = "") -> int:
         return 2
     key, entry = found
     tool = str(entry.get("tool", ""))
-    from . import launch_backends
-
+    attach = launch_backends.attach_spec(
+        tool, launch_backends.recorded(tool, entry.get("session_id"))
+    )
     target_tool, backend_name = launch_backends.split(launch_tool)
+    if attach and launch_tool:
+        print("sessions: restart the Qwen4 pilot without a harness override.", file=sys.stderr)
+        return 2
     if backend_name:
         try:
             record = launch_backends.prepare(
@@ -6427,7 +6450,9 @@ def restart_here(launch_tool: str = "") -> int:
         except (OSError, ValueError) as error:
             print(f"sessions: {error} Nothing was stopped.", file=sys.stderr)
             return 2
-    if entry.get("new_launcher"):
+    # The pilot launched with a preallocated native ID and isolated storage.
+    # Its native claims are intentionally absent from the regular profile.
+    if entry.get("new_launcher") and not attach:
         from .detached import remember
         from .new_session import _identify
         from .platforms.windows import process_started
@@ -6655,6 +6680,19 @@ def launch(
     *,
     exact_native: bool = False,
 ) -> int:
+    from . import launch_backends
+
+    source_record = launch_backends.recorded(session.tool, session.session_id)
+    target_tool = active_launch_tool(session)
+    if launch_backends.attach_spec(session.tool, source_record) or (
+        _requested_backend
+        and launch_backends.spec_for(target_tool, _requested_backend).get("attach")
+    ):
+        print(
+            "sessions: Qwen4 attach requires the managed launcher; ordinary resume is unavailable.",
+            file=sys.stderr,
+        )
+        return 2
     requested = session
     # A dry run still bridges, because the point of printing the command is
     # that it can be pasted and run, and it cannot name a copy that does not
@@ -6673,10 +6711,14 @@ def launch(
         return 2
     tool = active_launch_tool(session)
     env = config.rules_environment(tool)
-    from . import launch_backends
-
     session_id = session.launch_target(tool) or session.session_id
     backend = launch_backends.recorded(tool, session_id)
+    if launch_backends.attach_spec(tool, backend):
+        print(
+            "sessions: Qwen4 attach requires the managed launcher; ordinary resume is unavailable.",
+            file=sys.stderr,
+        )
+        return 2
     if _requested_backend:
         try:
             backend = launch_backends.prepare(tool, _requested_backend, cwd=session.cwd)
@@ -7674,7 +7716,11 @@ def _main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        return restart_here(args.launch_tool or "")
+        return (
+            restart_here(args.launch_tool or "", reference=args.resume)
+            if args.resume
+            else restart_here(args.launch_tool or "")
+        )
     if args.launch_tool:
         from .launch_backends import split
 
